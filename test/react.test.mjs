@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { copyReader, useCopyQuery, useCopyStatus, useCopyWrite, useHeldTooLong, useLeaveWarning, useSyncState } from "../src/react/index.ts";
+import { copyReader, useCopyQuery, useCopyStatus, useCopyWrite, useHeldTooLong, useLateOutcomes, useLeaveWarning, useSyncState } from "../src/react/index.ts";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -173,6 +173,38 @@ describe("the hooks in a tab", () => {
     act(() => root.unmount());
     expect(listeners.size).toBe(0);
     expect(handle.statusListeners.size).toBe(0);
+    root = createRoot(container);
+  });
+
+  it("show the writes that ended while no tab waited, and clear them when the person has seen them", async () => {
+    const listeners = new Set();
+    const cleared = [];
+    const late = { id: "w1", method: "rename", madeAt: 1, endedAt: 2, outcome: "refused", error: { code: "forbidden" } };
+    const source = {
+      lateOutcomes: [],
+      onLateOutcomes(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      clearLateOutcomes: (ids) => cleared.push(ids),
+    };
+    let clear;
+    await render(() => {
+      const held = useLateOutcomes(source);
+      clear = held.clear;
+      return [held.outcomes, useLateOutcomes(null).outcomes];
+    });
+    expect(last()).toEqual([[], []]);
+    await act(() => {
+      source.lateOutcomes = [late];
+      for (const listener of listeners) listener(source.lateOutcomes);
+    });
+    expect(last()).toEqual([[late], []]);
+    clear(["w1"]);
+    clear();
+    expect(cleared).toEqual([["w1"], undefined]);
+    act(() => root.unmount());
+    expect(listeners.size).toBe(0);
     root = createRoot(container);
   });
 

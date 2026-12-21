@@ -7,6 +7,7 @@ export * from "./wasm-storage.js";
 export * from "./undo-log.js";
 export * from "./engine.js";
 export * from "./instant-writes.js";
+export * from "./saved-writes.js";
 export * from "./pending-writes.js";
 export * from "./link-writes.js";
 export * from "./backoff.js";

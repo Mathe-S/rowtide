@@ -102,9 +102,11 @@ is sent to the replica's role.
 4. The holder drains what arrived in one transaction: it undoes the
    waiting writes, applies the server's rows, and runs the rest again with
    their original ID and time. `settled` resolves `{ ok: true }`.
-5. A refusal undoes the write and resolves `{ ok: false, error }`. Past 200
-   waiting writes or two minutes offline, new writes answer
-   `local: false, reason: "lost"`.
+5. A refusal undoes the write and resolves `{ ok: false, error }`. Past the
+   waiting limit, new writes answer `local: false, reason: "lost"`.
+6. A saved replica keeps each waiting write in its file until it settles.
+   If the browser closes first, the next visit runs and sends them again
+   ([writes](./writes.md#writes-that-outlive-the-browser)).
 
 **Confirmed.** Any other write answers `local: false` and leaves the
 replica unchanged. The host sends it to its own server with a mutation ID,

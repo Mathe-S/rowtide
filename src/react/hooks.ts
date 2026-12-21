@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Json } from "../core/index.js";
-import type { CopyAnswer, CopyStatus, DeviceSync, DeviceSyncState, InstantWrite } from "../browser/index.js";
-import type { CopyReader } from "./copy-reader.js";
+import type { CopyAnswer, CopyStatus, DeviceSync, DeviceSyncState, InstantWrite, LateOutcome } from "../browser/index.js";
+import type { CopyReader, LateOutcomeSource } from "./copy-reader.js";
 
 /**
  * React bindings for a tab's sync client. Every hook takes `null` for "not
@@ -49,6 +49,20 @@ export function useCopyQuery<R = Json>(copy: Pick<CopyReader, "watch"> | null, m
     });
   }, [copy, method, key]);
   return held !== null && held.copy === copy && held.method === method && held.key === key ? held.answer : null;
+}
+
+const NO_OUTCOMES: readonly LateOutcome[] = Object.freeze([]);
+const noOutcomes = () => NO_OUTCOMES;
+
+/**
+ * Writes that ended without being applied while no tab waited for them: the
+ * person closed the browser with them waiting, and the server later refused
+ * them or they grew too old to send. Tell the person, then `clear`.
+ */
+export function useLateOutcomes(copy: LateOutcomeSource | null): { outcomes: readonly LateOutcome[]; clear(ids?: readonly string[]): void } {
+  const outcomes = useSyncExternalStore(copy ? (listener) => copy.onLateOutcomes(listener) : noStore, copy ? () => copy.lateOutcomes : noOutcomes, noOutcomes);
+  const clear = useCallback((ids?: readonly string[]) => copy?.clearLateOutcomes(ids), [copy]);
+  return { outcomes, clear };
 }
 
 /**

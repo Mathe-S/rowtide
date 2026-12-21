@@ -3,6 +3,7 @@ import type { CopyStore } from "./copy-store.js";
 import { userTables, quote } from "./copy-tables.js";
 import type { DeltaMessage, DeltaResult, DeviceCopy, SnapshotResult, SyncMessage, VisibleMessage, VisibleResult } from "./device-copy.js";
 import { CopyWrites, type CopyInboxItem, type CopyWrite, type DrainResult } from "./instant-writes.js";
+import type { LateOutcome } from "./saved-writes.js";
 import type { CopyAnswer, CopyMode, CopyQueryArgs, DeviceObjectSpec } from "./messages.js";
 import type { RpcHandler } from "./rpc.js";
 
@@ -32,7 +33,9 @@ import type { RpcHandler } from "./rpc.js";
  *   waiting left it), then runs the hub's waiting writes in order, before
  *   the hub learns the copy's ID, so nothing reads it in between. `write`
  *   runs a new one; `drain` takes every message waiting for the copy in one
- *   rebase; a snapshot runs the waiting writes again over its rows.
+ *   rebase; a snapshot runs the waiting writes again over its rows. The
+ *   copy saves the list (`saved-writes.ts`), and a link's first `open`
+ *   takes up what a closed browser left there.
  * - **Close** releases the files (the SAH pool pauses), so the next holder
  *   can open them.
  */
@@ -49,15 +52,36 @@ export type HolderDeps<Caller> = {
 };
 
 export type CopyState = { label: string | null; version: number | null; savedVersion: number | null };
-export type OpenedCopy = CopyState & { id: number; created: boolean };
+/** `writes`: the waiting writes as the copy lists them now, the ones it saved included; `ended`: writes that ended and no tab has heard of. */
+export type OpenedCopy<Caller = unknown> = CopyState & {
+  id: number;
+  created: boolean;
+  /** Whether the copy is kept on the device: false in memory, where nothing a closed browser left can be seen. */
+  saved: boolean;
+  writes: CopyWrite<Caller>[];
+  ended: LateOutcome[];
+};
 
 export type SnapshotOutcome =
   | SnapshotResult
   /** The snapshot route refused: `code` is the live error code it sent, `http` for an answer without one. */
   | { status: "refused"; code: SyncErrorCode | "http"; httpStatus: number };
 
-/** `writes`: the hub's writes waiting for the object, run again in the copy once it opens. */
-export type OpenArgs<Caller = unknown> = { person: string; object: DeviceObjectSpec; mode: CopyMode; writes?: CopyWrite<Caller>[] };
+/**
+ * `writes`: the hub's writes waiting for the object, run again in the copy
+ * once it opens. `adopt`: the link's first opening, so the writes the copy
+ * saved are taken up too, as `caller`, but for those made before `oldest`.
+ */
+export type OpenArgs<Caller = unknown> = {
+  person: string;
+  object: DeviceObjectSpec;
+  mode: CopyMode;
+  writes?: CopyWrite<Caller>[];
+  adopt?: boolean;
+  oldest?: number;
+  caller?: Caller | null;
+};
+export type ForgetArgs = CopyArgs & { ids: string[] };
 export type CopyArgs = { id: number };
 /** `keep`: list the write even if it doesn't run here (one the hub already sent). */
 export type WriteArgs<Caller = unknown> = CopyArgs & { write: CopyWrite<Caller>; keep?: boolean };
@@ -88,7 +112,7 @@ export class CopyHolder<Caller> {
     return { saved: store.saved, fallback: store.saved ? null : (store.fallback ?? "the private file system stayed busy") };
   }
 
-  async open({ person, object, mode, writes = [] }: OpenArgs<Caller>): Promise<OpenedCopy> {
+  async open({ person, object, mode, writes = [], adopt, oldest, caller }: OpenArgs<Caller>): Promise<OpenedCopy<Caller>> {
     const store = await this.#store(mode);
     // Without device code (it failed to load), the writes wait with no effect in the copy.
     const runner = await this.#runner(object.kind).catch(() => null);
@@ -103,14 +127,14 @@ export class CopyHolder<Caller> {
       },
     });
     // Leftover undo entries first, then the hub's writes, all before anything can read the copy.
-    this.#writesOf(copy).replace(runner, writes);
+    const listed = this.#writesOf(copy).replace(runner, writes, { adopt, oldest, caller });
     let id = this.#ids.get(copy);
     if (id === undefined || copy.closed) {
       id = this.#next++;
       this.#ids.set(copy, id);
       this.#copies.set(id, copy);
     }
-    return { id, created, ...stateOf(copy) };
+    return { id, created, saved: mode === "saved" && store.saved, ...stateOf(copy), writes: listed.writes, ended: listed.ended };
   }
 
   syncMessage({ id }: CopyArgs): SyncMessage {
@@ -150,6 +174,20 @@ export class CopyHolder<Caller> {
     const runner = await this.#runnerOf(this.#copy(id));
     const copy = this.#copy(id);
     return this.#writesOf(copy).write(runner, write, { keep });
+  }
+
+  /** Takes writes off the copy's list: their tabs were told they ended. Returns the tables it changed. */
+  async forget({ id, ids }: ForgetArgs): Promise<string[]> {
+    const runner = await this.#runnerOf(this.#copy(id));
+    const copy = this.#copy(id);
+    return this.#writesOf(copy).forget(runner, ids);
+  }
+
+  /** A tab has heard of these ended writes (or the person dismissed them): the copy forgets them. */
+  clearEnded({ id, ids }: ForgetArgs): LateOutcome[] {
+    const copy = this.#copy(id);
+    copy.savedWrites.clearEnded(ids);
+    return copy.savedWrites.ended();
   }
 
   /** Empties the copy: the next `sync` asks for a snapshot. */
@@ -217,6 +255,8 @@ export class CopyHolder<Caller> {
       receive: (args: CopyArgs & { message: DeltaMessage | VisibleMessage }) => this.receive(args),
       drain: (args: DrainArgs) => this.drain(args),
       write: (args: WriteArgs<Caller>) => this.write(args),
+      forget: (args: ForgetArgs) => this.forget(args),
+      clearEnded: (args: ForgetArgs) => this.clearEnded(args),
       reset: (args: CopyArgs) => this.reset(args),
       inspect: (args: CopyArgs) => this.inspect(args),
       query: (args: CopyQueryArgs<Caller>) => this.query(args),

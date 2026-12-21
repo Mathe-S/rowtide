@@ -16,8 +16,10 @@ in any 0.x version. Read [the limitations](docs/limitations.md) first.
 - **The last write in server order wins.** A write is run again over the
   server's order. There are no merge semantics, and no transaction spans
   two objects.
-- **Writes waiting for the server live in memory.** Closing the last tab
-  loses them ([being fixed](ROADMAP.md)).
+- **A write made offline may land days later.** A saved replica keeps
+  waiting writes through a closed browser and sends them on the next
+  visit. Your methods must be right when replayed late
+  ([writes](docs/writes.md#days-later)).
 - **One application in production, one maintainer.** The API is what that
   application needed.
 - **No history.** The repository starts from the extraction. Why a thing
@@ -137,10 +139,14 @@ waiting writes, applies the server's changes and runs the remaining writes
 again with their original ID and time. `LinkWrites` keeps the writes
 waiting for the server in order, sends each again on a new socket under
 its first ID and reports how each ended. The server must answer a repeated
-ID from its record. Waiting writes live in memory only. Past 200 waiting
-writes or two minutes offline, a new write isn't run in the replica: it
-answers `{ local: false, reason: "lost" }` and the host sends it as a
-confirmed write or tells the person.
+ID from its record. A saved replica keeps its waiting writes in its file:
+they outlive the browser, are sent on the next visit, and the ones that
+end unapplied then are reported as late outcomes
+([writes](docs/writes.md#writes-that-outlive-the-browser)). Past the
+waiting limit (1,000 writes in a saved replica; 200 writes or two minutes
+in a memory one), a new write isn't run in the replica: it answers
+`{ local: false, reason: "lost" }` and the host sends it as a confirmed
+write or tells the person.
 
 ## Visibility and the change log
 

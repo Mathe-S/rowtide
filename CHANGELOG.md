@@ -4,6 +4,43 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## Unreleased (0.2.0-alpha.0)
+
+Waiting writes outlive the browser.
+
+- A saved replica keeps its waiting instant writes in its own file
+  (`_pending`), written in the transaction that runs each and deleted in
+  the one that settles it. When every tab closes, the next visit runs them
+  again and sends them under their first IDs.
+- Writes that end without being applied while no tab waits (the server
+  refused one, or one was too old to send) are kept as late outcomes:
+  `useLateOutcomes`, or `lateOutcomes`, `onLateOutcomes` and
+  `clearLateOutcomes` on a `DeviceCopyHandle`.
+- `HubApp.savedWrites`: `maxAgeMs` (7 days) and `maxWaiting` (1,000). A
+  saved replica no longer stops taking writes after two minutes offline.
+- `@rowtide/sync/cloudflare`: `RECEIPT_KEEP_MS` and `writeTooOld`.
+- A replica rebuilt for a new schema keeps its saved writes.
+
+**Breaking, and what to do**
+
+- **Replica format 3.** A format 2 replica is upgraded in place when it
+  opens. A page still running 0.1 rebuilds a format 3 replica from a
+  snapshot and drops the writes saved in it; expect that while pages of
+  both versions are open after your deploy, and after a rollback.
+- **Tab and hub messages changed.** Raise your `transportVersion`.
+- **Keep receipts at least `savedWrites.maxAgeMs`**, and refuse older
+  writes with `writeTooOld` before reading the receipt. Otherwise a write
+  can run twice.
+- **Check your instant methods for a replay days later**
+  ([guide](docs/writes.md#days-later)).
+- **Show late outcomes**, or people lose work without a word.
+- **Your caller must survive `JSON.stringify`**: it is saved with each
+  waiting write.
+- `CopyWrites.replace` returns `{ tables, writes, ended }` and takes
+  options; `DrainResult` has `ended`; `OpenedCopy` has `saved`, `writes`
+  and `ended`; `LinkWrites.settle` and `drop` return which writes a tab
+  heard of; `LinkHost.tell` returns whether the tab was there.
+
 ## 0.1.0-alpha.0
 
 The first public version.

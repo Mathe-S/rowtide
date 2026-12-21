@@ -17,6 +17,24 @@ import type { Json } from "../core/index.js";
  */
 export const APPLIED_WINDOW_MS = 60 * 60_000;
 
+/**
+ * How long a host keeps receipts unless it has a reason not to: as long as
+ * a device may send a write it saved (the client's `savedWrites.maxAgeMs`,
+ * 7 days by default). A host that sets one sets the other.
+ */
+export const RECEIPT_KEEP_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * Whether a write made at `madeAt` (the device's `now`) is too old to run:
+ * its receipt, had it run before, may be gone, so running it could run it
+ * twice. A write that ran was recorded no earlier than it was made, so
+ * while `madeAt` is within `keepMs` its receipt is still there to answer a
+ * repeat. Check before reading the receipt, and refuse the write.
+ */
+export function writeTooOld(madeAt: number | undefined, now: number, keepMs: number = RECEIPT_KEEP_MS): boolean {
+  return madeAt !== undefined && Number.isFinite(madeAt) && now - madeAt > keepMs;
+}
+
 /** Receipts past their keep time removed with each new one. */
 const PRUNE_PER_RECEIPT = 20;
 

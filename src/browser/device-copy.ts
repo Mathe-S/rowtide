@@ -13,6 +13,7 @@ import {
   type VisibleMessage,
 } from "../core/index.js";
 import { readShape, TableWriter, userTables, type TableShape } from "./copy-tables.js";
+import { installSavedWrites, SavedWrites } from "./saved-writes.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
 import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
 
@@ -68,8 +69,15 @@ export type VisibleResult =
   /** `rows`: the `rows` messages to send for rows the copy lacks or holds older. */
   { status: "applied"; version: number; tables: string[]; rows: RowsMessage[] } | { status: "out-of-step"; version: number; expected: number | null };
 
-/** The copy's own layout (`_copy`, `_undo`, `_undo_state` and the undo triggers): a copy of another layout is rebuilt. */
-export const COPY_FORMAT = 2;
+/**
+ * The copy's own layout (`_copy`, `_undo`, `_undo_state`, the undo triggers,
+ * and since 3 `_pending` and `_pending_ended`, `saved-writes.ts`). A copy of
+ * layout 2 is upgraded in place when it opens (`upgradeCopy`); one of any
+ * other layout is rebuilt.
+ */
+export const COPY_FORMAT = 3;
+/** The layout before saved writes: the same tables without them. */
+const UPGRADABLE_FORMAT = 2;
 
 const HEADER_TABLE = `CREATE TABLE _copy (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -90,9 +98,19 @@ export function labelSchemaVersion(label: string): string {
   return at < 0 ? label : label.slice(0, at);
 }
 
-/** The copy's header, or null when the database isn't a copy of this layout. */
+/** Brings a copy of the layout before saved writes up to this one, in one transaction; other layouts are left as they are. */
+export function upgradeCopy(db: Database) {
+  if (Number(db.selectValue("PRAGMA user_version")) !== UPGRADABLE_FORMAT) return;
+  db.transaction(() => {
+    installSavedWrites(db);
+    db.exec(`PRAGMA user_version = ${COPY_FORMAT}`);
+  });
+}
+
+/** The copy's header, or null when the database isn't a copy of this layout or of the one it upgrades from. */
 export function readHeader(db: Database): CopyHeader | null {
-  if (Number(db.selectValue("PRAGMA user_version")) !== COPY_FORMAT) return null;
+  const format = Number(db.selectValue("PRAGMA user_version"));
+  if (format !== COPY_FORMAT && format !== UPGRADABLE_FORMAT) return null;
   const row = db.selectObject("SELECT person, object, schema_version, label, version, created_at, used_at FROM _copy WHERE id = 1") as
     | { person: string; object: string; schema_version: string; label: string | null; version: number | null; created_at: number; used_at: number }
     | undefined;
@@ -144,6 +162,7 @@ export function createCopy(db: Database, header: Omit<CopyHeader, "label" | "ver
       }
     }
     installUndoLog(db, (table) => readShape(db, table));
+    installSavedWrites(db);
     db.exec(HEADER_TABLE);
     db.exec({
       sql: "INSERT INTO _copy (id, person, object, schema_version, label, version, created_at, used_at) VALUES (1, ?, ?, ?, NULL, NULL, ?, ?)",
@@ -191,6 +210,7 @@ export class DeviceCopy {
   #shapes = new Map<string, TableShape>();
   #storage: DeviceSqlStorage | null = null;
   #undo: UndoLog | null = null;
+  #savedWrites: SavedWrites | null = null;
   #closed = false;
 
   constructor(sqlite3: Sqlite3Static, db: Database, options: DeviceCopyOptions) {
@@ -241,6 +261,13 @@ export class DeviceCopy {
     this.#assertOpen();
     this.#undo ??= new UndoLog(this.db, (table) => this.shape(table));
     return this.#undo;
+  }
+
+  /** The waiting writes as the copy saves them (`saved-writes.ts`). */
+  get savedWrites(): SavedWrites {
+    this.#assertOpen();
+    this.#savedWrites ??= new SavedWrites(this.db);
+    return this.#savedWrites;
   }
 
   /**
@@ -404,7 +431,7 @@ export class DeviceCopy {
     return message.t === "delta" ? this.applyDelta(message) : this.applyVisible(message);
   }
 
-  /** Empties every table and the undo log, and forgets the label and version: the next `sync` asks for a snapshot. */
+  /** Empties every table and the undo log, and forgets the label and version: the next `sync` asks for a snapshot. The saved writes stay: they run again over it. */
   reset() {
     this.#assertOpen();
     this.#write(() => {

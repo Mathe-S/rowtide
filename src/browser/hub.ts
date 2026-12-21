@@ -87,6 +87,13 @@ export type HubApp<Caller> = {
   tokenFacts(token: string): { person: string | null; viewAs: boolean };
   /** The caller a copy's queries run as when the token names `person`, else null. The server checks every write again. */
   callerOf(token: string, person: string): Caller | null;
+  /**
+   * Limits for copies that save their waiting writes. `maxAgeMs`: a saved
+   * write older than this is never sent again (7 days when left out; the
+   * server must keep its mutation receipts at least as long). `maxWaiting`:
+   * how many may wait while the socket is down (1,000 when left out).
+   */
+  savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
 };
 
 export type HubDeps<Caller> = {
@@ -248,6 +255,10 @@ export class SyncHub<Caller> {
         if (link) void this.#caller().then((caller) => link.resend(message.write, caller, tab.id));
         return;
       }
+      case "forget":
+        return this.#links.get(objectKeyOf(message.object))?.forgetUnanswered(message.ids);
+      case "late-clear":
+        return this.#links.get(objectKeyOf(message.object))?.clearLate(message.ids);
       case "sign-out":
         return void this.#signOut(message.person).then((wiped) => this.#post(tab, { t: "signed-out", id: message.id, wiped }));
       case "live-open":
@@ -324,6 +335,7 @@ export class SyncHub<Caller> {
     const status: CopyStatus = link?.status ?? { phase: tab.ended === "reload" ? "reload" : "signed-out", version: null };
     this.#post(tab, { t: "status", object: key, status });
     if (link && (link.pending.size || link.lost)) this.#post(tab, { t: "writes", object: key, pending: link.pending.size, lost: link.lost });
+    if (link?.late.length) this.#post(tab, { t: "late", object: key, outcomes: [...link.late] });
   }
 
   #close(tab: Tab, object: CopyObject) {
@@ -541,7 +553,13 @@ export class SyncHub<Caller> {
 
   #linkHost(key: string): LinkHost {
     const tell = (id: string, message: HubMessage) => {
-      for (const tab of this.#tabs) if (tab.id === id) this.#post(tab, message);
+      let told = false;
+      for (const tab of this.#tabs) {
+        if (tab.id !== id) continue;
+        this.#post(tab, message);
+        told = true;
+      }
+      return told;
     };
     return {
       session: () => this.#session,
@@ -555,6 +573,8 @@ export class SyncHub<Caller> {
       fetch: this.#deps.fetch,
       random: this.#deps.random,
       writeLimits: this.#deps.writeLimits,
+      savedWrites: this.#app.savedWrites,
+      caller: () => this.#caller(),
       stallMs: this.#deps.stallMs,
       behindMs: this.#deps.behindMs,
       online: this.#deps.online,
