@@ -23,11 +23,11 @@ async function edit(page, from, to) {
   await page.getByTestId("save").click();
 }
 
-export async function verifyNotes(browser, port) {
+export async function verifyNotes(browser, port, proxyPort = port + 50, engine = "chromium") {
   const { check, done } = results("notes");
   const worker = await startWorker("notes", port);
   // Ada reaches the Worker through a proxy that can cut her sync off; Bo goes straight to it.
-  const proxy = await startProxy(port, port + 50);
+  const proxy = await startProxy(port, proxyPort);
   const adaContext = await browser.newContext();
   const boContext = await browser.newContext();
   const problems = [];
@@ -121,6 +121,14 @@ export async function verifyNotes(browser, port) {
     });
 
     await check("writes made offline show at once and wait", async () => {
+      // Playwright's Firefox takes only pages offline: its workers' `navigator.onLine` stays true, so the hub sees
+      // an online device whose socket is dead and, as documented, reads from the server after BEHIND_READS_MS (5 s).
+      // A fresh page starts that wait again, so the writes below are made inside it.
+      const workersSeeOffline = engine !== "firefox";
+      if (!workersSeeOffline) {
+        await second.reload();
+        await has(second, "green tea");
+      }
       // The whole device is offline: the replica keeps answering reads and taking writes.
       await adaContext.setOffline(true);
       await add(second, "written offline");
@@ -133,8 +141,14 @@ export async function verifyNotes(browser, port) {
       await until(async () => (await status(second)).pending === 2, "two writes should be waiting");
       // Longer than the wait after which an online device with a dead socket reads from the server.
       await new Promise((resolve) => setTimeout(resolve, 6_000));
-      expect((await second.getByTestId("notes").getAttribute("data-from")) === "replica", "offline reads left the replica");
-      expect((await bodies(second)).includes("black tea"), "the offline edit went");
+      if (workersSeeOffline) {
+        expect((await second.getByTestId("notes").getAttribute("data-from")) === "replica", "offline reads left the replica");
+        expect((await bodies(second)).includes("black tea"), "the offline edit went");
+      } else {
+        await until(async () => (await status(second)).phase === "stalled", "an online hub with a dead socket never read as stalled");
+        expect((await second.locator('[data-testid="notes"][data-from="replica"]').count()) === 0, "a stalled replica still answered reads");
+        expect((await status(second)).pending === 2, "the waiting writes went");
+      }
       expect(!(await bodies(bo)).includes("written offline"), "an offline write reached the other person");
     });
 

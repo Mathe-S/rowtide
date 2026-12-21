@@ -6,7 +6,7 @@ has an issue where the design is discussed.
 | Work | Why | Issue |
 |---|---|---|
 | ~~Save waiting writes in the replica~~ | Done in 0.2: they outlive the browser | #1 |
-| Public tests in three browsers | The suite here is small, and CI runs Chromium only | #2 |
+| ~~Public tests in three browsers~~ | Done: the engine's tests are here, and CI runs Chromium, WebKit and Firefox | #2 |
 | Guides whose code compiles and whose claims are checked | Most guides were drafted from the source and not yet read end to end | #3 |
 | A tab of a newer build beside a tab of an older one | It does not report its replica as current until the older tab closes | #4 |
 

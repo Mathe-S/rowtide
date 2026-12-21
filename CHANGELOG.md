@@ -4,6 +4,15 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## Unreleased
+
+- The tests that qualified the engine in its first application are here:
+  the replica, the hub and its fault cases, the server in workerd, and the
+  workers in Chromium, WebKit and Firefox, with a deploy and a rollback
+  between two builds. No change to the package's code.
+- The examples' catch-up route refuses a body that isn't JSON, or isn't a
+  sync message, as `bad_message`, as the socket does. It answered 500.
+
 ## 0.2.0-alpha.0
 
 Waiting writes outlive the browser.

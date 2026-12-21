@@ -64,6 +64,8 @@
     "check": "node scripts/check.mjs",
     "test": "vitest run",
     "test:workers": "vitest run --config test/workers/vitest.config.mjs",
+    "test:browser": "node test/browser/run.mjs",
+    "test:two-builds": "node test/browser/two-builds.mjs",
     "pack:candidate": "node scripts/check.mjs --build && pnpm pack",
     "verify:examples": "node scripts/verify-examples.mjs",
     "digest": "node scripts/dist-digest.mjs ."
@@ -83,9 +85,11 @@
     "@typescript/native": "npm:typescript@7.0.2",
     "drizzle-orm": "0.45.3",
     "jsdom": "26.1.0",
+    "playwright": "1.64.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "typescript": "5.9.3",
+    "vite": "8.3.7",
     "vitest": "3.2.7"
   },
   "dependencies": {

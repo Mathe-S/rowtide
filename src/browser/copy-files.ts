@@ -47,7 +47,7 @@ export async function copyPath(location: CopyLocation, person: string, object: {
  * Copies in the private file system, through the SAH pool: opened
  * with `locking_mode = EXCLUSIVE`, which keeps WAL's index in memory so the
  * pool needs no shared memory, and `journal_mode = WAL`, which made writes a
- * third faster. Works only in a dedicated worker in Chromium.
+ * third faster. Works only in a dedicated worker.
  */
 export async function opfsFiles(sqlite3: Sqlite3Static, location: CopyLocation): Promise<CopyFiles> {
   // A holder tab that just closed may still hold the files: the
