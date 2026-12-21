@@ -37,6 +37,9 @@ export type CopyReader = {
 export const REACHED_TIMEOUT_MS = 10_000;
 
 /** The replica behind `handle`, as components read it. */
+/** What `useLateOutcomes` reads: a `DeviceCopyHandle` has it. */
+export type LateOutcomeSource = Pick<DeviceCopyHandle, "lateOutcomes" | "onLateOutcomes" | "clearLateOutcomes">;
+
 export function copyReader(handle: DeviceCopyHandle, options: { reachedTimeoutMs?: number } = {}): CopyReader {
   const reachedTimeoutMs = options.reachedTimeoutMs ?? REACHED_TIMEOUT_MS;
   // What the replica has heard of, kept from the start: a change comes before the status it moves.

@@ -1,4 +1,5 @@
 import type { CopyMigrations, CopyObject, Json, NotLocalReason, WireError } from "../core/index.js";
+import type { LateOutcome } from "./saved-writes.js";
 
 /** Where a copy lives: `saved` in the private file system (or memory where refused), `memory` never saved. */
 export type CopyMode = "saved" | "memory";
@@ -122,6 +123,10 @@ export type TabMessage =
   | { t: "call"; id: number; op: "write"; object: CopyObject; write: TabWrite }
   /** A write this tab made that a restarted hub doesn't know: kept and sent under its first ID and `now`. */
   | { t: "resend"; object: CopyObject; write: TabWrite & { now: number } }
+  /** Writes this tab asked for and got no answer to (the hub went): the tab sends them another way, so a copy that saved one drops it. */
+  | { t: "forget"; object: CopyObject; ids: string[] }
+  /** The person has seen these ended writes (`late`): the copy forgets them. */
+  | { t: "late-clear"; object: CopyObject; ids: string[] }
   /** Deletes the person's copies now (sign-out). Answered with `signed-out`. */
   | { t: "sign-out"; id: number; person: string }
   /** The tab is looked at again, or the network is back: connections are tried or asked now, not at the next timer. */
@@ -169,6 +174,8 @@ export type HubMessage =
   /** To the tab that made it: a delta confirmed the write, or the object refused it (the copy has undone it then). */
   | { t: "settled"; object: string; id: string; ok: true }
   | { t: "settled"; object: string; id: string; ok: false; error: WireError }
+  /** Every write of the object's copy that ended without being applied and that no tab heard of: the whole list, on each change. */
+  | { t: "late"; object: string; outcomes: LateOutcome[] }
   /** The object's writes waiting for it, and whether they are past the drop limits. */
   | { t: "writes"; object: string; pending: number; lost: boolean }
   /** The object refuses this code: the app asks the person to reload. */

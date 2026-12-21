@@ -23,13 +23,24 @@ version.
 - **The repository has no history before its first release.** The guides
   say why things are as they are.
 
-## Waiting writes are in memory
+## Waiting writes
 
-Instant writes waiting for the server live in the hub and in the tab that
-made them, not on disk. Closing the last tab, or losing the hub, loses them.
-While the socket is down, past 200 waiting writes or two minutes after the
-first one that couldn't go out, new instant writes answer `lost`. See
-[writes](./writes.md#limits).
+A saved replica keeps its waiting writes in its file, so they outlive the
+browser and are sent on the next visit, for up to seven days unless the
+host says otherwise. See
+[writes](./writes.md#writes-that-outlive-the-browser). They are not kept:
+
+- in a memory replica (no private file system, or memory mode), where
+  closing the last tab loses them, and past 200 waiting writes or two
+  minutes offline new instant writes answer `lost`;
+- past the host's count for a saved replica (1,000), where new instant
+  writes answer `lost`;
+- when a page of an older version of Rowtide opens the replica: it rebuilds
+  it without them.
+
+A write sent days later runs over whatever was written since. The host's
+methods must be right then, or refuse
+([days later](./writes.md#days-later)).
 
 ## Local retention
 

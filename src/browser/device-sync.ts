@@ -4,6 +4,7 @@ import { objectKeyOf } from "./endpoints.js";
 import { afterFirstPaint, holdCopies, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
 import type { CopyAnswer, CopyInspection, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer } from "./messages.js";
+import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
 
 /** The in-page hub a tab runs where there is no `SharedWorker`. */
@@ -158,6 +159,16 @@ export type DeviceCopyHandle = {
   write(method: string, args: Json): Promise<InstantWrite>;
   /** The copy's instant methods (the device code's `CopyRunner.instant`). */
   readonly instant: readonly string[];
+  /**
+   * Writes that ended without being applied while no tab waited for them: a
+   * browser closed with them waiting, and on a later visit the object
+   * refused them or they were too old to send. The same array until it
+   * changes. Show them, then clear them.
+   */
+  readonly lateOutcomes: readonly LateOutcome[];
+  onLateOutcomes(listener: (outcomes: readonly LateOutcome[]) => void): () => void;
+  /** The person has seen them: the copy forgets these, or all when `ids` is left out. */
+  clearLateOutcomes(ids?: readonly string[]): void;
   close(): void;
 };
 
@@ -182,6 +193,10 @@ export function startDeviceSync(options: DeviceSyncOptions, app: TabApp): Device
   return new TabSync(options, app);
 }
 
+const NO_LATE: readonly LateOutcome[] = Object.freeze([]);
+/** How many unanswered writes a tab remembers for the next hub. */
+const MAX_UNANSWERED = 50;
+
 type Entry = {
   spec: DeviceObjectSpec;
   refs: number;
@@ -192,6 +207,8 @@ type Entry = {
   stallWaiters: Set<() => void>;
   /** The hub's count of writes waiting for this object, and whether they are past the drop limits. */
   writes: { pending: number; lost: boolean };
+  late: readonly LateOutcome[];
+  lateListeners: Set<(outcomes: readonly LateOutcome[]) => void>;
 };
 
 type Settled = { ok: true } | { ok: false; error: WireError };
@@ -223,6 +240,8 @@ class TabSync implements DeviceSync {
   readonly #entries = new Map<string, Entry>();
   readonly #stateListeners = new Set<(state: DeviceSyncState) => void>();
   readonly #calls = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+  /** Writes asked of a hub that went before answering, by ID, with their object's key. */
+  readonly #unanswered = new Map<string, string>();
   readonly #released = new Map<string, () => void>();
   readonly #made = new Map<string, MadeWrite>();
   readonly #channels = new Map<number, LiveChannel>();
@@ -278,6 +297,8 @@ class TabSync implements DeviceSync {
         status: WAITING,
         statusListeners: new Set(),
         changeListeners: new Set(),
+        late: NO_LATE,
+        lateListeners: new Set(),
         stallWaiters: new Set(),
         writes: { pending: 0, lost: false },
       };
@@ -299,6 +320,17 @@ class TabSync implements DeviceSync {
       onChange: (listener) => {
         held.changeListeners.add(listener);
         return () => held.changeListeners.delete(listener);
+      },
+      get lateOutcomes() {
+        return held.late;
+      },
+      onLateOutcomes: (listener) => {
+        held.lateListeners.add(listener);
+        return () => held.lateListeners.delete(listener);
+      },
+      clearLateOutcomes: (ids) => {
+        const gone = ids ?? held.late.map((outcome) => outcome.id);
+        if (gone.length) this.#send({ t: "late-clear", object: { kind: spec.kind, name: spec.name }, ids: [...gone] });
       },
       inspect: () => this.#call<CopyInspection>({ op: "inspect", object: { kind: spec.kind, name: spec.name } }),
       query: (method, args) => this.#query(held, method, args),
@@ -521,8 +553,21 @@ class TabSync implements DeviceSync {
     this.#closeChannels(1006, "hub restarted");
   }
 
+  /** Tells the hub which writes this tab got no answer to. Told again to each new hub, since the one that hears may not be the one that opens the copy. */
+  #forgetUnanswered() {
+    const byObject = new Map<string, string[]>();
+    for (const [id, key] of this.#unanswered) byObject.set(key, [...(byObject.get(key) ?? []), id]);
+    for (const [key, ids] of byObject) {
+      const entry = this.#entries.get(key);
+      if (entry) this.#send({ t: "forget", object: { kind: entry.spec.kind, name: entry.spec.name }, ids });
+    }
+    // Kept short: a hub that restarts again is told the latest ones.
+    for (const id of [...this.#unanswered.keys()].slice(0, Math.max(0, this.#unanswered.size - MAX_UNANSWERED))) this.#unanswered.delete(id);
+  }
+
   /** A new hub doesn't know this tab's waiting writes: they go again under their first IDs and `now`, and the copies if this tab holds them. */
   #handBack() {
+    this.#forgetUnanswered();
     for (const made of this.#made.values()) {
       const entry = this.#entries.get(made.key);
       if (entry) this.#send({ t: "resend", object: { kind: entry.spec.kind, name: entry.spec.name }, write: made.write });
@@ -647,6 +692,13 @@ class TabSync implements DeviceSync {
         entry.writes = { pending: message.pending, lost: message.lost };
         return this.#update();
       }
+      case "late": {
+        const entry = this.#entries.get(message.object);
+        if (!entry) return;
+        entry.late = message.outcomes.length ? message.outcomes : NO_LATE;
+        for (const listener of [...entry.lateListeners]) listener(entry.late);
+        return;
+      }
       case "reload":
         return this.#options.onReload?.();
       case "wiped":
@@ -725,6 +777,9 @@ class TabSync implements DeviceSync {
     try {
       answer = await this.#call<WriteAnswer>({ op: "write", object: { kind: entry.spec.kind, name: entry.spec.name }, write });
     } catch {
+      // The hub went before it answered. The copy may have saved the write: the caller sends it another way, so no hub may send it too.
+      this.#unanswered.set(write.id, key);
+      this.#forgetUnanswered();
       return { local: false, reason: "unavailable" };
     }
     if (!answer.local || !("value" in answer)) return answer;

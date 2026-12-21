@@ -1,6 +1,8 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { copyPath, memoryFiles, personFolder, savedOrMemoryFiles, type CopyFiles, type CopyLocation } from "./copy-files.js";
-import { createCopy, DeviceCopy, objectKey, readHeader, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
+import { createCopy, DeviceCopy, objectKey, readHeader, upgradeCopy, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
+import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
+import type { CopyWrite } from "../core/index.js";
 import type { Clock } from "../core/index.js";
 
 /** The host supplies its SQLite entry, storage namespace and retention policy. */
@@ -174,10 +176,15 @@ export class CopyStore {
     let db: Database | null = null;
     let header: CopyHeader | null = null;
     let empty = false;
+    // The writes a copy of other code saved for this person and object: they go into the copy built in its place.
+    let carried: { writes: CopyWrite<unknown>[]; ended: LateOutcome[] } | null = null;
     try {
       db = await this.#files.open(path);
+      upgradeCopy(db);
       header = readHeader(db);
       empty = !header && Number(db.selectValue("SELECT count(*) FROM sqlite_schema")) === 0;
+      if (header && header.person === input.person && header.object === object && header.schemaVersion !== input.schemaVersion)
+        carried = { writes: readSavedWrites(db), ended: readEndedWrites(db) };
     } catch {
       // Not a database, or not a copy: built again below.
     }
@@ -194,6 +201,15 @@ export class CopyStore {
         // The object already ran cascades; deltas carry every row they changed, and a copy lacks parents.
         db.exec("PRAGMA foreign_keys = OFF");
         createCopy(db, { person: input.person, object, schemaVersion: input.schemaVersion, createdAt: now }, input.migrations);
+        if (carried) {
+          const built = db;
+          const kept = carried;
+          built.transaction(() => {
+            const saved = new SavedWrites(built);
+            saved.replace(kept.writes);
+            for (const outcome of kept.ended) saved.end(outcome);
+          });
+        }
       } catch (error) {
         this.#files.close(path, db);
         this.#files.remove(path);

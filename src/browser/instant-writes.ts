@@ -1,6 +1,7 @@
 import type { CopyInboxItem, CopyRunner, CopyWrite, CopyWriteResult, Json, WriteSettled } from "../core/index.js";
 import { bindable, quote } from "./copy-tables.js";
 import type { CopySnapshot, DeltaMessage, DeviceCopy, RowsMessage, SnapshotResult } from "./device-copy.js";
+import type { LateOutcome } from "./saved-writes.js";
 import { UndoConflictError } from "./undo-log.js";
 
 /**
@@ -30,6 +31,12 @@ import { UndoConflictError } from "./undo-log.js";
  * - **Undo conflict.** A step that doesn't change exactly one row empties
  *   the copy for a snapshot (`DeviceCopy.reset`); the writes stay listed and
  *   run again over the snapshot.
+ * - **Saved.** The list is also kept in the copy (`saved-writes.ts`): a
+ *   write is saved in the transaction that runs it and removed in the one
+ *   that settles it. A link's first opening of a copy takes up what it
+ *   saved (`replace` with `adopt`), so writes outlive the browser. A write
+ *   the object refused, or one too old to send, is recorded as ended until
+ *   a tab has heard of it.
  */
 
 export type { CopyInboxItem, CopyWrite, WriteSettled };
@@ -48,6 +55,33 @@ export type DrainResult = {
   settled: WriteSettled[];
   /** Confirmed in place: nothing was undone or run again. */
   inPlace: boolean;
+  /** Writes of `settled` that ended without being applied, as the copy recorded them: cleared once a tab has heard (`clearEnded`). */
+  ended: LateOutcome[];
+};
+
+export type ReplaceOptions<Caller> = {
+  /**
+   * `true`, a link's first opening of the copy: the writes the copy saved
+   * go before the given ones. `false`: the given list is the whole truth,
+   * and saved writes it lacks are dropped. Left out (a hub from before
+   * saved writes): the given ones run, and what else the copy saved stays
+   * there untouched for a hub that knows of it.
+   */
+  adopt?: boolean;
+  /** Saved writes made before this time are too old to send: dropped and recorded as `expired`. */
+  oldest?: number;
+  /** The session's caller: writes taken up from the copy run as it rather than as the caller saved with them. */
+  caller?: Caller | null;
+  now?: number;
+};
+
+export type ReplaceResult<Caller> = {
+  /** The tables it changed. */
+  tables: string[];
+  /** The list as it is now, in order. */
+  writes: CopyWrite<Caller>[];
+  /** Every ended write the copy holds. */
+  ended: LateOutcome[];
 };
 
 type RowState = { removed: true } | { removed: false; columns: string[]; row: Json[] };
@@ -78,29 +112,67 @@ export class CopyWrites<Caller> {
    */
   write(runner: CopyRunner<Caller> | null, write: CopyWrite<Caller>, { keep = false }: { keep?: boolean } = {}): CopyWriteResult {
     if (this.#writes.some((listed) => listed.id === write.id)) return { local: false, reason: "unavailable" };
-    const result = this.#copy.inTransaction(() => this.#run(runner, write));
-    if (keep || (result.local && "value" in result)) this.#writes.push(write);
+    let listed = false;
+    const result = this.#copy.inTransaction(() => {
+      const ran = this.#run(runner, write);
+      listed = keep || (ran.local && "value" in ran);
+      if (listed) this.#copy.savedWrites.add(write);
+      return ran;
+    });
+    if (listed) this.#writes.push(write);
     return result;
   }
 
   /**
-   * Replaces the list (a hub's writes, when a holder opens the copy): undoes
-   * every entry the log holds, leftovers of a worker that died included,
-   * then runs the given writes in order. Returns the tables it changed.
+   * Replaces the list when a holder opens the copy: undoes every entry the
+   * log holds, leftovers of a worker that died included, then runs the
+   * writes in order. With `adopt`, the writes the copy saved come first,
+   * but for those too old to send.
    */
-  replace(runner: CopyRunner<Caller> | null, writes: readonly CopyWrite<Caller>[]): string[] {
+  replace(runner: CopyRunner<Caller> | null, writes: readonly CopyWrite<Caller>[], options: ReplaceOptions<Caller> = {}): ReplaceResult<Caller> {
+    const copy = this.#copy;
+    const { adopt, oldest, caller, now = Date.now() } = options;
+    const expired: CopyWrite<Caller>[] = [];
+    let list = [...writes];
+    if (adopt) {
+      const given = new Set(writes.map((write) => write.id));
+      const taken: CopyWrite<Caller>[] = [];
+      for (const write of copy.savedWrites.all<Caller>()) {
+        if (given.has(write.id)) continue;
+        if (oldest !== undefined && write.now < oldest) expired.push(write);
+        else taken.push(caller ? { ...write, caller } : write);
+      }
+      list = [...taken, ...writes];
+    }
+    const save = () => {
+      if (adopt === undefined) for (const write of list) copy.savedWrites.add(write);
+      else copy.savedWrites.replace(list);
+      for (const write of expired) copy.savedWrites.end({ id: write.id, method: write.method, madeAt: write.now, endedAt: now, outcome: "expired" });
+    };
     const tables = new Set<string>();
     try {
-      this.#copy.inTransaction(() => {
-        for (const table of this.#copy.undo.undoAll()) tables.add(table);
-        for (const write of writes) if (!this.#contains(write)) this.#runInto(runner, write, tables);
+      copy.inTransaction(() => {
+        for (const table of copy.undo.undoAll()) tables.add(table);
+        save();
+        for (const write of list) if (!this.#contains(write)) this.#runInto(runner, write, tables);
       });
     } catch (error) {
       if (!(error instanceof UndoConflictError)) throw error;
-      this.#copy.reset();
+      copy.reset();
+      copy.inTransaction(save);
     }
-    this.#writes = [...writes];
-    return [...tables];
+    this.#writes = list;
+    return { tables: [...tables], writes: list, ended: copy.savedWrites.ended() };
+  }
+
+  /** Takes writes off the list (their tabs were told they ended): undone, removed from the saved list, and the rest run again. Returns the tables it changed. */
+  forget(runner: CopyRunner<Caller> | null, ids: readonly string[]): string[] {
+    const gone = new Set(ids);
+    return this.replace(
+      runner,
+      this.#writes.filter((write) => !gone.has(write.id)),
+      { adopt: false },
+    ).tables;
   }
 
   /** Every message waiting for the copy, in one transaction. */
@@ -136,6 +208,7 @@ export class CopyWrites<Caller> {
     let outOfStep = false;
     let deltas = false;
     let remaining = this.#writes;
+    let ended: LateOutcome[] = [];
     try {
       copy.inTransaction(() => {
         for (const table of copy.undo.undoAll()) tables.add(table);
@@ -166,6 +239,7 @@ export class CopyWrites<Caller> {
           if (settled.has(write.id)) continue;
           remaining.push(at === undefined ? write : { ...write, answeredAt: at });
         }
+        ended = this.#saveSettled(settled.values());
         for (const write of remaining) this.#runInto(runner, write, tables);
       });
     } catch (error) {
@@ -178,10 +252,11 @@ export class CopyWrites<Caller> {
         // Any snapshot is read after the answer, so it holds the write.
         else if (item.t === "answered") answered.set(item.id, item.version ?? 0);
       }
+      ended = copy.inTransaction(() => this.#saveSettled(settled.values()));
       this.#writes = this.#writes
         .filter((write) => !settled.has(write.id))
         .map((write) => (answered.has(write.id) ? { ...write, answeredAt: answered.get(write.id) } : write));
-      return { status: "reset", version: null, tables: [], rows: [], deltas: false, settled: [...settled.values()], inPlace: false };
+      return { status: "reset", version: null, tables: [], rows: [], deltas: false, settled: [...settled.values()], inPlace: false, ended };
     }
     this.#writes = remaining;
     return {
@@ -192,7 +267,27 @@ export class CopyWrites<Caller> {
       deltas,
       settled: [...settled.values()],
       inPlace: false,
+      ended,
     };
+  }
+
+  /** Inside a transaction: takes settled writes off the saved list and records the listed ones the object refused. */
+  #saveSettled(settled: Iterable<WriteSettled>): LateOutcome[] {
+    const saved = this.#copy.savedWrites;
+    const ended: LateOutcome[] = [];
+    const ids: string[] = [];
+    const endedAt = Date.now();
+    for (const outcome of settled) {
+      ids.push(outcome.id);
+      if (outcome.ok) continue;
+      const write = this.#writes.find((listed) => listed.id === outcome.id);
+      if (!write) continue;
+      const late: LateOutcome = { id: write.id, method: write.method, madeAt: write.now, endedAt, outcome: "refused", error: outcome.error };
+      saved.end(late);
+      ended.push(late);
+    }
+    saved.remove(ids);
+    return ended;
   }
 
   /** Whether the copy's rows already hold the write: the object answered it at a version the copy has reached (the next drain confirms it). */
@@ -241,13 +336,14 @@ export class CopyWrites<Caller> {
     }
     for (const key of copy.undo.touched(applied)) if (!carried.has(key)) return null;
     copy.inTransaction(() => {
+      copy.savedWrites.remove(applied);
       copy.undo.forget(applied);
       for (const delta of deltas) {
         if (copy.applyDelta(delta, { rowsHeld: true }).status !== "applied") throw new Error("A delta checked to follow on was out of step");
       }
     });
     this.#writes = this.#writes.slice(applied.length);
-    return { status: "applied", version: copy.version, tables: [], rows: [], deltas: true, settled: applied.map((id) => ({ id, ok: true })), inPlace: true };
+    return { status: "applied", version: copy.version, tables: [], rows: [], deltas: true, settled: applied.map((id) => ({ id, ok: true })), inPlace: true, ended: [] };
   }
 
   /** Whether the copy holds the row as a delta carries it (or doesn't hold a removed one). */

@@ -135,6 +135,13 @@ The write waits until a new socket sends it again under the same ID. The
 server answers from its receipt, so it runs once. See
 [writes](./writes.md#write-ids-receipts-and-retries).
 
+### A browser closed with writes waiting
+
+A saved replica holds them. The next visit runs them again in the replica,
+sends them under their first IDs, and reports any that the server refused
+or that were too old to send as late outcomes. See
+[writes](./writes.md#writes-that-outlive-the-browser).
+
 ## Troubleshooting
 
 | Symptom | Likely cause | What to check |
@@ -142,8 +149,10 @@ server answers from its receipt, so it runs once. See
 | The replica never becomes `current` | The socket can't open, `sync` gets an error, or the snapshot can't be fetched. | `onStep`: which step is last. `onProblem` messages. That `snapshotUrl` returns a URL for the server's path, and that the snapshot route answers. |
 | Queries answer `local: false` | `not-ready`: no snapshot yet, rows still out, or no holder. `unruled`: the query read a table with no rule for the role. `history`: it read history rows. `no-method`: the device code has no such query. `unavailable`: stalled or failed. | The `reason`. The rules for each table the query reads. The replica's phase. |
 | Writes answer `not-ready` | The tab isn't `ready`, the replica has no snapshot, a snapshot is downloading, or the replica is `stalled`. | `DeviceSyncState.status` and the replica's phase. Send a confirmed write meanwhile. |
-| Writes answer `lost` | Over 200 writes waited, or two minutes passed, with the socket down. | Why the socket is down. `inspect()` shows the waiting IDs. |
+| Writes answer `lost` | With the socket down: over 1,000 writes waited in a saved replica (`savedWrites.maxWaiting`), or over 200 writes or two minutes in a memory one. | Why the socket is down. `inspect()` shows the waiting IDs. |
 | A second tab stays `waiting` or `elsewhere` | Another tab holds the replicas. `elsewhere`: no `SharedWorker`, so only the holding tab reads replicas. A long `waiting`: the holding tab's worker is starting or failed. | `useHeldTooLong(state.status, ms)`, then read from the server. |
+| A write shows up days after it was made | A saved replica sent it on a later visit. | `savedWrites.maxAgeMs`, and that the method is right when replayed late. |
+| A write ran twice | The server pruned its receipt before the device sent it again. | That receipts are kept at least `savedWrites.maxAgeMs`, and that the server refuses with `writeTooOld`. |
 | Every visit takes a snapshot | Replicas are in memory (`saved: false`), or the schema version, person ID, pool, root or suffix changes between visits, or replicas outlive `unusedMs`. | `saved` and `fallback`. That `syncSchemaVersion` is stable for the same migrations and rules. `inspect()` before and after a reload. |
 | A token loop | The host's token source returns the same expired token when forced, or the device clock is far off. | `getToken({ forceRefresh: true })` must return a newly issued token. Set `TokenClock.fresh` and `refreshAtLeastAfterMs`. |
 | Worker file 404 after a deploy | Open pages of the old build start workers by their old file names. A SQLite worker that fails to start gives up the lock so another tab can try; a tab of another transport version reads `other-build`. | Keep the previous build's worker files available while old pages may be open. Bump `transportVersion` when tab and hub messages change. |

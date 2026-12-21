@@ -1,10 +1,10 @@
-import type { CopyWriteResult, Json } from "../core/index.js";
+import { CATCH_UP_WINDOW_MS, type CopyWriteResult, type Json } from "../core/index.js";
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
 import { labelSchemaVersion, type SyncMessage } from "./device-copy.js";
-import type { CopyState, DrainArgs, OpenedCopy, SnapshotOutcome, WriteArgs } from "./holder.js";
+import type { CopyState, DrainArgs, ForgetArgs, OpenArgs, OpenedCopy, SnapshotOutcome, WriteArgs } from "./holder.js";
 import type { CopyInboxItem, DrainResult, WriteSettled } from "./instant-writes.js";
-import { LinkWrites, MAX_WAITING_MS } from "./link-writes.js";
+import { DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
 import type {
   CopyAnswer,
@@ -21,6 +21,7 @@ import type {
 } from "./messages.js";
 import { copyWrite, type PendingWrite, type PendingWrites } from "./pending-writes.js";
 import { HOLDER_GONE } from "./rpc.js";
+import type { LateOutcome } from "./saved-writes.js";
 import { TokenRefresh } from "./session-tokens.js";
 
 /**
@@ -104,6 +105,8 @@ export type StopReason = Extract<CopyPhase, "forbidden" | "schema-mismatch" | "r
 /** A holder as a link calls it. */
 export type HolderHandle = {
   generation: number;
+  /** Whether its copies are saved to the device; false for a holder that fell back to memory. */
+  saved?: boolean;
   call<T>(op: string, args: unknown): Promise<T>;
 };
 
@@ -132,8 +135,12 @@ export type LinkHost = {
   reload(): void;
   /** The object's copies are of another schema; `objectSchema` is the one it sent. */
   schemaMismatch(objectSchema: string, deviceSchema: string): void;
-  /** Sends to one tab, if it is still there (a write's `settled`). */
-  tell(tab: string, message: HubMessage): void;
+  /** Sends to one tab (a write's `settled`); false when it is no longer there. */
+  tell(tab: string, message: HubMessage): boolean;
+  /** The caller the session's token names: writes a copy saved run as it. */
+  caller?(): Promise<unknown>;
+  /** The host's limits for a copy that saves its writes: how old one may be and still be sent (`CATCH_UP_WINDOW_MS`), and how many may wait (`DEFAULT_SAVED_WAITING_WRITES`). */
+  savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
   /** Tests: the drop limits instead of 200 writes and two minutes. */
   writeLimits?: { writes: number; ms: number };
   /** Tests: `HOLDER_STALL_MS` instead. */
@@ -214,6 +221,16 @@ export class ObjectLink<Caller> {
    * drop limits, or `MAX_WAITING_MS` more pass.
    */
   #idleWithWrites = false;
+  /** A saved copy has opened under this link: what it saved was taken up, and from then on this link's list is the whole truth. */
+  #adopted = false;
+  /** Writes that ended without being applied and that no tab heard of (`late`). */
+  #late: LateOutcome[] = [];
+  /** Refusals of writes no tab waits for, received with no copy open: recorded once one opens. */
+  #heldRefusals: CopyInboxItem[] = [];
+  /** Writes a tab asked for and got no answer to: not taken up from a copy that saved them. */
+  #unanswered = new Set<string>();
+  /** Ended writes to clear from the copy once one is open. */
+  #clearLater = new Set<string>();
   /** Called once the link closes itself for being idle. */
   onIdle: (() => void) | null = null;
   /** The application's channels on this socket (`SocketChannels`). */
@@ -238,7 +255,12 @@ export class ObjectLink<Caller> {
         },
         tell: (tab, message) => host.tell(tab, message),
       },
-      host.writeLimits,
+      // A copy that saves its writes keeps them however long the socket is down.
+      () =>
+        host.writeLimits ??
+        (host.holder()?.saved
+          ? { writes: host.savedWrites?.maxWaiting ?? DEFAULT_SAVED_WAITING_WRITES, ms: Number.POSITIVE_INFINITY }
+          : { writes: MAX_WAITING_WRITES, ms: MAX_WAITING_MS }),
     );
     this.#backoff = new Backoff({ random: host.random });
     // A fresh token a minute before the socket's runs out. While no tab answers, the object closes the socket for an expired one (4001) and the link reconnects.
@@ -280,6 +302,24 @@ export class ObjectLink<Caller> {
   /** Past the drop limits: new writes aren't run here. */
   get lost(): boolean {
     return this.#writes.lost;
+  }
+
+  /** Writes that ended without being applied and that no tab heard of. */
+  get late(): readonly LateOutcome[] {
+    return this.#late;
+  }
+
+  /** The person has seen these ended writes: the copy forgets them, now or when it next opens. */
+  clearLate(ids: readonly string[]) {
+    const gone = new Set(ids);
+    if (!this.#late.some((outcome) => gone.has(outcome.id))) return;
+    this.#setLate(this.#late.filter((outcome) => !gone.has(outcome.id)));
+    this.#clearEnded([...gone]);
+  }
+
+  /** A tab got no answer to these writes and sends them another way: a copy that saved one must not send it too. */
+  forgetUnanswered(ids: readonly string[]) {
+    for (const id of ids) if (!this.pending.has(id)) this.#unanswered.add(id);
   }
 
   /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew. */
@@ -358,7 +398,7 @@ export class ObjectLink<Caller> {
   stop(reason: StopReason) {
     this.#stopped = reason;
     this.#stalled = this.#behind = this.#broken = false;
-    this.#writes.drop({ code: reason === "forbidden" ? "forbidden" : "unavailable" });
+    this.#forget(this.#writes.drop({ code: reason === "forbidden" ? "forbidden" : "unavailable" }));
     this.#closeSocket(1000, reason);
     this.#clearTimers();
     this.#setPhase(reason);
@@ -379,7 +419,7 @@ export class ObjectLink<Caller> {
     this.#closed = true;
     this.#idleWithWrites = false;
     this.#stalled = this.#behind = this.#broken = false;
-    this.#writes.drop({ code: "unavailable" });
+    this.#forget(this.#writes.drop({ code: "unavailable" }));
     this.#closeSocket(1000, "closed");
     this.#live.closeAll(1000, "closed");
     this.#clearTimers();
@@ -516,7 +556,9 @@ export class ObjectLink<Caller> {
    * kept even if it doesn't run there), and sent.
    */
   async resend(write: TabWrite & { now: number }, caller: Caller | null, tab: string | null) {
-    if (this.pending.has(write.id) || this.#stopped || this.#closed) return;
+    // One the copy saved and this link took up: the tab that made it hears how it ends.
+    if (this.pending.has(write.id)) return this.pending.claim(write.id, tab);
+    if (this.#stopped || this.#closed) return;
     const pending: PendingWrite<Caller> = { ...write, caller, tab };
     const holder = this.#host.holder();
     const copy = this.#copy;
@@ -548,6 +590,9 @@ export class ObjectLink<Caller> {
   async #openCopy() {
     // The token's claims come first (cached after the first ask): a "view as" token moves the session to memory copies before any file opens.
     const token = await this.#host.token({}).catch(() => undefined);
+    // The first opening of a saved copy takes up the writes it saved, as the session's caller.
+    const adopt = !this.#adopted;
+    const caller = adopt && token ? ((await this.#host.caller?.().catch(() => null)) ?? null) : null;
     this.#opening = false;
     if (this.#closed || this.#stopped) return;
     if (token === null) return this.#host.signedOut();
@@ -558,9 +603,20 @@ export class ObjectLink<Caller> {
     this.#setPhase("connecting");
     try {
       // The holder undoes what the copy's undo log holds and runs the pending writes again before answering, so nothing reads the copy in between.
-      const opened = await holder.call<OpenedCopy>("open", { person: session.person, object: this.spec, mode: session.mode, writes: this.pending.forCopy() });
+      const opened = await holder.call<OpenedCopy<Caller>>("open", {
+        person: session.person,
+        object: this.spec,
+        mode: session.mode,
+        writes: this.pending.forCopy(),
+        adopt,
+        oldest: Date.now() - (this.#host.savedWrites?.maxAgeMs ?? CATCH_UP_WINDOW_MS),
+        caller: caller as Caller | null,
+      } satisfies OpenArgs<Caller>);
       if (this.#host.holder() !== holder) return;
       this.#copy = { id: opened.id, generation: holder.generation };
+      // A copy in memory shows nothing of what a saved one holds: the next saved one is still the first.
+      if (opened.saved !== false) this.#adopted = true;
+      this.#takeUp(opened);
       this.#step("copy-opened");
       // A tab reads a copy only once it knows the copy has rows, and while the socket can't open the phase doesn't
       // change again. So say the version here, once: after the catch-up request has left, since the tabs' first
@@ -758,7 +814,11 @@ export class ObjectLink<Caller> {
     const copy = this.#copy;
     if (!holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) {
       // No copy: deltas are dropped (the next holder syncs again); a refusal still settles, and the next opening leaves the write out.
-      this.#writes.settle(answers.flatMap((item) => (item.t === "refused" ? [{ id: item.id, ok: false as const, error: item.error }] : [])));
+      // One no tab waits for is held until a copy can record it.
+      const refused = answers.filter((item) => item.t === "refused");
+      const waited = (id: string) => this.pending.all().some((write) => write.id === id && write.tab !== null);
+      this.#heldRefusals.push(...refused.filter((item) => !waited(item.id)));
+      this.#writes.settle(refused.flatMap((item) => (waited(item.id) ? [{ id: item.id, ok: false as const, error: item.error }] : [])));
       return;
     }
     let result: DrainResult;
@@ -793,7 +853,7 @@ export class ObjectLink<Caller> {
       if (item.t === "refused" && !settled.has(item.id)) settled.set(item.id, { id: item.id, ok: false, error: item.error });
       if (item.t === "delta") for (const id of item.applied) if (!settled.has(id)) settled.set(id, { id, ok: true });
     }
-    this.#writes.settle([...settled.values()]);
+    this.#ended(result.ended, this.#writes.settle([...settled.values()]));
     if (result.status !== "applied" && this.#host.holder() === holder) await this.#sendSync(holder, copy.id);
   }
 
@@ -978,12 +1038,70 @@ export class ObjectLink<Caller> {
   }
 
   /** A write its tab sent to the object instead ran in the copy after all: it is undone there. */
+  /** What a copy listed when it opened: saved writes to take up, and the ended ones no tab heard of. */
+  #takeUp(opened: OpenedCopy<Caller>) {
+    // Older holders answer without the lists.
+    const writes = opened.writes ?? [];
+    // The tab that made these got no answer and sends them another way.
+    const unanswered = writes.filter((write) => this.#unanswered.has(write.id)).map((write) => write.id);
+    this.#unanswered.clear();
+    this.#writes.adopt(unanswered.length ? writes.filter((write) => !unanswered.includes(write.id)) : writes);
+    this.#forget(unanswered);
+    // Seen by the person, or heard by a tab, while no copy was open.
+    const cleared = [...this.#clearLater];
+    this.#clearLater.clear();
+    this.#clearEnded(cleared);
+    this.#setLate((opened.ended ?? []).filter((outcome) => !cleared.includes(outcome.id)));
+    for (const item of this.#heldRefusals.splice(0)) this.#take(item);
+  }
+
+  #setLate(late: readonly LateOutcome[]) {
+    if (late.length === 0 && this.#late.length === 0) return;
+    this.#late = [...late];
+    this.#host.notify({ t: "late", object: this.key, outcomes: this.#late });
+  }
+
+  /** Takes writes off the copy's list, if one is open: their tabs heard they ended. Without one, the next opening leaves them out. */
+  #forget(ids: readonly string[]) {
+    const holder = this.#host.holder();
+    const copy = this.#copy;
+    if (ids.length === 0 || !holder || !copy || copy.generation !== holder.generation) return;
+    void holder.call<string[]>("forget", { id: copy.id, ids: [...ids] } satisfies ForgetArgs).then(
+      (tables) => {
+        if (tables.length && !this.#closed && !this.#stopped) this.#host.notify({ t: "changed", object: this.key, tables, version: this.#status.version, notice: [] });
+      },
+      () => undefined,
+    );
+  }
+
+  /** The copy forgets ended writes a tab has heard of, now or once it is open. */
+  #clearEnded(ids: readonly string[]) {
+    if (ids.length === 0) return;
+    const holder = this.#host.holder();
+    const copy = this.#copy;
+    const later = () => {
+      for (const id of ids) this.#clearLater.add(id);
+    };
+    if (!holder || !copy || copy.generation !== holder.generation) return later();
+    void holder.call("clearEnded", { id: copy.id, ids: [...ids] } satisfies ForgetArgs).catch(later);
+  }
+
+  /** After a drain: tabs that made refused writes have heard; what no tab heard is shown later. */
+  #ended(ended: readonly LateOutcome[] | undefined, heard: ReadonlySet<string>) {
+    if (!ended?.length) return;
+    this.#clearEnded(ended.filter((outcome) => heard.has(outcome.id)).map((outcome) => outcome.id));
+    const unheard = ended.filter((outcome) => !heard.has(outcome.id));
+    if (unheard.length) this.#setLate([...this.#late, ...unheard]);
+  }
+
   #undoLate(holder: Holder, id: number, write: string) {
     this.#enqueue(() =>
       this.#withCopy(async (now, copy) => {
         if (now !== holder || copy !== id) return;
         const items: CopyInboxItem[] = [{ t: "refused", id: write, error: { code: "unavailable" } }];
         const result = await holder.call<DrainResult>("drain", { id, items } satisfies DrainArgs);
+        // Its tab was told to send it another way.
+        this.#clearEnded((result.ended ?? []).map((outcome) => outcome.id));
         this.#changed(result.tables, result.version, result.status === "reset" ? "catching-up" : this.#status.phase, [], false);
         if (result.status === "reset") await this.#sendSync(holder, id);
       }),

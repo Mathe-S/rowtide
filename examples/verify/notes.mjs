@@ -3,7 +3,8 @@ import { current, expect, results, signIn, startProxy, startWorker, status, unti
 /**
  * The notes example in a real browser, against a local Worker: two people,
  * two tabs, a reload with sync cut off, writes made offline, a refusal the
- * replica makes itself and one only the server makes.
+ * replica makes itself and one only the server makes, and writes that wait
+ * through a browser with every tab closed.
  */
 
 const bodies = (page) => page.getByTestId("note-body").allTextContents();
@@ -149,6 +150,55 @@ export async function verifyNotes(browser, port) {
       await gone(second, "green tea");
       const [mine, theirs] = [(await bodies(second)).sort(), (await bodies(bo)).sort()];
       expect(JSON.stringify(mine) === JSON.stringify(theirs), `the two people differ: ${mine} / ${theirs}`);
+    });
+
+    await check("writes waiting when every tab closes are saved in the replica", async () => {
+      // Bo's note: only its author removes one.
+      await add(bo, "oolong");
+      await has(second, "oolong");
+      await adaContext.setOffline(true);
+      proxy.cut();
+      await add(second, "kept through a close");
+      await has(second, "kept through a close");
+      // Bo removes the note Ada edits: her edit will be refused with no tab of hers waiting for it.
+      await note(bo, "oolong").getByTestId("remove").click();
+      await gone(bo, "oolong");
+      await edit(second, "oolong", "white tea");
+      await has(second, "white tea");
+      await until(async () => (await status(second)).pending === 2, "two writes should be waiting");
+      await second.close();
+      expect(adaContext.pages().length === 0, "a tab of Ada's is still open");
+      expect(!(await bodies(bo)).includes("kept through a close"), "a waiting write reached the other person");
+    });
+
+    let third;
+    await check("the next visit sends them, and tells the person which one the server refused", async () => {
+      await adaContext.setOffline(false);
+      proxy.restore();
+      third = await adaContext.newPage();
+      third.on("pageerror", (error) => problems.push(`ada: ${error.message}`));
+      await third.goto(proxy.origin);
+      await current(third);
+      await has(bo, "kept through a close");
+      await until(async () => (await status(third)).pending === 0, "the saved writes never settled", 30_000);
+      await third.getByTestId("late").waitFor();
+      expect((await third.getByTestId("late").getAttribute("data-count")) === "1", "one write should have ended unsaved");
+      await gone(third, "white tea");
+      const [mine, theirs] = [(await bodies(third)).sort(), (await bodies(bo)).sort()];
+      expect(JSON.stringify(mine) === JSON.stringify(theirs), `the two people differ: ${mine} / ${theirs}`);
+      expect(mine.filter((body) => body === "kept through a close").length === 1, "the saved write ran more than once");
+    });
+
+    await check("the notice stays until it is dismissed, and then stays gone", async () => {
+      await third.reload();
+      await current(third);
+      await third.getByTestId("late").waitFor();
+      await third.getByTestId("late-dismiss").click();
+      await third.getByTestId("late").waitFor({ state: "detached" });
+      await third.reload();
+      await current(third);
+      await has(third, "kept through a close");
+      expect((await third.getByTestId("late").count()) === 0, "a dismissed notice came back");
     });
 
     await check("no page raised an error", async () => expect(problems.length === 0, problems.join("; ")));

@@ -13,6 +13,9 @@ import type { CopyWrite } from "../core/index.js";
  * - **Reconnect.** A new socket gets them again under their first IDs, in
  *   order; the object answers a repeat from `_mutations`, so it writes once.
  * - **Order** is the order they were made (a `Map` keeps insertion order).
+ * - **A closed browser.** The copy saves the list too (`saved-writes.ts`);
+ *   a link's first opening of it takes up what was saved (`adopt`), with no
+ *   tab waiting for those.
  */
 
 export type PendingWrite<Caller> = CopyWrite<Caller> & {
@@ -51,6 +54,35 @@ export class PendingWrites<Caller> {
       settled.push(write);
     }
     return settled;
+  }
+
+  /**
+   * Takes up the copy's list (`OpenedCopy.writes`): the writes it holds that
+   * this lacks join with no tab, and the order becomes the copy's, with
+   * anything made since at the end. Returns the ones that joined.
+   */
+  adopt(listed: readonly CopyWrite<Caller>[]): PendingWrite<Caller>[] {
+    const joined: PendingWrite<Caller>[] = [];
+    const next = new Map<string, PendingWrite<Caller>>();
+    for (const write of listed) {
+      const known = this.#writes.get(write.id);
+      if (known) next.set(write.id, known);
+      else {
+        const taken = { ...write, tab: null };
+        next.set(write.id, taken);
+        joined.push(taken);
+      }
+    }
+    for (const [id, write] of this.#writes) if (!next.has(id)) next.set(id, write);
+    this.#writes.clear();
+    for (const [id, write] of next) this.#writes.set(id, write);
+    return joined;
+  }
+
+  /** A tab sent a write again that waits here with no tab: it hears how the write ends. */
+  claim(id: string, tab: string | null) {
+    const write = this.#writes.get(id);
+    if (write && write.tab === null && tab !== null) this.#writes.set(id, { ...write, tab });
   }
 
   /** In the order they were made. */

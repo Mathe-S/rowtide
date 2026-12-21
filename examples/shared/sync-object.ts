@@ -7,6 +7,8 @@ import {
   pruneChanges,
   raiseVersion,
   readReceipt,
+  RECEIPT_KEEP_MS,
+  writeTooOld,
   readSnapshot,
   reconcileTriggers,
   recordReceipt,
@@ -58,7 +60,7 @@ export type ObjectEnv = { TOKEN_SECRET: string };
 type Attachment = { socketId: string; caller: Caller; path: string; sync?: SocketSyncState };
 
 /** How long a mutation's record is kept: a device offline for longer has dropped the write itself. */
-const RECEIPT_MS = 7 * 24 * 60 * 60_000;
+const RECEIPT_MS = RECEIPT_KEEP_MS;
 /** A device's clock is believed within this of the server's. */
 const CLOCK_TRUST_MS = 2 * 60_000;
 
@@ -285,6 +287,8 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
       const recorded = readReceipt(sql, caller.identity, id);
       if (recorded) return { ok: true, value: recorded.value, version: syncState(sql).version };
       const serverNow = Date.now();
+      // Older than the receipts are kept: it may have run already, and its receipt would be gone.
+      if (writeTooOld(deviceNow, serverNow, RECEIPT_MS)) throw new Refusal("conflict");
       // An instant write keeps the time the person made it, when the device's clock is believable.
       const now = method.instant && deviceNow !== undefined && Math.abs(deviceNow - serverNow) <= CLOCK_TRUST_MS ? deviceNow : serverNow;
       ({ version, value } = this.ctx.storage.transactionSync(() => {

@@ -1,5 +1,6 @@
 import { StrictMode, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
+import { useLateOutcomes } from "@rowtide/sync/react";
 import { refusalText, useLiveQuery, useReplica, useSync, write, type Replica } from "../../shared/browser/react";
 import { Page, SignIn, SyncStatus } from "../../shared/browser/shell";
 import type { Note } from "../definition";
@@ -59,6 +60,8 @@ function Board({ person }: { person: string }) {
   const notes = useLiveQuery<Note[]>(app.session, BOARD, replica, "list", {});
   const [body, setBody] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
+  // Writes a closed browser left waiting, which ended on a later visit without being applied.
+  const late = useLateOutcomes(replica?.handle ?? null);
 
   // For the example's own checks (verify/run.mjs): what the replica holds, not what the page shows.
   useEffect(() => {
@@ -95,6 +98,14 @@ function Board({ person }: { person: string }) {
       {problem ? (
         <p className="problem" role="alert" data-testid="problem">
           {problem}
+        </p>
+      ) : null}
+      {late.outcomes.length ? (
+        <p className="problem" role="status" data-testid="late" data-count={late.outcomes.length}>
+          {late.outcomes.length === 1 ? "1 change" : `${late.outcomes.length} changes`} from an earlier visit could not be saved.{" "}
+          <button type="button" data-testid="late-dismiss" onClick={() => late.clear()}>
+            Dismiss
+          </button>
         </p>
       ) : null}
       {notes.error ? (

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { APPLIED_WINDOW_MS, appliedReceipts, ranges, readReceipt, recordReceipt, split } from "../src/cloudflare/index.ts";
+import { APPLIED_WINDOW_MS, RECEIPT_KEEP_MS, appliedReceipts, ranges, readReceipt, recordReceipt, split, writeTooOld } from "../src/cloudflare/index.ts";
 
 // A Durable Object's `sql.exec` over an in-memory database.
 function storage() {
@@ -93,5 +93,33 @@ describe("delta sizes", () => {
     const parts = split([change], 2);
     expect(parts.map((part) => part.map(({ upsert, remove }) => [upsert.ids, remove]))).toEqual([[[["a", "b"], []]], [[["c"], ["d"]]], [[[], ["e"]]]]);
     expect(split([], 2)).toEqual([[]]);
+  });
+});
+
+describe("a write a device saved and sends days later", () => {
+  const DAY = 24 * 60 * 60_000;
+
+  it("is answered from its receipt while receipts are kept, and refused once its receipt may be gone", () => {
+    const sql = storage();
+    const madeAt = 1_000_000;
+    // It ran a minute after it was made; the answer was lost with the browser.
+    recordReceipt(sql, "ann", "w1", { ok: 1 }, 7, madeAt + 60_000, RECEIPT_KEEP_MS);
+    const sixDaysOn = madeAt + 6 * DAY;
+    expect(writeTooOld(madeAt, sixDaysOn)).toBe(false);
+    expect(readReceipt(sql, "ann", "w1")).toEqual({ value: { ok: 1 } });
+    // Later receipts prune it once it is past its keep time.
+    const eightDaysOn = madeAt + 8 * DAY;
+    recordReceipt(sql, "ann", "w2", null, 8, eightDaysOn, RECEIPT_KEEP_MS);
+    expect(readReceipt(sql, "ann", "w1")).toBeUndefined();
+    // Without the guard the repeat would run a second time.
+    expect(writeTooOld(madeAt, eightDaysOn)).toBe(true);
+  });
+
+  it("lets through a write with no device time or a clock ahead, and follows the host's keep time", () => {
+    expect(writeTooOld(undefined, 10 * DAY)).toBe(false);
+    expect(writeTooOld(Number.NaN, 10 * DAY)).toBe(false);
+    expect(writeTooOld(11 * DAY, 10 * DAY)).toBe(false);
+    expect(writeTooOld(0, 2 * DAY, DAY)).toBe(true);
+    expect(writeTooOld(0, DAY, DAY)).toBe(false);
   });
 });
