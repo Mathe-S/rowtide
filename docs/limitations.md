@@ -1,0 +1,145 @@
+# Limitations and stability
+
+Rowtide is alpha software. This page lists what it doesn't do, what it
+needs from the browser and the server, how its API may change before 1.0,
+and how to report a problem.
+
+## Status
+
+The API, the sync protocol and the replica format may still change. Pin the
+version you use, and expect to change code when you move to a new minor
+version.
+
+## Waiting writes are in memory
+
+Instant writes waiting for the server live in the hub and in the tab that
+made them, not on disk. Closing the last tab, or losing the hub, loses them.
+While the socket is down, past 200 waiting writes or two minutes after the
+first one that couldn't go out, new instant writes answer `lost`. See
+[writes](./writes.md#limits).
+
+## Local retention
+
+- A replica unused for longer than `unusedMs` is deleted the next time a
+  saved store opens. You choose the period; the examples use 30 days.
+- `DeviceSync.signOut()` deletes the person's replicas. A sign-out that
+  can't finish at once is finished by the next hub with a holder.
+- Browsers may evict the private file system's data, and some refuse it
+  (private browsing). Rowtide then builds the replica again from a snapshot,
+  or keeps it in memory and reports `saved: false` with a `fallback` reason.
+  Don't treat a replica as the only copy of anything.
+
+## Authorization is yours
+
+Rowtide filters what leaves the server by the role your server derives. It
+does not authenticate callers or authorize writes. Your server verifies every
+token and checks every write, including instant writes that already ran in a
+replica. See [auth and visibility](./auth-and-visibility.md#who-does-what).
+
+## Transactions stop at one object
+
+Each object is one Durable Object, and each write is one of its
+transactions. No transaction spans two objects, and Rowtide never opens one
+on the server: the host does, and records the write's receipt inside it.
+
+## Platform requirements
+
+In the browser:
+
+- A dedicated `Worker` and Web Locks (`navigator.locks`). Without either, the
+  tab's sync state is `unsupported` and the host reads from the server.
+- The origin private file system with SQLite WASM's SAH pool
+  (`installOpfsSAHPoolVfs`, sync access handles in a dedicated worker) for
+  saved replicas. Without it, replicas live in memory for the worker's life.
+- `WebSocket`, `fetch`, `crypto.subtle` and `crypto.randomUUID`.
+- `SharedWorker` is optional. Without it, the tab that holds the replicas
+  runs the hub itself; other tabs read `elsewhere` and use the server until
+  they take the lock.
+- `localStorage` and `BroadcastChannel` are used for the sign-out record and
+  for sign-out without a shared worker. Without storage, a wipe happens at
+  once or not at all.
+- React 19 is an optional peer, for `@rowtide/sync/react` only.
+
+On the server:
+
+- Cloudflare Workers with Durable Objects on SQLite storage
+  (`ctx.storage.sql`, `transactionSync`) and the WebSocket hibernation API
+  (socket attachments).
+
+The package's unit tests run in Node with Vitest. The examples' browser
+checks run in Chromium against local Durable Objects. The source handles
+WebKit's shared worker restarts and Safari's refusal of the file system in
+private browsing.
+
+## API stability before 1.0
+
+- Any 0.x minor release may break the API.
+- 1.0 waits for a review of the API's stability.
+- The public API is the four entry points: `@rowtide/sync/core`,
+  `@rowtide/sync/browser`, `@rowtide/sync/cloudflare` and
+  `@rowtide/sync/react`. Deep imports into the package are not supported,
+  and the package's `exports` don't allow them.
+
+## Upgrades and deploys
+
+Several versions meet during a deploy: old pages, a new server, and a
+shared worker from either build.
+
+- **Sync protocol.** Devices send `SYNC_PROTOCOL` with `sync`. A server
+  answers a device below `MIN_SYNC_PROTOCOL` with `reload`, and a device
+  newer than itself with `unavailable`, so it tries again later.
+- **Schema version.** `syncSchemaVersion` changes when the migrations
+  change, when a rule changes the tables, keys, columns or masks a role is
+  sent, or when `SYNC_COPY_FORMAT` changes. A row condition alone doesn't
+  change it. A replica of another version is replaced by a snapshot. When
+  the server's version has more migrations than the device's, tabs are asked
+  to reload; otherwise the replica stops in `schema-mismatch` and tries again
+  ten minutes later.
+- **Tabs and hub.** Bump `transportVersion` when a build changes the
+  messages between tabs and the hub. A tab whose version differs from the
+  hub's reads `other-build` and uses the server until it reloads.
+- **One holder for every build.** The holder lock is shared by all builds,
+  so only one hub at a time has replicas. Tabs of the other build see no
+  holder, and their queries answer `not-ready`.
+- **Older peers.** A device accepts a write's answer without a version and
+  deltas without `changed`, which older servers send.
+
+Keep these stable across upgrades, or replicas and sign-out records are
+orphaned:
+
+- The replica location: `poolName`, `root` and `suffix` (`CopyLocation`).
+- The person identifier (`DeviceSyncOptions.person`). Replica file names
+  are derived from it.
+- The holder lock (`TabApp.holderLock`). Every build must use the same one,
+  so two builds never open the replicas at once.
+- The sign-out record's `localStorage` keys and `poolDirectory`
+  (`SignOutConfig`).
+
+The other names (the tab and hub lock prefixes, the fallback channel) must
+be unique to your application on its origin.
+
+## Not included
+
+- **Authentication.** Bring your own sign-in and tokens.
+- **A schema library or ORM.** Rowtide reads your tables through a
+  `SchemaReader` and builds SQL with your `SqlBuilder`. The examples adapt
+  Drizzle.
+- **Conflict-free data types.** Writes are replayed in the server's commit
+  order. When two people change the same row, the write the server committed
+  last wins.
+- **Transactions across objects.**
+- **Servers other than Cloudflare.** The server side runs only in Durable
+  Objects.
+
+## Reporting bugs with synthetic data
+
+Open an issue with a minimal reproduction based on the
+[examples](../examples/README.md): the schema, rules and methods, the steps,
+what you expected and what happened. Include `onStep` timings,
+`onProblem` messages and the output of `inspect()` where they help.
+
+Use made-up data only. Never include real user data, tokens, cookies or
+production URLs; use `example.com` addresses and short invented names.
+
+Report security problems privately, through the repository's private
+vulnerability reporting, not in an issue. See [SECURITY.md](../SECURITY.md).

@@ -1,0 +1,311 @@
+import { rowIdSql } from "../core/index.js";
+
+/** What the change log reads of a compiled rule. */
+export type LoggedRules = {
+  readonly tables: ReadonlyMap<string, { readonly name: string; readonly key: readonly string[]; readonly scope: { readonly column: string } | null }>;
+};
+
+/**
+ * The change log: `_changes` holds `(version, tbl,
+ * row_id, deleted, at)` for every written row of a table with a visibility
+ * rule, filled by SQLite triggers in the writing transaction, so foreign-key
+ * cascades, set-based writes and raw `sql.exec` writes are logged too.
+ *
+ * - The version lives in the one-row `_sync_version` (`v`). The tracked
+ *   storage raises it once per transaction, before the first write that can
+ *   reach a ruled table (`writesRuledTable` then `raiseVersion`); a data
+ *   migration that writes ruled tables calls `raiseVersion` itself. Objects
+ *   with no rules never raise it and have no triggers.
+ * - `_sync_version.at` is when `v` was last raised; the triggers copy it into
+ *   each entry, so pruning by age needs no extra write.
+ * - `_sync_version.pruned`: every change after this version is still in the
+ *   log. A device whose copy is older reconciles by visible IDs instead.
+ * - On every start, after migrations, `reconcileTriggers` brings the
+ *   triggers in line with the rules: Drizzle's table rebuild drops a table's
+ *   triggers silently.
+ *
+ * Row IDs: a single-column key as text; a composite key as `json_array` of
+ * its parts in key order (`["a",1]`), which no separator can make ambiguous.
+ */
+
+/** Time between prune runs while the log holds entries. */
+export const PRUNE_INTERVAL_MS = 24 * 60 * 60_000;
+/** A run that hit its row limit runs again this soon. */
+export const PRUNE_AGAIN_MS = 60_000;
+/** Entries a prune run deletes at most (one billed write each), in batches. */
+export const PRUNE_ROWS_PER_RUN = 5_000;
+const PRUNE_BATCH = 1_000;
+
+const TRIGGER_PREFIX = "_log_";
+type Operation = "insert" | "update" | "delete";
+
+const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
+
+export const triggerName = (table: string, operation: Operation) => `${TRIGGER_PREFIX}${table}_${operation}`;
+
+/**
+ * The three triggers of one ruled table. An update that changes the key also
+ * logs the old key as deleted. A row written twice in one version costs one
+ * entry; its last write decides `deleted`.
+ *
+ * With a `scope` column, each entry also holds the row's scope at the end of
+ * the version (`scope`; a deleted row's last) and, when it differs, at the
+ * start (`old_scope`, `''` when the row didn't exist or had none): the
+ * people who could have held the row before and after. Same-scope writes
+ * write nothing more; a moved row costs no extra entry. Without a scope
+ * column both stay NULL.
+ */
+export function triggerStatements(table: string, key: readonly string[], scope: string | null = null): Map<string, string> {
+  const scopeOf = (prefix: "NEW." | "OLD.") => (scope ? `CAST(${prefix}${quote(scope)} AS TEXT)` : "NULL");
+  const sameKey = `${rowIdSql(key, "OLD.")} IS ${rowIdSql(key, "NEW.")}`;
+  // On a second write in the version, the start scope stays the first write's.
+  const merge = `ON CONFLICT DO UPDATE SET deleted = excluded.deleted,
+      old_scope = CASE WHEN coalesce(old_scope, scope) IS excluded.scope THEN NULL ELSE coalesce(old_scope, scope) END,
+      scope = excluded.scope
+    WHERE deleted <> excluded.deleted OR scope IS NOT excluded.scope;`;
+  const log = (prefix: "NEW." | "OLD.", deleted: 0 | 1, oldScope: string, when = "") =>
+    `INSERT INTO _changes (version, tbl, row_id, deleted, at, scope, old_scope) SELECT v, ${literal(table)}, ${rowIdSql(key, prefix)}, ${deleted}, at, ${scopeOf(prefix)}, ${oldScope} FROM _sync_version WHERE id = 1${when}
+    ${merge}`;
+  const created = scope ? "''" : "NULL";
+  const movedFrom = scope
+    ? `CASE WHEN NOT (${sameKey}) THEN '' WHEN ${scopeOf("OLD.")} IS NOT ${scopeOf("NEW.")} THEN coalesce(${scopeOf("OLD.")}, '') END`
+    : "NULL";
+  const on = (operation: string) => `AFTER ${operation.toUpperCase()} ON ${quote(table)}`;
+  return new Map([
+    [triggerName(table, "insert"), `CREATE TRIGGER ${quote(triggerName(table, "insert"))} ${on("insert")} BEGIN\n  ${log("NEW.", 0, created)}\nEND`],
+    [
+      triggerName(table, "update"),
+      `CREATE TRIGGER ${quote(triggerName(table, "update"))} ${on("update")} BEGIN\n  ${log("NEW.", 0, movedFrom)}\n  ${log("OLD.", 1, "NULL", ` AND NOT (${sameKey})`)}\nEND`,
+    ],
+    [triggerName(table, "delete"), `CREATE TRIGGER ${quote(triggerName(table, "delete"))} ${on("delete")} BEGIN\n  ${log("OLD.", 1, "NULL")}\nEND`],
+  ]);
+}
+
+/** Raises the version for a transaction that will write ruled tables; returns the new version. */
+export function raiseVersion(sql: SqlStorage, now: number): number {
+  return sql.exec<{ v: number }>("UPDATE _sync_version SET v = v + 1, at = ? WHERE id = 1 RETURNING v", now).one().v;
+}
+
+/** More versions than an object commits in the 30 days a restore can go back. */
+const RESTORED_VERSIONS = 1_000_000;
+
+/**
+ * After a restore from a backup: the version jumps past every one a
+ * device can hold from the time that was undone, and the log is dropped as
+ * if pruned, so a device reconciles by visible IDs, each at the new version,
+ * and fetches every row again.
+ */
+export function restartVersions(sql: SqlStorage, now: number) {
+  sql.exec("DELETE FROM _changes");
+  sql.exec("UPDATE _sync_version SET v = v + ?, pruned = v + ?, at = ? WHERE id = 1", RESTORED_VERSIONS, RESTORED_VERSIONS, now);
+}
+
+/** The object's current version and the version through which the log may have been pruned. */
+export function syncState(sql: SqlStorage): { version: number; pruned: number } {
+  const row = sql.exec<{ v: number; pruned: number }>("SELECT v, pruned FROM _sync_version WHERE id = 1").one();
+  return { version: row.v, pruned: row.pruned };
+}
+
+/** Whether the log holds every change after `fromVersion`, so deltas can catch a copy up from there. */
+export function logReaches(sql: SqlStorage, fromVersion: number): boolean {
+  const { version, pruned } = syncState(sql);
+  return fromVersion >= pruned && fromVersion <= version;
+}
+
+export type ChangedRows = { written: string[]; deleted: string[] };
+
+/**
+ * Rows changed after `fromVersion` up to `toVersion` (default: now), per
+ * table, by each row's last entry: `written` rows exist now, `deleted` rows
+ * don't. Check `logReaches` first; entries before `pruned` may be gone.
+ */
+export function changedRows(sql: SqlStorage, fromVersion: number, toVersion = syncState(sql).version): Map<string, ChangedRows> {
+  const last = new Map<string, Map<string, boolean>>();
+  const entries = sql.exec<{ tbl: string; row_id: string; deleted: number }>(
+    "SELECT tbl, row_id, deleted FROM _changes WHERE version > ? AND version <= ? ORDER BY version",
+    fromVersion,
+    toVersion,
+  );
+  for (const entry of entries) {
+    const rows = last.get(entry.tbl) ?? new Map<string, boolean>();
+    rows.set(entry.row_id, entry.deleted === 1);
+    last.set(entry.tbl, rows);
+  }
+  const changed = new Map<string, ChangedRows>();
+  for (const [table, rows] of last) {
+    const written: string[] = [];
+    const deleted: string[] = [];
+    for (const [id, gone] of rows) (gone ? deleted : written).push(id);
+    changed.set(table, { written, deleted });
+  }
+  return changed;
+}
+
+/**
+ * Who could have held each row changed after `fromVersion` up to
+ * `toVersion`, per table and row: the row's scope at the start of each of
+ * its versions, and at the end of each it outlived. A row created and
+ * deleted, or moved through someone, within one version names no one for
+ * it. Rows of tables without a scope are left out.
+ */
+export function changedScopes(sql: SqlStorage, fromVersion: number, toVersion: number): Map<string, Map<string, Set<string>>> {
+  const scopes = new Map<string, Map<string, Set<string>>>();
+  const entries = sql.exec<{ tbl: string; row_id: string; deleted: number; scope: string | null; old_scope: string | null }>(
+    "SELECT tbl, row_id, deleted, scope, old_scope FROM _changes WHERE version > ? AND version <= ? AND (scope IS NOT NULL OR old_scope IS NOT NULL)",
+    fromVersion,
+    toVersion,
+  );
+  for (const entry of entries) {
+    const rows = scopes.get(entry.tbl) ?? new Map<string, Set<string>>();
+    const people = rows.get(entry.row_id) ?? new Set<string>();
+    const start = entry.old_scope ?? entry.scope;
+    if (start) people.add(start);
+    if (entry.deleted === 0 && entry.scope) people.add(entry.scope);
+    rows.set(entry.row_id, people);
+    scopes.set(entry.tbl, rows);
+  }
+  return scopes;
+}
+
+/** Each logged row's latest version in `table`. */
+export function loggedVersions(sql: SqlStorage, table: string): Map<string, number> {
+  const rows = sql.exec<{ row_id: string; v: number }>("SELECT row_id, max(version) AS v FROM _changes WHERE tbl = ? GROUP BY row_id", table);
+  return new Map([...rows].map((row) => [row.row_id, row.v]));
+}
+
+/**
+ * Brings the triggers in line with the rules: creates missing ones, replaces
+ * ones whose SQL differs (a changed key, or a newer trigger shape) and drops
+ * those of tables that lost their rule. Reading `sqlite_master` writes
+ * nothing when every trigger is in place.
+ */
+export function reconcileTriggers(storage: DurableObjectStorage, rules: LoggedRules | undefined): { created: string[]; dropped: string[] } {
+  const { sql } = storage;
+  const wanted = new Map<string, string>();
+  for (const rule of rules?.tables.values() ?? []) {
+    const key = sql
+      .exec<{ name: string }>("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", rule.name)
+      .toArray()
+      .map((row) => row.name);
+    if (key.length === 0) throw new Error(`Ruled table ${rule.name} doesn't exist or has no primary key`);
+    if (key.join("\n") !== rule.key.join("\n"))
+      throw new Error(`Ruled table ${rule.name} has key (${key.join(", ")}) in SQLite but (${rule.key.join(", ")}) in its schema`);
+    for (const [name, statement] of triggerStatements(rule.name, rule.key, rule.scope?.column ?? null)) wanted.set(name, statement);
+  }
+  const present = sql
+    .exec<{ name: string; sql: string }>(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, ?) = ?",
+      TRIGGER_PREFIX.length,
+      TRIGGER_PREFIX,
+    )
+    .toArray();
+  const created: string[] = [];
+  const dropped: string[] = [];
+  const presentSql = new Map(present.map((row) => [row.name, row.sql]));
+  const toDrop = present.filter((row) => wanted.get(row.name) !== row.sql).map((row) => row.name);
+  const toCreate = [...wanted].filter(([name, statement]) => presentSql.get(name) !== statement);
+  if (toDrop.length === 0 && toCreate.length === 0) return { created, dropped };
+  storage.transactionSync(() => {
+    for (const name of toDrop) {
+      sql.exec(`DROP TRIGGER IF EXISTS ${quote(name)}`);
+      if (!wanted.has(name)) dropped.push(name);
+    }
+    for (const [name, statement] of toCreate) {
+      sql.exec(statement);
+      created.push(name);
+    }
+  });
+  return { created, dropped };
+}
+
+/**
+ * Tables whose writes can write a ruled table: the ruled tables and, through
+ * foreign keys with `CASCADE`, `SET NULL` or `SET DEFAULT`, their parents,
+ * transitively.
+ */
+export function tablesReachingRules(sql: SqlStorage, ruled: Iterable<string>): Set<string> {
+  const reaching = new Set(ruled);
+  if (reaching.size === 0) return reaching;
+  // The runtime's own tables (`_cf_KV`, `_cf_METADATA`, made by the alarm and KV APIs) refuse pragmas with SQLITE_AUTH.
+  const tables = sql
+    .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'")
+    .toArray()
+    .map((row) => row.name);
+  const parentsOf = new Map<string, Set<string>>();
+  for (const child of tables) {
+    const keys = sql
+      .exec<{ table: string; on_update: string; on_delete: string }>('SELECT "table", on_update, on_delete FROM pragma_foreign_key_list(?)', child)
+      .toArray();
+    const writes = (action: string) => ["CASCADE", "SET NULL", "SET DEFAULT"].includes(action.toUpperCase());
+    for (const key of keys) {
+      if (!writes(key.on_update) && !writes(key.on_delete)) continue;
+      const parents = parentsOf.get(child) ?? new Set<string>();
+      parents.add(key.table);
+      parentsOf.set(child, parents);
+    }
+  }
+  const queue = [...reaching];
+  while (queue.length) {
+    for (const parent of parentsOf.get(queue.pop()!) ?? []) {
+      if (reaching.has(parent)) continue;
+      reaching.add(parent);
+      queue.push(parent);
+    }
+  }
+  return reaching;
+}
+
+/** A statement that may write without a leading verb a statement reader sees (`WITH … INSERT`). */
+const UNREAD_WRITE = /^\s*with\b[\s\S]*\b(?:insert|update|delete|replace)\b/i;
+
+/**
+ * Whether a statement can write a ruled table, so the version must rise
+ * before it runs. `write` is the table the statement writes when the host
+ * could read it, `reaching` the result of `tablesReachingRules`.
+ */
+export function writesRuledTable(reaching: ReadonlySet<string>, write: string | null, statement: string): boolean {
+  return write ? reaching.has(write) : UNREAD_WRITE.test(statement);
+}
+
+/** When the next prune should run after one bounded run, or null when the log is empty. */
+export function nextPruneDelay(sql: SqlStorage, now: number, windowMs: number, more: boolean): number | null {
+  const oldest = sql.exec<{ at: number }>("SELECT at FROM _changes ORDER BY version LIMIT 1").toArray()[0];
+  if (!more && !oldest) return null;
+  return more ? PRUNE_AGAIN_MS : Math.max(PRUNE_INTERVAL_MS, oldest!.at + windowMs - now);
+}
+
+/**
+ * Deletes entries older than the window, oldest first, at most `maxRows`.
+ * `pruned` moves first, in the same transaction, so a device never trusts a
+ * log that no longer reaches. Each batch reads at most `PRUNE_BATCH` entries.
+ */
+export function pruneChanges(storage: DurableObjectStorage, now: number, windowMs: number, maxRows = PRUNE_ROWS_PER_RUN): { deleted: number; more: boolean } {
+  const { sql } = storage;
+  const cutoff = now - windowMs;
+  let deleted = 0;
+  while (deleted < maxRows) {
+    const limit = Math.min(PRUNE_BATCH, maxRows - deleted);
+    const batch = sql
+      .exec<{ version: number; tbl: string; row_id: string; at: number }>(
+        "SELECT version, tbl, row_id, at FROM _changes ORDER BY version, tbl, row_id LIMIT ?",
+        limit,
+      )
+      .toArray();
+    // Versions rise with time, so the old entries are a prefix.
+    let old = 0;
+    for (const row of batch) {
+      if (row.at >= cutoff) break;
+      old++;
+    }
+    const last = batch[old - 1];
+    if (!last) return { deleted, more: false };
+    storage.transactionSync(() => {
+      sql.exec("UPDATE _sync_version SET pruned = max(pruned, ?) WHERE id = 1", last.version);
+      sql.exec("DELETE FROM _changes WHERE (version, tbl, row_id) <= (?, ?, ?)", last.version, last.tbl, last.row_id);
+    });
+    deleted += old;
+    if (old < batch.length || batch.length < limit) return { deleted, more: false };
+  }
+  return { deleted, more: true };
+}

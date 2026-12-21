@@ -1,0 +1,8 @@
+Rowtide
+Copyright 2026 The Rowtide authors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Rowtide's browser entry runs on SQLite compiled to WebAssembly, installed
+as the dependency @sqlite.org/sqlite-wasm (Apache-2.0). SQLite itself is in
+the public domain. Rowtide's packages contain no third-party code.

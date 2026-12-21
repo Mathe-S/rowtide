@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "lib": ["ES2023", "DOM", "DOM.Iterable", "WebWorker"], "types": ["vite/client"] },
+  "include": ["shared/browser", "shared/device.ts", "notes/src", "workspace/src", "notes/vite.config.ts", "workspace/vite.config.ts"]
+}

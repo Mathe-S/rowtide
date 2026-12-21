@@ -1,0 +1,1183 @@
+import type { CopyWriteResult, Json } from "../core/index.js";
+import { Backoff } from "./backoff.js";
+import { objectKeyOf } from "./endpoints.js";
+import { labelSchemaVersion, type SyncMessage } from "./device-copy.js";
+import type { CopyState, DrainArgs, OpenedCopy, SnapshotOutcome, WriteArgs } from "./holder.js";
+import type { CopyInboxItem, DrainResult, WriteSettled } from "./instant-writes.js";
+import { LinkWrites, MAX_WAITING_MS } from "./link-writes.js";
+import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
+import type {
+  CopyAnswer,
+  CopyInspection,
+  CopyMode,
+  CopyPhase,
+  CopyQueryArgs,
+  CopyStep,
+  CopyStatus,
+  DeviceObjectSpec,
+  HubMessage,
+  TabWrite,
+  WriteAnswer,
+} from "./messages.js";
+import { copyWrite, type PendingWrite, type PendingWrites } from "./pending-writes.js";
+import { HOLDER_GONE } from "./rpc.js";
+import { TokenRefresh } from "./session-tokens.js";
+
+/**
+ * One object's socket and copy in the hub:
+ * the message flow of `copy-store.ts`'s header, driven over one socket per
+ * object for every tab, with the copy in the holder.
+ *
+ * ```text
+ * holder opens the copy ┐
+ *                       ├─ sync ─┬─ snapshot → holder fetches and applies → sync
+ *          socket opens ┘        ├─ delta / visible → holder applies → rows, or sync when out of step
+ *                                ├─ reload → every copy stops; the app asks to reload
+ *                                └─ error without ID: forbidden → copy deleted · unavailable → sync later · other → sync again
+ * ```
+ *
+ * - **Start.** The copy opens and the socket connects side by side (a
+ *   returning visit's catch-up waits for the slower of the two, not both);
+ *   `sync` goes once, when both are there.
+ *
+ * - **Order.** Socket messages wait in an inbox, and holder calls run one at
+ *   a time in a queue, so the copy sees messages in socket order (the
+ *   object's order guarantee). Each turn takes everything waiting into one
+ *   holder call (`drain`, one transaction with the instant writes' rebase,
+ *   the instant writes' rebase), up to a snapshot, which goes on its own. A delta that
+ *   arrives with no holder is dropped: the next holder's copy resumes from
+ *   its saved version with a new `sync`. The object's answers to writes are
+ *   never dropped.
+ * - **Socket**: the
+ *   token in the subprotocol list only, a keepalive every 30 s and as a tab
+ *   wakes, a fresh
+ *   token sent a minute before expiry, a new token after the wire's expired-token close code
+ *   or a socket that failed to open, another person after the wire's own close code for that, backoff
+ *   after any other drop, and closed
+ *   10 s after the last tab lets go, or, with instant writes still waiting,
+ *   once they settle, pass the drop limits, or two minutes more have passed
+ *   : the writes outlive the tab that made them.
+ * - **Hand-over.** A new holder reopens the copy from its file, runs the
+ *   pending writes again there, and the link sends `sync` on the socket it
+ *   already has. The pending writes live in the link (`link-writes.ts`), not
+ *   in the holder, so they survive it.
+ * - **Instant writes**. A tab's write runs in the copy (the
+ *   holder's `write`) and then waits in `link-writes.ts`, which sends it as
+ *   `mut` (again on each new socket, before newer ones), tells its tab once
+ *   the object settled it (the answers go through `drain`), and keeps the
+ *   drop limits. While the socket is down, writes run in the copy and wait.
+ */
+
+export const IDLE_CLOSE_MS = 10_000;
+/** A `token_expired` answer reconnects the socket at most this often; a sooner one is passed on. */
+const RENEW_AGAIN_AFTER_MS = 10_000;
+/** A copy whose schema the object doesn't share tries again this much later (a deploy may have caught up). */
+export const SCHEMA_RETRY_MS = 10 * 60_000;
+/** Failed applies in a row after which the copy is emptied for a snapshot. */
+const FAILURES_BEFORE_RESET = 3;
+
+/**
+ * A turn of the link's queue unanswered this long marks the copy stalled: a
+ * holder tab the browser froze in the background answers nothing, so the
+ * copy stops moving while it still reads as current. Reads then go to the
+ * object until the holder answers again.
+ */
+export const HOLDER_STALL_MS = 5_000;
+
+/**
+ * A copy whose socket is down or whose catch-up was refused this long, while
+ * the device is online, reads as `stalled` too: it can't hear the object's
+ * commits, and a socket that keeps failing to open (or hangs while opening)
+ * would otherwise leave every screen on the copy's old rows until a reload.
+ * Offline, the copy keeps answering: that is what it is for.
+ */
+export const BEHIND_READS_MS = 5_000;
+
+/** The phases in which the copy hears nothing from the object. */
+const BEHIND_PHASES: ReadonlySet<CopyPhase> = new Set(["connecting", "retrying"]);
+
+/** How long a returning copy's catch-up over HTTP may take before the socket's is waited for alone. */
+export const CATCH_UP_WAIT_MS = 3_000;
+
+export type StopReason = Extract<CopyPhase, "forbidden" | "schema-mismatch" | "reload" | "signed-out">;
+
+/** A holder as a link calls it. */
+export type HolderHandle = {
+  generation: number;
+  call<T>(op: string, args: unknown): Promise<T>;
+};
+
+/** What the hub gives each link. */
+export type LinkHost = {
+  /** The application's socket protocol. */
+  wire: LinkWire;
+  /** The application's own channels on this link's socket; `noChannels` for none. */
+  channels(): SocketChannels;
+  /** The session's person and copy mode, or null when no session runs. */
+  session(): { person: string; mode: CopyMode } | null;
+  holder(): HolderHandle | null;
+  token(options: { force?: boolean; newerThan?: string }): Promise<string | null>;
+  socketUrl(spec: DeviceObjectSpec): string;
+  /** The absolute snapshot URL for a path the object named, or null when it isn't a same-origin `/live/` path. */
+  snapshotUrl(path: string): string | null;
+  openSocket?: OpenSocket;
+  /** For a returning copy's catch-up over HTTP before its socket opens; without it, only the socket catches up. */
+  fetch?: typeof fetch;
+  /** Sends to every tab that has this object open. */
+  notify(message: HubMessage): void;
+  /** Deletes the person's copy of this object, now or when a holder attaches. */
+  wipeCopy(spec: DeviceObjectSpec): Promise<void>;
+  signedOut(): void;
+  otherPerson(): void;
+  reload(): void;
+  /** The object's copies are of another schema; `objectSchema` is the one it sent. */
+  schemaMismatch(objectSchema: string, deviceSchema: string): void;
+  /** Sends to one tab, if it is still there (a write's `settled`). */
+  tell(tab: string, message: HubMessage): void;
+  /** Tests: the drop limits instead of 200 writes and two minutes. */
+  writeLimits?: { writes: number; ms: number };
+  /** Tests: `HOLDER_STALL_MS` instead. */
+  stallMs?: number;
+  /** Tests: `BEHIND_READS_MS` instead. */
+  behindMs?: number;
+  /** Whether the device is online; `navigator.onLine` when left out. */
+  online?: () => boolean;
+  random?: () => number;
+};
+
+type CopyRef = { id: number; generation: number };
+type SnapshotMessage = Extract<LinkServerMessage, { t: "snapshot" }>;
+type InboxEntry = CopyInboxItem | SnapshotMessage;
+type Holder = HolderHandle;
+
+export class ObjectLink<Caller> {
+  readonly key: string;
+  readonly spec: DeviceObjectSpec;
+  readonly #host: LinkHost;
+  /** Instant writes waiting for the object (`link-writes.ts`). */
+  readonly #writes: LinkWrites<Caller>;
+  readonly #backoff: Backoff;
+  /** Delays between `sync`s the object answered with trouble, or that failed to apply. */
+  readonly #syncBackoff: Backoff;
+  #wanted = 0;
+  #status: CopyStatus = { phase: "waiting", version: null };
+  #stopped: StopReason | null = null;
+  #closed = false;
+  #copy: CopyRef | null = null;
+  #opening = false;
+  /** A new socket's first `sync` waits in the queue behind the copy's opening: the opening leaves it to that. */
+  #syncQueued = false;
+  #socket: LinkSocket | null = null;
+  #sockets = 0;
+  #connecting = false;
+  #forceToken = false;
+  /** When a `token_expired` answer last made the socket reconnect. */
+  #renewedAt = 0;
+  #failures = 0;
+  #queue: Promise<void> = Promise.resolve();
+  /** The steps told since the last socket opened. */
+  readonly #stepped = new Set<CopyStep>();
+  #retryTimer: ReturnType<typeof setTimeout> | null = null;
+  #resyncTimer: ReturnType<typeof setTimeout> | null = null;
+  readonly #refresh: TokenRefresh;
+  #keepalive: LinkKeepalive | null = null;
+  /** A queued holder call has gone unanswered past `HOLDER_STALL_MS` (`status` then reads `stalled`). */
+  #stalled = false;
+  /** The holder calls unanswered that long now: the copy reads as stalled until the last of them ends. */
+  #overdue = 0;
+  /** The copy has heard nothing from the object for `BEHIND_READS_MS` while online (`status` then reads `stalled`). */
+  #behind = false;
+  #behindTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The last message failed to apply (a full disk, a broken file) and none has applied since: the copy is missing rows (`status` then reads `stalled`). */
+  #broken = false;
+  /** Instant writes the holder is running, let go as `unavailable` when it stalls. */
+  readonly #stallWaiters = new Set<() => void>();
+  #idleTimer: ReturnType<typeof setTimeout> | null = null;
+  #restartTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Socket messages and write answers waiting for the holder, in order. */
+  #inbox: InboxEntry[] = [];
+  #pumpQueued = false;
+  /** A snapshot is downloading: writes wait for it rather than behind it. */
+  #downloading = false;
+  /** The current socket has sent `sync`, so the object answers `rows` on it. */
+  #socketSynced = false;
+  /**
+   * A socket dropped, and the next one's `sync` isn't answered yet: commits
+   * meanwhile sent their notices to no one. One that wrote only tables
+   * without a visibility rule left the version as it
+   * was, so the catch-up's delta shows nothing of it.
+   */
+  #missedNotices = false;
+  /**
+   * The last tab let go and `IDLE_CLOSE_MS` passed with instant writes still
+   * waiting: the link stays, sending them, until they settle or pass the
+   * drop limits, or `MAX_WAITING_MS` more pass.
+   */
+  #idleWithWrites = false;
+  /** Called once the link closes itself for being idle. */
+  onIdle: (() => void) | null = null;
+  /** The application's channels on this socket (`SocketChannels`). */
+  readonly #live: SocketChannels;
+  readonly #wire: LinkWire;
+
+  constructor(spec: DeviceObjectSpec, host: LinkHost) {
+    this.spec = spec;
+    this.key = objectKeyOf(spec);
+    this.#host = host;
+    this.#wire = host.wire;
+    this.#live = host.channels();
+    this.#writes = new LinkWrites<Caller>(
+      this.key,
+      {
+        send: (message) => this.#send(message),
+        socketOpen: () => this.#socket !== null,
+        notify: (message) => {
+          host.notify(message);
+          // The waiting writes moved: an idle link they kept open may close now.
+          if (message.t === "writes" && this.#idleWithWrites && !this.#writesWaiting) this.#closeIdle();
+        },
+        tell: (tab, message) => host.tell(tab, message),
+      },
+      host.writeLimits,
+    );
+    this.#backoff = new Backoff({ random: host.random });
+    // A fresh token a minute before the socket's runs out. While no tab answers, the object closes the socket for an expired one (4001) and the link reconnects.
+    this.#refresh = new TokenRefresh({
+      expiryOf: host.wire.expiryOf,
+      newer: (token) => this.#host.token({ newerThan: token }),
+      open: () => !this.#closed && this.#socket !== null,
+      send: (token) => void this.#send({ t: "auth", token }),
+      signedOut: () => this.#host.signedOut(),
+      beforeExpiryMs: host.wire.refreshBeforeExpiryMs,
+      atLeastAfterMs: host.wire.refreshAtLeastAfterMs,
+    });
+    this.#syncBackoff = new Backoff({ random: host.random });
+  }
+
+  get status(): CopyStatus {
+    return this.#handedOff ? { ...this.#status, phase: "stalled" } : this.#status;
+  }
+
+  /** Reads and writes go to the object: the holder is frozen, or the copy hears nothing from the object or can't apply it. */
+  get #handedOff(): boolean {
+    return this.#stalled || this.#behind || this.#broken;
+  }
+
+  /** Tabs that have the object open. */
+  get wanted(): number {
+    return this.#wanted;
+  }
+
+  get stopped(): StopReason | null {
+    return this.#stopped;
+  }
+
+  /** The instant writes waiting for the object, in the order they were made. */
+  get pending(): PendingWrites<Caller> {
+    return this.#writes.pending;
+  }
+
+  /** Past the drop limits: new writes aren't run here. */
+  get lost(): boolean {
+    return this.#writes.lost;
+  }
+
+  /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew. */
+  want() {
+    this.#wanted++;
+    if (this.#idleTimer) clearTimeout(this.#idleTimer);
+    this.#idleTimer = null;
+    this.#idleWithWrites = false;
+    if (this.#stopped === "forbidden" && this.#wanted === 1) this.#stopped = null;
+    this.#drive();
+  }
+
+  /**
+   * A tab closed the object or went away. The socket closes 10 s after the
+   * last, or later while instant writes still wait (`#idleWithWrites`).
+   */
+  unwant() {
+    this.#wanted = Math.max(0, this.#wanted - 1);
+    if (this.#wanted > 0 || this.#idleTimer || this.#idleWithWrites) return;
+    this.#idleTimer = setTimeout(() => {
+      this.#idleTimer = null;
+      if (this.#wanted > 0) return;
+      if (!this.#writesWaiting) return this.#closeIdle();
+      // Writes the closed tab made still wait: they go before the link does, within the drop limits' two minutes.
+      this.#idleWithWrites = true;
+      this.#idleTimer = setTimeout(() => {
+        this.#idleTimer = null;
+        this.#closeIdle();
+      }, this.#host.writeLimits?.ms ?? MAX_WAITING_MS);
+    }, IDLE_CLOSE_MS);
+  }
+
+  /** Instant writes wait for the object and aren't past the drop limits. */
+  get #writesWaiting(): boolean {
+    return this.pending.size > 0 && !this.#writes.lost;
+  }
+
+  /** Writes waiting keep the link working while no tab has the object open. */
+  get #needed(): boolean {
+    return this.#wanted > 0 || this.pending.size > 0;
+  }
+
+  /** No tab wants the object, and no write keeps it: it closes (waiting writes end `unavailable`) and the hub forgets it. */
+  #closeIdle() {
+    if (this.#closed || this.#wanted > 0) return;
+    this.#idleWithWrites = false;
+    this.close();
+    this.onIdle?.();
+  }
+
+  /**
+   * A tab was looked at again, or the network is back: a retry that waits
+   * goes now, and an open socket is asked whether it still answers.
+   */
+  wake() {
+    if (this.#closed || this.#stopped) return;
+    this.#keepalive?.probe();
+    if (!this.#retryTimer) return;
+    clearTimeout(this.#retryTimer);
+    this.#retryTimer = null;
+    this.#backoff.reset();
+    this.#drive();
+  }
+
+  /** A holder attached or went away: the copy opens again from its file under the new one. */
+  holderChanged() {
+    this.#copy = null;
+    this.#opening = false;
+    this.#broken = false;
+    if (this.#stopped || this.#closed) return;
+    if (!this.#host.holder()) this.#setPhase("waiting");
+    this.#drive();
+  }
+
+  /** Stops for good (until a tab opens it anew after `forbidden`, or the schema retry). */
+  stop(reason: StopReason) {
+    this.#stopped = reason;
+    this.#stalled = this.#behind = this.#broken = false;
+    this.#writes.drop({ code: reason === "forbidden" ? "forbidden" : "unavailable" });
+    this.#closeSocket(1000, reason);
+    this.#clearTimers();
+    this.#setPhase(reason);
+    // Their live clients reconnect on their own sockets: the hub refuses a stopped link's channels.
+    this.#live.closeAll(1000, reason);
+    if (reason === "schema-mismatch") {
+      this.#restartTimer = setTimeout(() => {
+        this.#restartTimer = null;
+        if (this.#stopped !== "schema-mismatch") return;
+        this.#stopped = null;
+        this.#drive();
+      }, SCHEMA_RETRY_MS);
+    }
+  }
+
+  /** Closes the socket and forgets everything (idle, or the session ended). */
+  close() {
+    this.#closed = true;
+    this.#idleWithWrites = false;
+    this.#stalled = this.#behind = this.#broken = false;
+    this.#writes.drop({ code: "unavailable" });
+    this.#closeSocket(1000, "closed");
+    this.#live.closeAll(1000, "closed");
+    this.#clearTimers();
+    if (this.#restartTimer) clearTimeout(this.#restartTimer);
+    this.#restartTimer = null;
+  }
+
+  // ---- Application channels -----------------------------------------------------
+
+  /** A tab's live client asks for a channel on this socket; refused (`live-closed` before `live-opened`) once the link stopped or closed. */
+  liveOpen(tab: string, channel: number) {
+    if (this.#stopped || this.#closed) return this.#host.tell(tab, { t: "live-closed", channel, code: 1000, reason: this.#stopped ?? "closed" });
+    this.#live.add(tab, channel, this.#socket !== null);
+  }
+
+  liveSend(tab: string, channel: number, data: string) {
+    const message = this.#live.outgoing(tab, channel, data);
+    if (message) this.#sendData(message);
+  }
+
+  liveClose(tab: string, channel: number) {
+    for (const unsub of this.#live.remove(tab, channel)) this.#sendData(unsub);
+  }
+
+  /** The tab went away or closed the object: its channels close. */
+  liveCloseTab(tab: string) {
+    for (const unsub of this.#live.removeTab(tab, 1000, "closed")) this.#sendData(unsub);
+  }
+
+  #sendData(data: string) {
+    try {
+      this.#socket?.send(data);
+    } catch {
+      // The close handler reconnects.
+    }
+  }
+
+  /** The copy's rows per table and the link's own state. */
+  async inspect(): Promise<CopyInspection> {
+    const link = {
+      sockets: this.#sockets,
+      socketOpen: this.#socket !== null,
+      holderGeneration: this.#copy?.generation ?? null,
+      pending: this.pending.ids(),
+      lost: this.#writes.lost,
+    };
+    const holder = this.#host.holder();
+    const copy = this.#copy;
+    if (!holder || !copy || copy.generation !== holder.generation) return { label: null, version: null, savedVersion: null, tables: {}, writes: [], link };
+    const state = await holder.call<CopyState & { tables: Record<string, number>; writes: string[] }>("inspect", { id: copy.id });
+    return { ...state, link };
+  }
+
+  /**
+   * Runs a client query over the copy as `caller`. Not ready
+   * without a holder, an open copy or a caller, or once the link stopped
+   * (the copy was deleted, emptied, or this code is too old). It doesn't
+   * wait in the link's queue: the holder runs it at once, over the rows as
+   * they are, and says which version they show.
+   */
+  async query(method: string, args: Json, caller: Caller | null): Promise<CopyAnswer> {
+    const holder = this.#host.holder();
+    const copy = this.#copy;
+    if (!caller || !holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) return { local: false, reason: "not-ready" };
+    // The holder isn't answering: the object answers rather than a read that may never come back.
+    if (this.#handedOff) return { local: false, reason: "unavailable" };
+    try {
+      // Watched as the queue's turns are: an idle copy's holder may have frozen with no turn to tell.
+      return await this.#watched(() => holder.call<CopyAnswer>("query", { id: copy.id, method, args, caller } satisfies CopyQueryArgs<Caller>));
+    } catch (error) {
+      if (this.#host.holder() !== holder || isHolderGone(error) || (error instanceof Error && error.name === "CopyGoneError"))
+        return { local: false, reason: "not-ready" };
+      this.#problem(error);
+      return { local: false, reason: "unavailable" };
+    }
+  }
+
+  /**
+   * An instant write from tab `tab`: run in the copy as
+   * `caller`, then kept and sent to the object, or not run (the tab sends it
+   * as a confirmed write). Not ready without a copy with rows, or while a
+   * snapshot downloads; `lost` past the drop limits. A holder that doesn't
+   * answer in time leaves the write to the object too, and undoes it if it
+   * runs it after all.
+   */
+  async write(write: TabWrite, caller: Caller | null, tab: string | null): Promise<WriteAnswer> {
+    const holder = this.#host.holder();
+    const copy = this.#copy;
+    if (
+      !caller ||
+      !holder ||
+      !copy ||
+      copy.generation !== holder.generation ||
+      this.#stopped ||
+      this.#closed ||
+      this.#downloading ||
+      this.#handedOff ||
+      this.#status.version === null
+    ) {
+      return { local: false, reason: "not-ready" };
+    }
+    const refusal = this.#writes.refusal(write.id);
+    if (refusal) return { local: false, reason: refusal };
+    const pending = this.#writes.stamp(write, caller, tab);
+    let result: CopyWriteResult | "stalled";
+    try {
+      const run = this.#watched(() => holder.call<CopyWriteResult>("write", { id: copy.id, write: copyWrite(pending) } satisfies WriteArgs<Caller>));
+      result = await this.#unlessStalled(run);
+      if (result === "stalled") {
+        void run.then(
+          (late) => late.local && this.#undoLate(holder, copy.id, write.id),
+          () => undefined,
+        );
+        return { local: false, reason: "unavailable" };
+      }
+    } catch (error) {
+      if (this.#host.holder() !== holder || isHolderGone(error) || (error instanceof Error && error.name === "CopyGoneError"))
+        return { local: false, reason: "not-ready" };
+      this.#problem(error);
+      return { local: false, reason: "unavailable" };
+    }
+    if (!result.local) return { local: false, reason: result.reason };
+    if ("error" in result) return { local: true, error: result.error };
+    // The link closed or the holder changed while it ran: the copy's next opening undoes it.
+    if (this.#closed || this.#stopped || this.#host.holder() !== holder) return { local: false, reason: "unavailable" };
+    if (result.tables.length) this.#host.notify({ t: "changed", object: this.key, tables: result.tables, version: this.#status.version, notice: [] });
+    this.#writes.keep(pending);
+    return { local: true, value: result.value, now: pending.now };
+  }
+
+  /**
+   * A write a tab made through a hub that restarted (WebKit, `hub.ts`):
+   * kept under its first ID and `now`, run in the copy if one is open (and
+   * kept even if it doesn't run there), and sent.
+   */
+  async resend(write: TabWrite & { now: number }, caller: Caller | null, tab: string | null) {
+    if (this.pending.has(write.id) || this.#stopped || this.#closed) return;
+    const pending: PendingWrite<Caller> = { ...write, caller, tab };
+    const holder = this.#host.holder();
+    const copy = this.#copy;
+    this.#writes.keep(pending);
+    if (!holder || !copy || copy.generation !== holder.generation || this.#status.version === null) return;
+    try {
+      const result = await holder.call<CopyWriteResult>("write", { id: copy.id, write: copyWrite(pending), keep: true } satisfies WriteArgs<Caller>);
+      if (result.local && "value" in result && result.tables.length)
+        this.#host.notify({ t: "changed", object: this.key, tables: result.tables, version: this.#status.version, notice: [] });
+    } catch {
+      // The next holder runs it when it opens the copy.
+    }
+  }
+
+  // ---- Driving ----------------------------------------------------------------
+
+  #drive() {
+    if (this.#closed || this.#stopped || !this.#needed || !this.#host.session()) return;
+    const holder = this.#host.holder();
+    if (!holder) return this.#setPhase("waiting");
+    // The copy opens and the socket connects side by side; `sync` goes once both are there.
+    if ((!this.#copy || this.#copy.generation !== holder.generation) && !this.#opening) {
+      this.#opening = true;
+      this.#enqueue(() => this.#openCopy());
+    }
+    if (!this.#socket && !this.#connecting && !this.#retryTimer) void this.#connect();
+  }
+
+  async #openCopy() {
+    // The token's claims come first (cached after the first ask): a "view as" token moves the session to memory copies before any file opens.
+    const token = await this.#host.token({}).catch(() => undefined);
+    this.#opening = false;
+    if (this.#closed || this.#stopped) return;
+    if (token === null) return this.#host.signedOut();
+    const session = this.#host.session();
+    const holder = this.#host.holder();
+    if (!session || !holder || this.#closed || this.#stopped) return;
+    if (this.#copy?.generation === holder.generation) return;
+    this.#setPhase("connecting");
+    try {
+      // The holder undoes what the copy's undo log holds and runs the pending writes again before answering, so nothing reads the copy in between.
+      const opened = await holder.call<OpenedCopy>("open", { person: session.person, object: this.spec, mode: session.mode, writes: this.pending.forCopy() });
+      if (this.#host.holder() !== holder) return;
+      this.#copy = { id: opened.id, generation: holder.generation };
+      this.#step("copy-opened");
+      // A tab reads a copy only once it knows the copy has rows, and while the socket can't open the phase doesn't
+      // change again. So say the version here, once: after the catch-up request has left, since the tabs' first
+      // reads would otherwise run in the holder ahead of it (about 20 ms on a returning visit).
+      let said = opened.version === this.#status.version;
+      this.#status = { ...this.#status, version: opened.version };
+      const sayVersion = () => {
+        if (said || this.#handedOff || this.#copy?.id !== opened.id) return;
+        said = true;
+        this.#host.notify({ t: "status", object: this.key, status: this.#status });
+      };
+      if (this.#socket && !this.#syncQueued) await this.#sendSync(holder, opened.id);
+      else {
+        // The socket isn't there yet: catch up over the page's connection meanwhile. Its `sync` waits in the queue behind this.
+        if (!this.#socket) await this.#catchUpByRequest(holder, opened.id, sayVersion);
+        this.#drive();
+      }
+      sayVersion();
+    } catch (error) {
+      if (this.#host.holder() !== holder || isHolderGone(error)) return;
+      this.#problem(error);
+      this.#retryLater();
+    }
+  }
+
+  async #connect() {
+    this.#connecting = true;
+    try {
+      const token = await this.#host.token({ force: this.#forceToken });
+      this.#forceToken = false;
+      if (this.#closed || this.#stopped) return;
+      if (!token) return this.#host.signedOut();
+      this.#stepped.clear();
+      this.#step("token");
+      this.#setPhase("connecting");
+      const socket = await (this.#host.openSocket ?? this.#wire.openSocket)(this.#host.socketUrl(this.spec), this.#wire.protocols(token), {
+        message: (data) => this.#receive(socket, data),
+        close: (code) => this.#lost(socket, code),
+      });
+      if (this.#closed || this.#stopped) {
+        socket.close(1000, "closed");
+        return;
+      }
+      this.#socket = socket;
+      this.#socketSynced = false;
+      this.#sockets++;
+      this.#step("socket-open");
+      this.#backoff.reset();
+      this.#keepalive = this.#wire.keepalive(
+        () => socket.send(this.#wire.ping),
+        () => {
+          // Died without closing: reads would trust a copy that no longer hears anything.
+          this.#lost(socket, this.#wire.close.noKeepalive);
+          try {
+            socket.close(1000, "no answer");
+          } catch {
+            // Already closed.
+          }
+        },
+      );
+      this.#refresh.schedule(token);
+      // `authOk` carries the object's clock, from which writes take their `now`.
+      this.#send({ t: "auth", token });
+      this.#live.socketOpened();
+      this.#syncQueued = true;
+      this.#enqueue(async () => {
+        this.#syncQueued = false;
+        await this.#withCopy((holder, id) => this.#sendSync(holder, id));
+        // Pending writes again under their first IDs, in order (the object runs a repeat once), before any newer one.
+        this.#writes.flush();
+      });
+    } catch {
+      // A refused upgrade looks like a network failure here: the next try
+      // asks for a fresh token, since the kept one would be refused again.
+      this.#forceToken = true;
+      this.#retryLater();
+    } finally {
+      this.#connecting = false;
+    }
+  }
+
+  #lost(socket: LinkSocket, code: number) {
+    if (this.#socket !== socket) return;
+    this.#socket = null;
+    this.#socketSynced = false;
+    this.#missedNotices = true;
+    // Writes sent on it and not confirmed go again on the next; the drop limit's clock starts now.
+    this.#writes.socketLost();
+    this.#clearSocketTimers();
+    // Their live clients reconnect as after their own socket dropped, and come back here.
+    this.#live.closeAll(code, "lost");
+    if (this.#closed || this.#stopped) return;
+    if (!this.#needed) return;
+    if (code === this.#wire.close.otherPerson) return this.#host.otherPerson();
+    this.#setPhase("retrying");
+    if (code === this.#wire.close.tokenExpired) {
+      this.#forceToken = true;
+      return this.#drive();
+    }
+    this.#retryLater();
+  }
+
+  #retryLater() {
+    if (this.#closed || this.#stopped || this.#retryTimer) return;
+    this.#retryTimer = setTimeout(() => {
+      this.#retryTimer = null;
+      this.#drive();
+    }, this.#backoff.next());
+  }
+
+  // ---- Messages ---------------------------------------------------------------
+
+  #receive(socket: LinkSocket, data: string) {
+    if (this.#socket !== socket) return;
+    this.#keepalive?.heard();
+    if (data === this.#wire.pong) return;
+    let message: LinkServerMessage;
+    try {
+      message = JSON.parse(data) as LinkServerMessage;
+    } catch {
+      return;
+    }
+    // The socket's token ran out before its refresh: no call or write is
+    // refused, the socket is. As after the object's 4001 close: every channel
+    // closes with it, the link reconnects with a fresh token, and pending
+    // writes and the live clients' calls go again. A second expiry right
+    // after a fresh token is passed on, so nothing can loop.
+    if (message.t === "error" && message.error.code === "token_expired" && Date.now() - this.#renewedAt > RENEW_AGAIN_AFTER_MS) {
+      this.#renewedAt = Date.now();
+      this.#lost(socket, this.#wire.close.tokenExpired);
+      socket.close(1000, "token expired");
+      return;
+    }
+    if (this.#live.incoming(message)) return;
+    switch (message.t) {
+      case "snapshot":
+      case "delta":
+      case "visible":
+        this.#step("answer");
+        this.#live.fromSync(message);
+        if (this.#handedOff && message.t === "delta") this.#noticeWhileStalled(message);
+        return this.#take(message);
+      case "reload":
+        return this.#host.reload();
+      case "error":
+        // With an ID it refuses a write (or answers a subscription this link never makes); without, the sync itself.
+        if (message.id) {
+          if (this.pending.has(message.id)) this.#take({ t: "refused", id: message.id, error: message.error });
+          return;
+        }
+        return this.#enqueue(() => this.#syncError(message.error.code));
+      case "mutResult":
+        // Settles once the copy reaches its version: a delta carries the write's rows.
+        if (!this.pending.has(message.id)) return;
+        this.pending.answered(message.id, message.version ?? null);
+        return this.#take({ t: "answered", id: message.id, version: message.version ?? null });
+      case "authOk":
+        if (typeof message.now === "number") this.#writes.learnClock(message.now);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** Puts a message in the inbox; one queued turn takes everything there. */
+  #take(entry: InboxEntry) {
+    this.#inbox.push(entry);
+    if (this.#pumpQueued) return;
+    this.#pumpQueued = true;
+    this.#enqueue(() => this.#pump());
+  }
+
+  async #pump() {
+    this.#pumpQueued = false;
+    while (this.#inbox.length) {
+      const first = this.#inbox[0]!;
+      if (first.t === "snapshot") {
+        this.#inbox.shift();
+        await this.#withCopy((holder, id) => this.#snapshot(holder, id, first.path, first.schema));
+        continue;
+      }
+      const at = this.#inbox.findIndex((entry) => entry.t === "snapshot");
+      const batch = this.#inbox.splice(0, at < 0 ? this.#inbox.length : at) as CopyInboxItem[];
+      await this.#drain(batch);
+    }
+  }
+
+  /** One batch of messages in one holder call: the rebase. */
+  async #drain(batch: CopyInboxItem[]) {
+    // Answers to writes no longer waiting change nothing.
+    const items = batch.filter((item) => (item.t === "refused" || item.t === "answered" ? this.pending.has(item.id) : true));
+    const answers = items.filter((item) => item.t === "refused" || item.t === "answered");
+    if (items.length === 0) return;
+    const holder = this.#host.holder();
+    const copy = this.#copy;
+    if (!holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) {
+      // No copy: deltas are dropped (the next holder syncs again); a refusal still settles, and the next opening leaves the write out.
+      this.#writes.settle(answers.flatMap((item) => (item.t === "refused" ? [{ id: item.id, ok: false as const, error: item.error }] : [])));
+      return;
+    }
+    let result: DrainResult;
+    try {
+      result = await holder.call<DrainResult>("drain", { id: copy.id, items } satisfies DrainArgs);
+    } catch (error) {
+      // The copy rolled back: deltas come again after `sync`, the object's answers don't, so they wait for the next turn.
+      this.#inbox.unshift(...answers);
+      return this.#failed(holder, copy.id, error);
+    }
+    if (result.status !== "reset") {
+      this.#failures = 0;
+      this.#syncBackoff.reset();
+    }
+    // The first deltas on a socket after a drop: anything may have changed, at this version too (`#missedNotices`).
+    const reconnected = this.#missedNotices && this.#socketSynced && items.some((item) => item.t === "delta");
+    if (reconnected) this.#missedNotices = false;
+    this.#changed(
+      result.tables,
+      result.version,
+      result.status === "reset" ? "catching-up" : result.deltas ? "current" : this.#status.phase,
+      reconnected ? undefined : noticeOf(items),
+      !reconnected && noticeHeldAtVersion(items),
+    );
+    if (result.status === "applied" && result.deltas) this.#mend();
+    // The object answers `rows` only on a socket that has sent `sync`. Asked after a catch-up over HTTP, they
+    // go with that `sync`: it names the saved version, which stays before the `visible` lists (device-copy.ts).
+    if (this.#socketSynced) for (const rows of result.rows) this.#send(rows);
+    // What the object said settles writes the holder's list lacked too (one that ran as the link reopened).
+    const settled = new Map<string, WriteSettled>(result.settled.map((entry) => [entry.id, entry]));
+    for (const item of items) {
+      if (item.t === "refused" && !settled.has(item.id)) settled.set(item.id, { id: item.id, ok: false, error: item.error });
+      if (item.t === "delta") for (const id of item.applied) if (!settled.has(id)) settled.set(id, { id, ok: true });
+    }
+    this.#writes.settle([...settled.values()]);
+    if (result.status !== "applied" && this.#host.holder() === holder) await this.#sendSync(holder, copy.id);
+  }
+
+  async #snapshot(holder: Holder, id: number, path: string, schema: string) {
+    if (labelSchemaVersion(schema) !== this.spec.schemaVersion) {
+      // The object's copies are built by other code: empty this one rather than download what it can't hold.
+      await holder.call<CopyState>("reset", { id });
+      this.#status = { ...this.#status, version: null };
+      this.stop("schema-mismatch");
+      this.#host.schemaMismatch(labelSchemaVersion(schema), this.spec.schemaVersion);
+      return;
+    }
+    const url = this.#host.snapshotUrl(path);
+    if (!url) throw new Error("The object named a snapshot outside this origin");
+    const token = await this.#host.token({});
+    if (!token) return this.#host.signedOut();
+    let outcome: SnapshotOutcome;
+    this.#downloading = true;
+    this.#step("snapshot");
+    try {
+      outcome = await holder.call<SnapshotOutcome>("snapshot", { id, url, token });
+    } finally {
+      this.#downloading = false;
+    }
+    switch (outcome.status) {
+      case "applied":
+        // A whole snapshot names nothing: anything may have changed.
+        this.#changed(outcome.tables, outcome.version, "catching-up", undefined);
+        return this.#sendSync(holder, id);
+      case "schema-mismatch":
+        this.#status = { ...this.#status, version: null };
+        this.stop("schema-mismatch");
+        return this.#host.schemaMismatch(labelSchemaVersion(outcome.schema), this.spec.schemaVersion);
+      case "refused":
+        if (outcome.code === "forbidden") return this.#forbidden();
+        if (outcome.code === "token_expired" || outcome.code === "unauthenticated") {
+          await this.#host.token({ force: true });
+        }
+        return this.#resyncLater();
+    }
+  }
+
+  async #syncError(code: string) {
+    if (this.#stopped || this.#closed) return;
+    if (code === "forbidden") return this.#forbidden();
+    // `unavailable`: a device newer than the object, during a deploy; anything else: send `sync` again.
+    this.#setPhase("retrying");
+    this.#resyncLater();
+  }
+
+  async #forbidden() {
+    this.#copy = null;
+    this.#status = { ...this.#status, version: null };
+    this.stop("forbidden");
+    await this.#host.wipeCopy(this.spec);
+  }
+
+  async #sendSync(holder: Holder, id: number) {
+    if (!this.#socket) return;
+    this.#step("sync-asked");
+    const message = await holder.call<SyncMessage>("syncMessage", { id });
+    if (this.#host.holder() !== holder) return;
+    if (!this.#send(message)) return;
+    this.#socketSynced = true;
+    this.#step("sync-sent");
+    // A copy the request caught up stays current: the socket brings what came after.
+    if (this.#status.phase !== "current") this.#setPhase("catching-up");
+  }
+
+  /**
+   * A returning copy's catch-up over HTTP while its socket opens
+   * (`POST /live/<kind>/<name>/catch-up`, the messages the socket's `sync`
+   * would get): Cloudflare takes 0.55–1.2 s for a WebSocket upgrade about
+   * half the time, and the browser opens one per IP at a time, while this
+   * rides the page's connection. Only deltas
+   * and `visible` lists are taken; anything else (a snapshot, an error, no
+   * answer in `CATCH_UP_WAIT_MS`) leaves the catch-up to the socket. The
+   * socket's `sync` then goes from the copy's saved version, which stays
+   * before any `visible` list this brought, so the socket's catch-up asks
+   * for those rows again (device-copy.ts).
+   */
+  async #catchUpByRequest(holder: Holder, id: number, asked?: () => void) {
+    const fetcher = this.#host.fetch;
+    const url = this.#host.snapshotUrl(`/live/${this.spec.kind}/${encodeURIComponent(this.spec.name)}/catch-up`);
+    if (!fetcher || !url) return;
+    const token = await this.#host.token({}).catch(() => null);
+    if (!token || this.#closed || this.#stopped) return;
+    let answer: unknown;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CATCH_UP_WAIT_MS);
+    try {
+      const message = await holder.call<SyncMessage>("syncMessage", { id });
+      this.#step("catch-up-asked");
+      asked?.();
+      const response = await fetcher(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(message),
+        signal: controller.signal,
+      });
+      if (!response.ok) return;
+      answer = await response.json();
+    } catch {
+      return;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (this.#closed || this.#stopped || this.#host.holder() !== holder || this.#copy?.id !== id) return;
+    if (!Array.isArray(answer) || answer.length === 0 || !answer.every((item: { t?: unknown } | null) => item?.t === "delta" || item?.t === "visible")) return;
+    this.#step("catch-up-answer");
+    await this.#drain(answer as CopyInboxItem[]);
+  }
+
+  /** Sends `sync` again after a delay, on the socket open then. */
+  #resyncLater() {
+    if (this.#resyncTimer || this.#stopped || this.#closed) return;
+    this.#resyncTimer = setTimeout(() => {
+      this.#resyncTimer = null;
+      this.#enqueue(() => this.#withCopy((holder, id) => this.#sendSync(holder, id)));
+    }, this.#syncBackoff.next());
+  }
+
+  /**
+   * After an apply: tabs holding the object hear which tables changed and
+   * what the object's commits wrote (`notice`, undefined for anything), then
+   * the new status if it moved. A commit to tables the copy doesn't hold is
+   * still heard, for reads that went to the object. The notice
+   * carries the copy's version only when `heldAtVersion`: a read answered at
+   * that version or later then holds what it names (`askOnNotices`).
+   */
+  #changed(tables: string[], version: number | null, phase: CopyPhase, notice: string[] | undefined, heldAtVersion = true) {
+    const before = this.#status;
+    const wasHandedOff = this.#handedOff;
+    this.#status = { phase, version };
+    this.#watchBehind();
+    if (tables.length || notice === undefined || notice.length) {
+      this.#host.notify({ t: "changed", object: this.key, tables, version: heldAtVersion ? version : null, ...(notice ? { notice } : {}) });
+    }
+    if (!this.#handedOff && (wasHandedOff || before.phase !== phase || before.version !== version))
+      this.#host.notify({ t: "status", object: this.key, status: this.#status });
+  }
+
+  /**
+   * While stalled, the object's commits are told to the tabs as they come,
+   * without a version, so reads that went to the object ask again; the copy
+   * applies them once the holder answers.
+   */
+  #noticeWhileStalled(delta: Extract<LinkServerMessage, { t: "delta" }>) {
+    if (Array.isArray(delta.changed)) {
+      if (delta.changed.length) this.#host.notify({ t: "changed", object: this.key, tables: [], version: null, notice: delta.changed });
+    } else if (delta.to !== delta.from) {
+      this.#host.notify({ t: "changed", object: this.key, tables: [], version: null });
+    }
+  }
+
+  #stall() {
+    if (this.#stalled || this.#closed || this.#stopped) return;
+    const wasHandedOff = this.#handedOff;
+    this.#stalled = true;
+    for (const stalled of [...this.#stallWaiters]) stalled();
+    if (!wasHandedOff) this.#handOff();
+  }
+
+  #unstall() {
+    if (!this.#stalled) return;
+    this.#stalled = false;
+    if (!this.#handedOff) this.#host.notify({ t: "status", object: this.key, status: this.#status });
+  }
+
+  /** Runs a write on a holder that may be frozen: `stalled` once the copy is marked so, while the call goes on. */
+  async #unlessStalled<T>(run: Promise<T>): Promise<T | "stalled"> {
+    let stalled = () => {};
+    const whenStalled = new Promise<"stalled">((resolve) => {
+      stalled = () => resolve("stalled");
+      this.#stallWaiters.add(stalled);
+    });
+    try {
+      return await Promise.race([run, whenStalled]);
+    } finally {
+      this.#stallWaiters.delete(stalled);
+    }
+  }
+
+  /** A write its tab sent to the object instead ran in the copy after all: it is undone there. */
+  #undoLate(holder: Holder, id: number, write: string) {
+    this.#enqueue(() =>
+      this.#withCopy(async (now, copy) => {
+        if (now !== holder || copy !== id) return;
+        const items: CopyInboxItem[] = [{ t: "refused", id: write, error: { code: "unavailable" } }];
+        const result = await holder.call<DrainResult>("drain", { id, items } satisfies DrainArgs);
+        this.#changed(result.tables, result.version, result.status === "reset" ? "catching-up" : this.#status.phase, [], false);
+        if (result.status === "reset") await this.#sendSync(holder, id);
+      }),
+    );
+  }
+
+  /** A message failed to apply: the copy is missing what it carried until one applies again. */
+  #break() {
+    const wasHandedOff = this.#handedOff;
+    this.#broken = true;
+    if (!wasHandedOff) this.#handOff();
+  }
+
+  #mend() {
+    if (!this.#broken) return;
+    this.#broken = false;
+    if (!this.#handedOff) this.#host.notify({ t: "status", object: this.key, status: this.#status });
+  }
+
+  /** Tabs hear the copy is `stalled`, and that anything may have changed: what waits for the holder, or what the object wrote unheard. */
+  #handOff() {
+    this.#host.notify({ t: "status", object: this.key, status: this.status });
+    this.#host.notify({ t: "changed", object: this.key, tables: [], version: null });
+  }
+
+  /**
+   * After the phase moved: in a phase that hears nothing from the object
+   * (`BEHIND_PHASES`), the copy hands its reads to the object once
+   * `BEHIND_READS_MS` pass online; any other phase takes them back. The
+   * caller tells the tabs the new status.
+   */
+  #watchBehind() {
+    if (!BEHIND_PHASES.has(this.#status.phase)) {
+      if (this.#behindTimer) clearTimeout(this.#behindTimer);
+      this.#behindTimer = null;
+      this.#behind = false;
+      return;
+    }
+    if (this.#behind || this.#behindTimer || this.#closed || this.#stopped) return;
+    this.#behindTimer = setTimeout(() => {
+      this.#behindTimer = null;
+      if (this.#behind || this.#closed || this.#stopped || !BEHIND_PHASES.has(this.#status.phase)) return;
+      // Offline the copy is all there is: look again later.
+      if (!(this.#host.online ?? deviceOnline)()) return this.#watchBehind();
+      const wasHandedOff = this.#handedOff;
+      this.#behind = true;
+      if (!wasHandedOff) this.#handOff();
+    }, this.#host.behindMs ?? BEHIND_READS_MS);
+  }
+
+  // ---- Plumbing ---------------------------------------------------------------
+
+  /** Runs `run` with the current holder and copy, or drops the work when there is none (the next holder syncs again). */
+  async #withCopy(run: (holder: Holder, id: number) => Promise<void>) {
+    const holder = this.#host.holder();
+    const copy = this.#copy;
+    if (!holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) return;
+    try {
+      await run(holder, copy.id);
+    } catch (error) {
+      await this.#failed(holder, copy.id, error);
+    }
+  }
+
+  /** A holder call failed: open the copy again if it closed, else count it, empty the copy after three, and sync again later. */
+  async #failed(holder: Holder, id: number, error: unknown) {
+    if (this.#host.holder() !== holder || isHolderGone(error)) return;
+    if (error instanceof Error && error.name === "CopyGoneError") {
+      // Closed under the link (a wipe elsewhere): open it again.
+      this.#copy = null;
+      return this.#drive();
+    }
+    this.#problem(error);
+    if (!this.#stopped && !this.#closed) this.#break();
+    if (++this.#failures >= FAILURES_BEFORE_RESET) {
+      this.#failures = 0;
+      await holder.call("reset", { id }).catch(() => undefined);
+    }
+    this.#resyncLater();
+  }
+
+  /** Tells the tabs each step once per socket, for traces (`step` messages). */
+  #step(step: CopyStep) {
+    if (this.#stepped.has(step)) return;
+    this.#stepped.add(step);
+    this.#host.notify({ t: "step", object: this.key, step, at: performance.timeOrigin + performance.now() });
+  }
+
+  #enqueue(run: () => Promise<void>) {
+    this.#queue = this.#queue.then(() => this.#watched(run)).catch((error: unknown) => this.#problem(error));
+  }
+
+  /** Runs a holder call or a turn of the queue, marking the copy stalled while it takes longer than `HOLDER_STALL_MS`. */
+  async #watched<T>(run: () => Promise<T>): Promise<T> {
+    let overdue = false;
+    const timer = setTimeout(() => {
+      overdue = true;
+      this.#overdue++;
+      this.#stall();
+    }, this.#host.stallMs ?? HOLDER_STALL_MS);
+    try {
+      return await run();
+    } finally {
+      clearTimeout(timer);
+      if (overdue && --this.#overdue === 0) this.#unstall();
+    }
+  }
+
+  #send(message: LinkClientMessage): boolean {
+    if (!this.#socket) return false;
+    try {
+      this.#socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  #problem(error: unknown) {
+    // Error names and messages from the engine name tables and columns, never rows or people.
+    const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    this.#host.notify({ t: "problem", object: this.key, message });
+  }
+
+  #setPhase(phase: CopyPhase) {
+    if (this.#status.phase === phase) return;
+    this.#status = { ...this.#status, phase };
+    this.#watchBehind();
+    if (!this.#handedOff) this.#host.notify({ t: "status", object: this.key, status: this.#status });
+  }
+
+  #closeSocket(code: number, reason: string) {
+    const socket = this.#socket;
+    this.#socket = null;
+    this.#clearSocketTimers();
+    try {
+      socket?.close(code, reason);
+    } catch {
+      // Already closed.
+    }
+  }
+
+  #clearSocketTimers() {
+    this.#keepalive?.stop();
+    this.#keepalive = null;
+    this.#refresh.clear();
+  }
+
+  #clearTimers() {
+    this.#clearSocketTimers();
+    for (const timer of [this.#retryTimer, this.#resyncTimer, this.#idleTimer, this.#behindTimer]) if (timer) clearTimeout(timer);
+    this.#retryTimer = this.#resyncTimer = this.#idleTimer = this.#behindTimer = null;
+  }
+}
+
+/** `navigator.onLine` in the shared worker or tab running the hub; online where there is none. */
+function deviceOnline(): boolean {
+  return typeof navigator === "undefined" || navigator.onLine !== false;
+}
+
+function isHolderGone(error: unknown): boolean {
+  return error instanceof Error && error.name === HOLDER_GONE;
+}
+
+/**
+ * Whether a read answered at the copy's version holds everything a batch's
+ * notice names. Not when a delta names a change without moving the version
+ * (`from` = `to`): a commit that wrote only tables without a visibility rule
+ * (a background job's progress, say) leaves the object's
+ * version as it was, as presence and relay notices do, so an answer read
+ * before it carries the same version.
+ */
+function noticeHeldAtVersion(items: readonly CopyInboxItem[]): boolean {
+  return !items.some((item) => item.t === "delta" && Array.isArray(item.changed) && item.changed.length > 0 && item.to === item.from);
+}
+
+/**
+ * What the object's commits in a batch wrote, from its deltas' `changed`
+ *. A commit's pass names it on its last delta, and a change
+ * outside a commit (who is present, a relay source) comes as an empty delta
+ * at the copy's version naming it alone. A delta that moves the version
+ * without `changed` is a catch-up (after `sync`, a `rows` answer, the HTTP
+ * catch-up) or an object of an older build: undefined, for anything. Further
+ * rows of a version and a `visible` list add nothing.
+ */
+function noticeOf(items: readonly CopyInboxItem[]): string[] | undefined {
+  const names = new Set<string>();
+  for (const item of items) {
+    if (item.t !== "delta") continue;
+    if (Array.isArray(item.changed)) {
+      for (const name of item.changed) names.add(name);
+    } else if (item.to !== item.from) {
+      return undefined;
+    }
+  }
+  return [...names];
+}

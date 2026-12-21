@@ -1,0 +1,96 @@
+{
+  "name": "@rowtide/sync",
+  "version": "0.1.0-alpha.0",
+  "description": "A sync engine: SQLite replicas in the browser, kept current from Cloudflare Durable Objects, with optimistic writes and per-role visibility.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mathe-S/rowtide.git"
+  },
+  "homepage": "https://github.com/Mathe-S/rowtide#readme",
+  "bugs": {
+    "url": "https://github.com/Mathe-S/rowtide/issues"
+  },
+  "keywords": [
+    "sync",
+    "local-first",
+    "sqlite",
+    "wasm",
+    "opfs",
+    "durable-objects",
+    "cloudflare-workers",
+    "optimistic-updates",
+    "react"
+  ],
+  "type": "module",
+  "packageManager": "pnpm@10.16.1",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "CHANGELOG.md"
+  ],
+  "exports": {
+    "./core": "./src/core/index.ts",
+    "./browser": "./src/browser/index.ts",
+    "./cloudflare": "./src/cloudflare/index.ts",
+    "./react": "./src/react/index.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha",
+    "exports": {
+      "./core": {
+        "types": "./dist/core/index.d.ts",
+        "default": "./dist/core/index.js"
+      },
+      "./browser": {
+        "types": "./dist/browser/index.d.ts",
+        "default": "./dist/browser/index.js"
+      },
+      "./cloudflare": {
+        "types": "./dist/cloudflare/index.d.ts",
+        "default": "./dist/cloudflare/index.js"
+      },
+      "./react": {
+        "types": "./dist/react/index.d.ts",
+        "default": "./dist/react/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/check.mjs --build",
+    "check": "node scripts/check.mjs",
+    "test": "vitest run",
+    "pack:candidate": "node scripts/check.mjs --build && pnpm pack",
+    "verify:examples": "node scripts/verify-examples.mjs",
+    "digest": "node scripts/dist-digest.mjs ."
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261110.1",
+    "@types/react": "19.3.0",
+    "@typescript/native": "npm:typescript@7.0.2",
+    "jsdom": "26.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  },
+  "dependencies": {
+    "@sqlite.org/sqlite-wasm": "3.54.1-build1"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

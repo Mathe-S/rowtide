@@ -1,0 +1,37 @@
+{
+  "name": "rowtide-examples",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.worker.json && tsc -p tsconfig.browser.json",
+    "build:notes": "vite build notes",
+    "build:workspace": "vite build workspace",
+    "build": "pnpm build:notes && pnpm build:workspace",
+    "dev:notes": "pnpm build:notes && wrangler dev --config notes/wrangler.jsonc --port 8801",
+    "dev:workspace": "pnpm build:workspace && wrangler dev --config workspace/wrangler.jsonc --port 8802",
+    "verify": "node verify/run.mjs"
+  },
+  "dependencies": {
+    "@rowtide/sync": "file:./rowtide-sync-0.1.0-alpha.0.tgz",
+    "@sqlite.org/sqlite-wasm": "3.54.1-build1",
+    "drizzle-orm": "0.45.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261110.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "playwright": "1.64.1",
+    "typescript": "5.9.3",
+    "vite": "8.3.7",
+    "wrangler": "4.160.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "sharp",
+      "workerd"
+    ]
+  }
+}

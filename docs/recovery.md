@@ -1,0 +1,149 @@
+# Recovery and troubleshooting
+
+Rowtide recovers from most failures without the host's help: dropped
+sockets, expired tokens, a pruned change log, a closed holder tab, refused
+storage. This page lists what it does in each case, what it tells the host,
+and where to look when a replica doesn't behave.
+
+## What the package tells you
+
+- **A replica's status** (`CopyStatus`: `phase` and `version`), from
+  `DeviceCopyHandle.subscribe` or `useCopyStatus`. The phases:
+  - `waiting`: no tab holds the replicas yet.
+  - `connecting`: the holder is opening the replica, or the socket is opening.
+  - `catching-up`: `sync` was sent; a snapshot or catch-up is under way.
+  - `current`: caught up; deltas arrive as the server commits.
+  - `retrying`: the socket dropped, or the server asked to try later.
+  - `stalled`: the replica may be behind without knowing it; reads and
+    writes go to the server.
+  - `forbidden`, `schema-mismatch`, `reload`, `signed-out`: stopped.
+- **The tab's state** (`DeviceSyncState`), from `DeviceSync.subscribe` or
+  `useSyncState`: `status` (`starting`, `ready`, `waiting`, `elsewhere`,
+  `unsupported`, `ended`, `other-build`, `stopped`), `holding`, `saved`,
+  `fallback`, `ended`, `pendingWrites`, `lost` and `lastTab`.
+- **Steps.** `DeviceSyncOptions.onStep(object, step, at)` hears each step on
+  the way to current, once per socket: `token`, `copy-opened`,
+  `catch-up-asked`, `catch-up-answer`, `snapshot`, `socket-open`,
+  `sync-asked`, `sync-sent`, `answer`. `at` is in milliseconds since the
+  epoch, so the gaps are timings.
+- **Problems.** `onProblem(object, message)` hears failures worth reporting.
+  The engine's messages name tables and columns, never rows or people.
+- **Inspection.** `DeviceCopyHandle.inspect()` returns the replica's label,
+  version, saved version, rows per table, the writes its undo log holds, and
+  the link's sockets opened, socket state, holder generation, waiting write
+  IDs and `lost`.
+
+## What Rowtide recovers from
+
+### A dropped socket
+
+The phase becomes `retrying` and the link reconnects with `Backoff`: half a
+second, doubling to 30 seconds, with 20% jitter either way. A tab becoming
+visible or the network coming back (`TabApp.onWake`) retries at once and
+probes an open socket. A socket that stops answering its keepalive counts as
+dropped. On the new socket the link sends `auth`, then `sync` from the
+replica's saved version, then every waiting write under its first ID.
+
+While the socket is down the replica keeps answering reads. Online, after
+five seconds (`BEHIND_READS_MS`) in `connecting` or `retrying`, it reads as
+`stalled` and reads go to the server. Offline it keeps answering: that is
+what it is for.
+
+### An expired or refused token
+
+- The host's `tokenExpired` close code, or a `token_expired` error on the
+  socket, reconnects at once with a forced fresh token. A second
+  `token_expired` within 10 seconds is passed on instead.
+- A socket that fails to open (a refused upgrade looks like a network
+  failure) is retried with backoff, and the next try forces a fresh token.
+- A snapshot refused with `token_expired` or `unauthenticated` forces a fresh
+  token and syncs again later.
+- A null token means signed out: the session ends and the person's replicas
+  are deleted. The `otherPerson` close code does the same.
+
+### A change log pruned past the replica's version
+
+The server keeps the change log for its catch-up window
+(`CATCH_UP_WINDOW_MS`, seven days, pruned by `pruneChanges` on the host's
+schedule). When the log no longer reaches the replica's version, or the
+catch-up would replay more than 5,000 logged rows (`MAX_CATCH_UP_ROWS`), the
+server sends a `visible` list for every table the role holds instead of
+deltas. The replica asks for the rows it lacks or holds older (`rows`) and
+drops the IDs not listed. No snapshot is needed.
+
+A full snapshot comes when the replica has none yet, when its label (schema
+version and role) differs from the caller's now, or when its version is
+ahead of the server's (the server's data was reset).
+
+### A schema change
+
+- **Device code changed.** A replica file built for another schema version
+  is deleted and built again, then takes a snapshot. No migration runs on a
+  device.
+- **Server and device disagree.** When the server's snapshot is labelled with
+  another schema version than the device code's, the replica is emptied and
+  the link stops in `schema-mismatch`. It tries again after ten minutes
+  (`SCHEMA_RETRY_MS`), in case a deploy has caught up. When the server's
+  version counts more migrations than the device's, the hub asks every tab to
+  reload (`onReload`).
+- **Protocol.** A device below the server's `MIN_SYNC_PROTOCOL` gets
+  `reload`. A device newer than the server gets `unavailable` and syncs again
+  later.
+
+### A holder tab closing
+
+One tab holds the replicas in its dedicated worker, under a Web Lock. When it
+closes, the browser grants the lock to the next waiting tab. The hub marks
+the links `waiting`, and the new holder opens the replicas from their files,
+undoes leftover undo entries, runs the waiting writes again, and sends `sync`
+on the sockets the hub kept. A graceful stop closes the stores before the
+lock goes. If the files are still busy, the new worker retries the saved
+store (`SAVED_STORE_RETRIES_MS`), then falls back to memory for its life.
+
+A holder that doesn't answer a call within five seconds (`HOLDER_STALL_MS`),
+such as a tab frozen in the background, marks the replica `stalled`. Reads
+and new writes go to the server; a write the frozen holder runs late is
+undone.
+
+Where the hub runs in a shared worker, a worker the browser restarts asks
+every tab to introduce itself again, and tabs resend the writes they made. A
+crashed shared worker is noticed through the Web Lock it held, and a tab
+starts a new one.
+
+### Storage refused or evicted
+
+`CopyStore.open` falls back to memory when there is no private file system,
+when `getDirectory()` is refused (private browsing), or when the SQLite build
+has no SAH pool. `store.saved` and `store.fallback` say so, as do
+`DeviceSyncState.saved` and `fallback` in each tab. A replica file that is
+missing or unreadable is built again and takes a snapshot.
+
+### A server refusal
+
+- `forbidden` on `sync` stops the link and deletes the replica. See
+  [auth and visibility](./auth-and-visibility.md#role-changes-and-revoked-access).
+- Any other sync error (`unavailable`, `internal`, ...) sets `retrying` and
+  sends `sync` again after a backoff.
+- A write refused with its ID is undone in the replica and settles with the
+  error.
+- A message that fails to apply in the replica marks it `stalled` until one
+  applies. Three failures in a row empty the replica for a snapshot.
+
+### A write whose answer was lost
+
+The write waits until a new socket sends it again under the same ID. The
+server answers from its receipt, so it runs once. See
+[writes](./writes.md#write-ids-receipts-and-retries).
+
+## Troubleshooting
+
+| Symptom | Likely cause | What to check |
+| --- | --- | --- |
+| The replica never becomes `current` | The socket can't open, `sync` gets an error, or the snapshot can't be fetched. | `onStep`: which step is last. `onProblem` messages. That `snapshotUrl` returns a URL for the server's path, and that the snapshot route answers. |
+| Queries answer `local: false` | `not-ready`: no snapshot yet, rows still out, or no holder. `unruled`: the query read a table with no rule for the role. `history`: it read history rows. `no-method`: the device code has no such query. `unavailable`: stalled or failed. | The `reason`. The rules for each table the query reads. The replica's phase. |
+| Writes answer `not-ready` | The tab isn't `ready`, the replica has no snapshot, a snapshot is downloading, or the replica is `stalled`. | `DeviceSyncState.status` and the replica's phase. Send a confirmed write meanwhile. |
+| Writes answer `lost` | Over 200 writes waited, or two minutes passed, with the socket down. | Why the socket is down. `inspect()` shows the waiting IDs. |
+| A second tab stays `waiting` or `elsewhere` | Another tab holds the replicas. `elsewhere`: no `SharedWorker`, so only the holding tab reads replicas. A long `waiting`: the holding tab's worker is starting or failed. | `useHeldTooLong(state.status, ms)`, then read from the server. |
+| Every visit takes a snapshot | Replicas are in memory (`saved: false`), or the schema version, person ID, pool, root or suffix changes between visits, or replicas outlive `unusedMs`. | `saved` and `fallback`. That `syncSchemaVersion` is stable for the same migrations and rules. `inspect()` before and after a reload. |
+| A token loop | The host's token source returns the same expired token when forced, or the device clock is far off. | `getToken({ forceRefresh: true })` must return a newly issued token. Set `TokenClock.fresh` and `refreshAtLeastAfterMs`. |
+| Worker file 404 after a deploy | Open pages of the old build start workers by their old file names. A SQLite worker that fails to start gives up the lock so another tab can try; a tab of another transport version reads `other-build`. | Keep the previous build's worker files available while old pages may be open. Bump `transportVersion` when tab and hub messages change. |

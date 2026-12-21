@@ -1,0 +1,29 @@
+import { expect, it } from "vitest";
+import { checkImports } from "../scripts/boundaries.mjs";
+
+it.each([
+  ["core/index.ts", 'import type { ReactNode } from "react"'],
+  ["core/index.ts", 'export * from "../browser/index.js"'],
+  ["core/index.ts", 'import "cloudflare:workers"'],
+  ["core/index.d.ts", 'declare module "cloudflare:workers" {}'],
+  ["core/state.ts", 'import fs from "node:fs"'],
+  ["core/state.ts", '/// <reference lib="dom" />'],
+  ["browser/index.ts", 'import("../cloudflare/index.js")'],
+  ["browser/index.ts", "import(name)"],
+  ["browser/index.ts", 'import("@sqlite.org/sqlite-wasm")'],
+  ["core/index.ts", 'import type { Database } from "@sqlite.org/sqlite-wasm"'],
+  ["cloudflare/index.ts", 'export type { Page } from "@/web/app"'],
+  ["react/view.tsx", 'import "../../../app/private.js"'],
+  ["browser/index.d.ts", 'export type Leak = import("../cloudflare/index.js").State'],
+  ["core/index.d.ts", 'export { type User } from "../../../app/user.js"'],
+])("rejects %s containing %s", (file, source) => {
+  expect(() => checkImports(file, source)).toThrow("cannot import");
+});
+
+it("allows imports within a layer and through the public entry of a dependency", () => {
+  checkImports("core/data.d.ts", 'import type { Id } from "./id.js"');
+  checkImports("browser/client.ts", 'export * from "../core/index.js"');
+  checkImports("browser/client.d.ts", 'import type { Database } from "@sqlite.org/sqlite-wasm"');
+  checkImports("cloudflare/index.ts", 'import "cloudflare:workers"');
+  checkImports("react/hook.tsx", 'import "react"; import "../browser/index.js"');
+});

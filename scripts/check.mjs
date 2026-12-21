@@ -1,0 +1,33 @@
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkImports } from "./boundaries.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const output = mkdtempSync(path.join(tmpdir(), "rowtide-"));
+const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+
+function inspect(dir) {
+  for (const file of readdirSync(dir, { recursive: true })) {
+    if (file.endsWith(".ts") || file.endsWith(".tsx")) checkImports(file.split(path.sep).join("/"), readFileSync(path.join(dir, file), "utf8"));
+  }
+}
+
+try {
+  if (Object.keys(manifest.exports).length !== 4) throw new Error("Expected a package with four explicit entries");
+  inspect(path.join(root, "src"));
+  for (const config of ["tsconfig.json", "tsconfig.browser.json", "tsconfig.cloudflare.json"]) {
+    execFileSync(process.execPath, ["node_modules/@typescript/native/bin/tsc", "-p", config, "--outDir", output], { cwd: root, stdio: "inherit" });
+  }
+  inspect(output);
+  for (const entry of ["core", "browser", "cloudflare", "react"]) {
+    if (manifest.exports["./" + entry] !== "./src/" + entry + "/index.ts" || !existsSync(path.join(output, entry, "index.d.ts"))) {
+      throw new Error("Missing entry or declaration for " + entry);
+    }
+  }
+  if (process.argv.includes("--build")) cpSync(output, path.join(root, "dist"), { recursive: true });
+} finally {
+  rmSync(output, { recursive: true, force: true });
+}
