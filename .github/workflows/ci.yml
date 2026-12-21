@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Check, test and pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm test
+      - run: pnpm pack:candidate
+      # The same digest a release must have: of the built files, not of the
+      # tarball, whose manifest carries the version.
+      - run: node scripts/dist-digest.mjs rowtide-sync-*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarball
+          path: rowtide-sync-*.tgz
+          if-no-files-found: error
+
+  examples:
+    name: Examples from the tarball, in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm dlx playwright@1.64.1 install --with-deps chromium
+      # Packs, installs the tarball in a copy of examples/ outside the
+      # checkout, builds both and runs them against local Durable Objects.
+      - run: pnpm verify:examples
