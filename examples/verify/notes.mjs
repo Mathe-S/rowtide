@@ -123,10 +123,15 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
     await check("writes made offline show at once and wait", async () => {
       // Playwright's Firefox takes only pages offline: its workers' `navigator.onLine` stays true, so the hub sees
       // an online device whose socket is dead and, as documented, reads from the server after BEHIND_READS_MS (5 s).
-      // A fresh page starts that wait again, so the writes below are made inside it.
+      // A fresh hub starts that wait again, so the writes below are made inside it. A reload may keep the shared
+      // worker, and its wait, alive; closing the person's only tab ends it.
       const workersSeeOffline = engine !== "firefox";
       if (!workersSeeOffline) {
-        await second.reload();
+        await second.close();
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        second = await adaContext.newPage();
+        second.on("pageerror", (error) => problems.push(`ada: ${error.message}`));
+        await second.goto(proxy.origin);
         await has(second, "green tea");
       }
       // The whole device is offline: the replica keeps answering reads and taking writes.
