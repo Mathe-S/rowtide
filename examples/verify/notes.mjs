@@ -181,7 +181,8 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
       await has(second, "white tea");
       await until(async () => (await status(second)).pending === 2, "two writes should be waiting");
       await second.close();
-      expect(adaContext.pages().length === 0, "a tab of Ada's is still open");
+      // The profile's own blank page isn't a tab of the app.
+      expect(adaContext.pages().every((page) => page.url() === "about:blank"), "a tab of Ada's is still open");
       expect(!(await bodies(bo)).includes("kept through a close"), "a waiting write reached the other person");
     });
 

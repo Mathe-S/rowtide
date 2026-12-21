@@ -35,7 +35,7 @@ export function profiles(type) {
       const dir = mkdtempSync(path.join(tmpdir(), "rowtide-profile-"));
       const context = await type.launchPersistentContext(dir);
       open.push({ context, dir });
-      for (const page of context.pages()) await page.close();
+      // The profile's first, blank page stays: on Linux, closing a profile's last page ends WebKit and Firefox.
       return context;
     },
     async close() {
