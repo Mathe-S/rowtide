@@ -4,7 +4,7 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
-## Unreleased (0.2.0-alpha.0)
+## 0.2.0-alpha.0
 
 Waiting writes outlive the browser.
 
