@@ -1,0 +1,154 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "../../src/browser/index.ts";
+
+// One object's instant writes on their way to the object, without a socket
+// or copy: what goes out when, what tabs hear, and the drop limits. The hub
+// tests (hub-writes.test.mjs) cover them through a link; test/writes.test.mjs
+// and test/saved-writes.test.mjs cover resending, the clock and the limits.
+
+const caller = { userId: "ada", identity: "test|ada", exp: 0 };
+
+function writes(limits) {
+  const sent = [];
+  const notified = [];
+  const told = [];
+  let open = false;
+  let failSends = false;
+  const link = new LinkWrites(
+    "board:a",
+    {
+      send: (message) => {
+        if (!open || failSends) return false;
+        sent.push(message.id);
+        return true;
+      },
+      socketOpen: () => open,
+      notify: (message) => notified.push(message),
+      tell: (tab, message) => told.push([tab, message]) > 0,
+    },
+    limits,
+  );
+  return {
+    link,
+    sent,
+    notified,
+    told,
+    open: (value) => (open = value),
+    failSends: (value) => (failSends = value),
+    make: (id, tab = "tab-1") => link.stamp({ id, method: "cards.setBody", args: null }, caller, tab),
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("link writes", () => {
+  it("holds a write after a stop until the next socket flushes, as after a drop", () => {
+    const { link, sent, make, open } = writes();
+    open(true);
+    link.flush();
+    link.drop({ code: "forbidden" });
+    // The link restarts and its new socket is open, but the queued flush hasn't run yet.
+    link.keep(make("w1"));
+    expect(sent).toEqual([]);
+    link.flush();
+    expect(sent).toEqual(["w1"]);
+  });
+
+  it("keeps writes until the socket flushes them in order, then sends newer ones straight out", () => {
+    const { link, sent, make, open, notified } = writes();
+    link.keep(make("w1"));
+    link.keep(make("w2"));
+    expect(sent).toEqual([]);
+    expect(notified.at(-1)).toEqual({ t: "writes", object: "board:a", pending: 2, lost: false });
+    link.flush();
+    expect(sent).toEqual([]);
+    open(true);
+    link.flush();
+    link.keep(make("w3"));
+    expect(sent).toEqual(["w1", "w2", "w3"]);
+    expect(link.pending.ids()).toEqual(["w1", "w2", "w3"]);
+  });
+
+  it("tells each write's tab how it ended and every tab how many wait", () => {
+    const { link, make, told, notified } = writes();
+    link.keep(make("w1", "tab-1"));
+    link.keep(make("w2", "tab-2"));
+    link.keep(make("w3", null));
+    const heard = link.settle([
+      { id: "w1", ok: true },
+      { id: "w2", ok: false, error: { code: "forbidden" } },
+      { id: "w3", ok: true },
+      { id: "gone", ok: true },
+    ]);
+    expect(told).toEqual([
+      ["tab-1", { t: "settled", object: "board:a", id: "w1", ok: true }],
+      ["tab-2", { t: "settled", object: "board:a", id: "w2", ok: false, error: { code: "forbidden" } }],
+    ]);
+    // The writes whose tab heard of them: the copy keeps no late record for those.
+    expect([...heard].sort()).toEqual(["w1", "w2"]);
+    expect(notified.at(-1)).toEqual({ t: "writes", object: "board:a", pending: 0, lost: false });
+    const count = notified.length;
+    link.settle([]);
+    expect(notified).toHaveLength(count);
+  });
+
+  it("is lost once the first unsent write waited past the time limit, unless they settled", () => {
+    vi.useFakeTimers();
+    const { link, make } = writes({ writes: MAX_WAITING_WRITES, ms: 1_000 });
+    link.keep(make("w1"));
+    vi.advanceTimersByTime(999);
+    expect(link.lost).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(link.lost).toBe(true);
+
+    const other = writes({ writes: MAX_WAITING_WRITES, ms: 1_000 });
+    other.link.keep(other.make("w1"));
+    other.link.settle([{ id: "w1", ok: true }]);
+    vi.advanceTimersByTime(1_000);
+    expect(other.link.lost).toBe(false);
+  });
+
+  it("keeps a write that failed to send on a flushed socket, and starts the clock", () => {
+    vi.useFakeTimers();
+    const { link, make, open, failSends } = writes({ writes: MAX_WAITING_WRITES, ms: 1_000 });
+    open(true);
+    link.flush();
+    failSends(true);
+    link.keep(make("w1"));
+    vi.advanceTimersByTime(1_000);
+    expect(link.lost).toBe(true);
+  });
+
+  it("ends every waiting write with the error on drop, and clears lost and its clock", () => {
+    vi.useFakeTimers();
+    const { link, make, told, notified } = writes({ writes: 1, ms: 1_000 });
+    link.keep(make("w1", "tab-1"));
+    expect(link.refusal("w2")).toBe("lost");
+    expect(link.drop({ code: "unavailable" })).toEqual(["w1"]);
+    expect(told).toEqual([["tab-1", { t: "settled", object: "board:a", id: "w1", ok: false, error: { code: "unavailable" } }]]);
+    expect(link.lost).toBe(false);
+    expect(link.pending.size).toBe(0);
+    expect(notified.at(-1)).toEqual({ t: "writes", object: "board:a", pending: 0, lost: false });
+    const count = notified.length;
+    link.drop({ code: "unavailable" });
+    vi.advanceTimersByTime(1_000);
+    expect(notified).toHaveLength(count);
+  });
+
+  it("refuses a repeated ID, and refuses everything past the write limit while the socket is down", () => {
+    const { link, make, open, notified } = writes({ writes: 2, ms: MAX_WAITING_MS });
+    link.keep(make("w1"));
+    expect(link.refusal("w1")).toBe("unavailable");
+    expect(link.refusal("w2")).toBeNull();
+    link.keep(make("w2"));
+    expect(link.refusal("w3")).toBe("lost");
+    expect(link.lost).toBe(true);
+    expect(notified.at(-1)).toEqual({ t: "writes", object: "board:a", pending: 2, lost: true });
+    open(true);
+    link.flush();
+    expect(link.lost).toBe(false);
+    expect(link.refusal("w3")).toBeNull();
+  });
+});
