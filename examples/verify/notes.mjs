@@ -133,6 +133,11 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
         second.on("pageerror", (error) => problems.push(`ada: ${error.message}`));
         await second.goto(proxy.origin);
         await has(second, "green tea");
+        // The replica is open and answering before the device goes offline, however slow the machine.
+        await until(async () => {
+          const now = await status(second);
+          return now.saved && now.phase !== "waiting" && (await second.getByTestId("notes").getAttribute("data-from")) === "replica";
+        }, "the new tab's replica never opened");
       }
       // The whole device is offline: the replica keeps answering reads and taking writes.
       await adaContext.setOffline(true);
