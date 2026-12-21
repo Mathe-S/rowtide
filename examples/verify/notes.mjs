@@ -136,8 +136,12 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
       }
       // The whole device is offline: the replica keeps answering reads and taking writes.
       await adaContext.setOffline(true);
+      const before = JSON.stringify(await status(second));
       await add(second, "written offline");
-      await has(second, "written offline");
+      await has(second, "written offline").catch(async (error) => {
+        const from = await second.getByTestId("notes").getAttribute("data-from");
+        throw new Error(`${error.message}; before ${before}; after ${JSON.stringify(await status(second))}; list from ${from}`);
+      });
       // Bo removes a note Ada is about to edit.
       await note(bo, "green tea").getByTestId("remove").click();
       await gone(bo, "green tea");
