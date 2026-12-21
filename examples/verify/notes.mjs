@@ -139,8 +139,9 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
       const before = JSON.stringify(await status(second));
       await add(second, "written offline");
       await has(second, "written offline").catch(async (error) => {
-        const from = await second.getByTestId("notes").getAttribute("data-from");
-        throw new Error(`${error.message}; before ${before}; after ${JSON.stringify(await status(second))}; list from ${from}`);
+        const lists = await second.locator('[data-testid="notes"]').evaluateAll((all) => all.map((list) => list.getAttribute("data-from")));
+        const text = (await second.locator("body").innerText()).slice(0, 300);
+        throw new Error(`${error.message}; before ${before}; after ${JSON.stringify(await status(second))}; lists ${JSON.stringify(lists)}; page ${JSON.stringify(text)}`);
       });
       // Bo removes a note Ada is about to edit.
       await note(bo, "green tea").getByTestId("remove").click();
