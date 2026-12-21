@@ -10,6 +10,19 @@ The API, the sync protocol and the replica format may still change. Pin the
 version you use, and expect to change code when you move to a new minor
 version.
 
+## Design choices, not gaps
+
+- **Cloudflare only.** The server half runs in a Durable Object with
+  SQLite storage and nowhere else. There is no adapter for another
+  backend.
+- **The last write in server order wins.** A write is undone and run again
+  over the server's changes ([writes](./writes.md)). There are no merge
+  semantics and no conflict-free data types.
+- **One application runs it in production, and one person maintains it.**
+  Its API is what that application needed.
+- **The repository has no history before its first release.** The guides
+  say why things are as they are.
+
 ## Waiting writes are in memory
 
 Instant writes waiting for the server live in the hub and in the tab that
