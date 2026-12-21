@@ -9,9 +9,25 @@ role may hold.
 **Alpha.** The API, the wire protocol and the storage formats may change
 in any 0.x version. Read [the limitations](docs/limitations.md) first.
 
+## Before you install
+
+- **Cloudflare only.** The server half needs Durable Objects with SQLite
+  storage. There is no other backend and no adapter for one.
+- **The last write in server order wins.** A write is run again over the
+  server's order. There are no merge semantics, and no transaction spans
+  two objects.
+- **Writes waiting for the server live in memory.** Closing the last tab
+  loses them ([being fixed](ROADMAP.md)).
+- **One application in production, one maintainer.** The API is what that
+  application needed.
+- **No history.** The repository starts from the extraction. Why a thing
+  is as it is lives in the [guides](#guides), not in the log.
+
 ```sh
-pnpm add @rowtide/sync @sqlite.org/sqlite-wasm
+pnpm add @rowtide/sync@alpha @sqlite.org/sqlite-wasm
 ```
+
+The tag matters: npm's `latest` names the alpha too, until the first beta.
 
 - Reads come from SQLite in the browser (WASM, on the origin private file
   system), shared by every tab over one socket per object.
@@ -38,7 +54,7 @@ pnpm add @rowtide/sync @sqlite.org/sqlite-wasm
 | [Examples](examples/README.md) | Two applications that run from the tarball |
 
 [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) ·
-[Releasing](RELEASING.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
+[Releasing](RELEASING.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
 ## The four entries
 
