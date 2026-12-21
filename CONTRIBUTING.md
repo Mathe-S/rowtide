@@ -27,13 +27,41 @@ pnpm verify:examples
 
 - `check` type-checks the three TypeScript projects and the import
   boundaries between the entries ([the table](README.md)).
-- `test` runs the package's tests in Node.
+- `test` runs the package's tests in Node: the replica, the hub, links,
+  holder and tabs over fakes, and the React bindings.
 - `verify:examples` packs the tarball, installs it in a copy of
   [examples/](examples/README.md) outside the repository, builds both
-  examples and runs them in Chromium against local Durable Objects. It
-  needs Playwright's Chromium: `pnpm dlx playwright@1.64.1 install chromium`.
+  examples and runs them against local Durable Objects, in Chromium unless
+  `--browser webkit`, `firefox` or `all` says otherwise.
 
-CI runs the same three on every pull request.
+Three more, for a change that touches what they cover:
+
+```sh
+pnpm test:workers
+```
+
+```sh
+pnpm test:browser
+```
+
+```sh
+pnpm test:two-builds
+```
+
+- `test:workers` runs the server's tests in workerd, against real Durable
+  Object storage.
+- `test:browser` runs the workers in real browsers against a fake object:
+  the shared worker, Web Locks, the private file system, hand-over, later
+  visits and the fallbacks. `--chromium`, `--webkit` or `--firefox` picks
+  one.
+- `test:two-builds` serves two builds of the harness in turn, with tabs of
+  both open: a deploy and a rollback.
+
+The browser checks need Playwright's browsers:
+`pnpm exec playwright install chromium webkit firefox`.
+
+CI runs all of them on every pull request, the browser ones in Chromium,
+WebKit and Firefox.
 
 ## What a change needs
 

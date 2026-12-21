@@ -1,0 +1,260 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { Backoff, CopyHolder, CopyStore, openStoreRetrying, startDeviceSync, watchCopy } from "../../src/browser/index.ts";
+import { diskFiles, migrations, SCHEMA } from "../support/copies.mjs";
+import { LOCATION, tabApp } from "../support/transport/app.mjs";
+import { FakeObject } from "../support/transport/fake-object.mjs";
+import { BOARD, FakeServer, loadSqlite, PERSON, testHolder, tokenFor } from "../support/transport/test-hub.mjs";
+
+// The transport's smaller parts: backoff, the holder's store and snapshot
+// handling, watched queries, and a tab that can't start or talks to a hub of
+// another build. Calls over ports, token sources, URLs and the sign-out
+// record have their own tests (test/workers.test.mjs, test/session.test.mjs,
+// test/sign-out.test.mjs).
+
+let sqlite3;
+const CONFIG = () => ({ location: LOCATION, loadSqlite: async () => sqlite3, unusedMs: 30 * 24 * 60 * 60_000 });
+const OBJECT = { ...BOARD, schemaVersion: SCHEMA, migrations };
+
+beforeAll(async () => {
+  sqlite3 = await loadSqlite();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("backoff", () => {
+  it("jitters each delay by up to a fifth either way, at the cap too", () => {
+    const low = new Backoff({ random: () => 0 });
+    expect([low.next(), low.next(), low.next()]).toEqual([400, 800, 1600]);
+    for (let i = 0; i < 10; i++) low.next();
+    expect(low.next()).toBe(24_000);
+    low.reset();
+    expect(low.next()).toBe(400);
+    expect(new Backoff({ random: () => 1 }).next()).toBeCloseTo(600);
+  });
+});
+
+describe("the holder", () => {
+  it("tries the saved store again while the files are busy, then falls back to memory", async () => {
+    const opened = [];
+    let busy = 2;
+    const open = async ({ mode }) => {
+      opened.push(mode);
+      if (mode === "saved" && busy-- > 0) throw new Error("NoModificationAllowedError");
+      return CopyStore.open({ mode, sqlite3, files: mode === "saved" ? diskFiles(sqlite3).files : undefined }, CONFIG());
+    };
+    expect((await openStoreRetrying("saved", open, [1, 1, 1])).saved).toBe(true);
+    expect(opened).toEqual(["saved", "saved", "saved"]);
+    busy = 10;
+    opened.length = 0;
+    expect((await openStoreRetrying("saved", open, [1, 1])).saved).toBe(false);
+    expect(opened).toEqual(["saved", "saved", "saved", "memory"]);
+  });
+
+  it("fetches a snapshot with the token in Authorization only, and reports refusals by code", async () => {
+    const server = new FakeServer();
+    const board = server.add(new FakeObject(BOARD.kind, BOARD.name, [["a", PERSON, "house", 0]]));
+    const fetched = [];
+    const disk = diskFiles(sqlite3);
+    const holder = new CopyHolder({
+      openStore: (mode) => CopyStore.open({ mode, sqlite3, files: disk.files }, CONFIG()),
+      fetch: async (input, init) => {
+        fetched.push({ url: String(input), headers: new Headers(init?.headers), credentials: init?.credentials });
+        return server.fetch(input, init);
+      },
+      loadRunner: async () => null,
+    });
+    const copy = await holder.open({ person: PERSON, object: OBJECT, mode: "saved" });
+    const token = tokenFor(PERSON);
+    const url = `https://app.example${board.snapshotPath}`;
+    expect(await holder.snapshot({ id: copy.id, url, token })).toMatchObject({ status: "applied", version: 1, tables: ["cards"] });
+    expect(fetched[0]).toMatchObject({ url, credentials: "omit" });
+    expect(fetched[0].headers.get("authorization")).toBe(`Bearer ${token}`);
+    expect(fetched[0].url).not.toContain(token);
+    board.forbidden.add(PERSON);
+    expect(await holder.snapshot({ id: copy.id, url, token })).toEqual({ status: "refused", code: "forbidden", httpStatus: 403 });
+    server.snapshotAnswers.push(new Response("<html>", { status: 502 }));
+    expect(await holder.snapshot({ id: copy.id, url, token })).toEqual({ status: "refused", code: "http", httpStatus: 502 });
+    expect((await holder.inspect({ id: copy.id })).tables.cards).toBe(1);
+    await holder.close();
+  });
+
+  it("wipes only the memory store for a view, so the saved files aren't touched", async () => {
+    const disk = diskFiles(sqlite3);
+    const holder = testHolder(sqlite3, disk, new FakeServer());
+    await holder.open({ person: PERSON, object: OBJECT, mode: "memory" });
+    expect(await holder.wipePerson({ person: PERSON, modes: ["memory"] })).toBe(1);
+    expect(disk.opened).toEqual([]);
+    await holder.open({ person: PERSON, object: OBJECT, mode: "saved" });
+    expect(await holder.wipeCopy({ person: PERSON, object: OBJECT, modes: ["saved"] })).toBe(true);
+    expect(disk.disk.size).toBe(0);
+    await holder.close();
+    await expect(holder.open({ person: PERSON, object: OBJECT, mode: "saved" })).rejects.toThrow(/closed/);
+  });
+});
+
+describe("starting in a tab", () => {
+  it("is unsupported without Web Locks or workers, and opens nothing", async () => {
+    vi.stubGlobal("navigator", {});
+    const getToken = vi.fn();
+    const sync = startDeviceSync({ person: PERSON, viewAs: false, getToken }, tabApp(() => null));
+    await vi.waitFor(() => expect(sync.state.status).toBe("unsupported"));
+    expect(sync.open(OBJECT).status.phase).toBe("waiting");
+    expect(getToken).not.toHaveBeenCalled();
+    await sync.stop();
+    expect(sync.state.status).toBe("stopped");
+  });
+});
+
+/** A watch source a test drives: each run waits for the test to answer it. */
+function drivenSource() {
+  const runs = [];
+  const changes = new Set();
+  const statuses = new Set();
+  const source = {
+    run: () => new Promise((resolve) => runs.push(resolve)),
+    onChange: (listener) => {
+      changes.add(listener);
+      return () => changes.delete(listener);
+    },
+    onStatus: (listener) => {
+      statuses.add(listener);
+      return () => statuses.delete(listener);
+    },
+  };
+  return {
+    source,
+    runs,
+    /** Answers the oldest waiting run. */
+    answer: async (answer) => {
+      runs.shift()(answer);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    },
+    change: (...tables) => changes.forEach((listener) => listener(tables)),
+    status: (stalled = false) => statuses.forEach((listener) => listener(stalled)),
+    listening: () => changes.size + statuses.size,
+  };
+}
+
+const local = (version, value = version, tables = ["cards"]) => ({ local: true, value, tables, version });
+
+describe("a watched query", () => {
+  it("runs again only when a table it read changes, coalescing changes during a run into one more", async () => {
+    const driven = drivenSource();
+    const seen = [];
+    const stop = watchCopy(driven.source, (answer) => seen.push(answer));
+    expect(driven.runs).toHaveLength(1);
+    await driven.answer(local(1));
+    driven.change("scores");
+    expect(driven.runs).toHaveLength(0);
+    driven.change("cards", "scores");
+    expect(driven.runs).toHaveLength(1);
+    driven.change("cards");
+    driven.change("cards");
+    driven.change("scores");
+    expect(driven.runs).toHaveLength(1);
+    await driven.answer(local(2));
+    expect(driven.runs).toHaveLength(1);
+    await driven.answer(local(4));
+    expect(driven.runs).toHaveLength(0);
+    expect(seen.map((answer) => answer.local && answer.version)).toEqual([1, 2, 4]);
+    stop();
+    expect(driven.listening()).toBe(0);
+  });
+
+  it("never gives an answer older than one it gave, and runs again on the next status", async () => {
+    const driven = drivenSource();
+    const seen = [];
+    watchCopy(driven.source, (answer) => seen.push(answer));
+    await driven.answer(local(5));
+    driven.change("cards");
+    // A new holder reopened the copy at its saved version.
+    await driven.answer(local(4));
+    expect(seen).toEqual([local(5)]);
+    driven.status();
+    await driven.answer(local(5, "again"));
+    expect(seen).toEqual([local(5), local(5, "again")]);
+  });
+
+  it("tries again after not ready on any change or status, and not after the code decided", async () => {
+    const driven = drivenSource();
+    const seen = [];
+    watchCopy(driven.source, (answer) => seen.push(answer));
+    await driven.answer({ local: false, reason: "not-ready" });
+    driven.status();
+    await driven.answer({ local: false, reason: "unavailable" });
+    driven.change("anything");
+    await driven.answer({ local: false, reason: "unruled" });
+    driven.change("cards");
+    driven.status();
+    expect(driven.runs).toHaveLength(0);
+    expect(seen.map((answer) => !answer.local && answer.reason)).toEqual(["not-ready", "unavailable", "unruled"]);
+  });
+
+  it("runs again after a local answer only when the copy is marked stalled", async () => {
+    const driven = drivenSource();
+    const seen = [];
+    watchCopy(driven.source, (answer) => seen.push(answer));
+    await driven.answer(local(3));
+    driven.status();
+    expect(driven.runs).toHaveLength(0);
+    // A frozen holder: the local answer may be behind, so the read goes to the object.
+    driven.status(true);
+    await driven.answer({ local: false, reason: "unavailable" });
+    expect(seen).toEqual([local(3), { local: false, reason: "unavailable" }]);
+    // The holder answers again: the copy takes back over.
+    driven.status();
+    await driven.answer(local(5));
+    expect(seen.at(-1)).toEqual(local(5));
+  });
+
+  it("gives nothing after it stops, even an answer already under way", async () => {
+    const driven = drivenSource();
+    const seen = [];
+    const stop = watchCopy(driven.source, (answer) => seen.push(answer));
+    stop();
+    await driven.answer(local(1));
+    driven.change("cards");
+    expect(seen).toEqual([]);
+    expect(driven.runs).toHaveLength(0);
+  });
+
+  it("treats a failed run as unavailable", async () => {
+    const seen = [];
+    watchCopy({ run: () => Promise.reject(new Error("gone")), onChange: () => () => undefined, onStatus: () => () => undefined }, (answer) => seen.push(answer));
+    await vi.waitFor(() => expect(seen).toEqual([{ local: false, reason: "unavailable" }]));
+  });
+});
+
+describe("a tab of another build", () => {
+  it("reads other-build, holds nothing and answers no query from a copy", async () => {
+    vi.stubGlobal("Worker", class {});
+    const channel = new MessageChannel();
+    channel.port1.onmessage = (event) => {
+      if (event.data.t === "hello") channel.port1.postMessage({ t: "state", state: { holder: true, saved: true, fallback: null, ended: "other-build" } });
+    };
+    let painted;
+    const createWorker = vi.fn();
+    const sync = startDeviceSync(
+      {
+        person: PERSON,
+        viewAs: false,
+        getToken: async () => null,
+        workers: { sharedWorker: () => ({ port: channel.port2 }), sqliteWorker: createWorker },
+        locks: { request: (_name, callback) => callback() },
+        afterFirstPaint: () => new Promise((resolve) => (painted = resolve)),
+      },
+      tabApp(() => null),
+    );
+    await vi.waitFor(() => expect(sync.state.status).toBe("other-build"));
+    const copy = sync.open(OBJECT);
+    expect(await copy.query("cards.mine", {})).toEqual({ local: false, reason: "not-ready" });
+    painted();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(createWorker).not.toHaveBeenCalled();
+    expect(sync.state.holding).toBe(false);
+    await sync.stop();
+    channel.port1.close();
+  });
+});

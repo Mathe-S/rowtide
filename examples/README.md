@@ -53,7 +53,7 @@ pnpm verify:examples
 examples to a new directory outside the repository, installs, type-checks
 and builds them there, searches the tarball and the built pages, workers and
 source maps for anything `ROWTIDE_FORBIDDEN` names, and runs both examples
-in Chromium
+in Chromium (`--browser webkit`, `firefox` or `all` for the others)
 against local Durable Objects ([the checks](verify/)).
 
 ## What an application writes

@@ -90,10 +90,20 @@ On the server:
   (`ctx.storage.sql`, `transactionSync`) and the WebSocket hibernation API
   (socket attachments).
 
-The package's unit tests run in Node with Vitest. The examples' browser
-checks run in Chromium against local Durable Objects. The source handles
-WebKit's shared worker restarts and Safari's refusal of the file system in
-private browsing.
+The package's unit tests run in Node with Vitest. Its browser checks run in
+Chromium, WebKit and Firefox: the workers in a harness, a deploy and a
+rollback with tabs of both builds open, and both examples against local
+Durable Objects. What differs by browser:
+
+- **WebKit on macOS** (Safari) restarts a shared worker when the tab that
+  started it closes; WebKit on Linux doesn't.
+  The new hub starts empty: the open tabs introduce themselves to it and
+  send the writes they made again, and it opens a new socket per object.
+- **WebKit in a private window** refuses the private file system. Replicas
+  live in memory and report `saved: false` with a `fallback` reason.
+  Chromium and Firefox save replicas in a private window.
+- **Firefox** has all Rowtide uses: module shared workers, sync access
+  handles in a dedicated worker, and Web Locks.
 
 ## API stability before 1.0
 

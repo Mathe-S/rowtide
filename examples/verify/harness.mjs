@@ -10,6 +10,43 @@ import { fileURLToPath } from "node:url";
 
 export const root = fileURLToPath(new URL("../", import.meta.url));
 
+/** A port no one listens on now, from the system. */
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+/**
+ * Each person's browser: `newContext()` launches the engine with a new
+ * profile directory, as a person's own browser is, rather than a private
+ * window, where WebKit refuses the private file system. Its blank first tab
+ * is closed, so a context's pages are the ones a check opened.
+ */
+export function profiles(type) {
+  const open = [];
+  return {
+    async newContext() {
+      const dir = mkdtempSync(path.join(tmpdir(), "rowtide-profile-"));
+      const context = await type.launchPersistentContext(dir);
+      open.push({ context, dir });
+      // The profile's first, blank page stays: on Linux, closing a profile's last page ends WebKit and Firefox.
+      return context;
+    },
+    async close() {
+      for (const { context, dir } of open.splice(0)) {
+        await context.close().catch(() => undefined);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
 /** Starts `wrangler dev` for an example on fresh storage; resolves once it answers. */
 export async function startWorker(example, port) {
   const storage = mkdtempSync(path.join(tmpdir(), `rowtide-${example}-`));

@@ -37,10 +37,10 @@ jobs:
           path: rowtide-sync-*.tgz
           if-no-files-found: error
 
-  examples:
-    name: Examples from the tarball, in a browser
+  workers:
+    name: Workers pool tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -49,7 +49,31 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm dlx playwright@1.64.1 install --with-deps chromium
+      - run: pnpm test:workers
+
+  examples:
+    name: Examples from the tarball, in a browser (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Only this job's browser, with the system libraries it needs.
+      - run: pnpm dlx playwright@1.64.1 install --with-deps ${{ matrix.browser }}
+      # The workers against a fake object: shared worker, Web Locks, the
+      # private file system, hand-over, later visits, sign-out, fallbacks.
+      - run: node test/browser/run.mjs --${{ matrix.browser }}
+      # A deploy and a rollback with tabs of both builds open.
+      - run: node test/browser/two-builds.mjs --${{ matrix.browser }}
       # Packs, installs the tarball in a copy of examples/ outside the
       # checkout, builds both and runs them against local Durable Objects.
-      - run: pnpm verify:examples
+      - run: pnpm verify:examples --browser ${{ matrix.browser }}

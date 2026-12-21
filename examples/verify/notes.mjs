@@ -23,11 +23,11 @@ async function edit(page, from, to) {
   await page.getByTestId("save").click();
 }
 
-export async function verifyNotes(browser, port) {
+export async function verifyNotes(browser, port, proxyPort = port + 50, engine = "chromium") {
   const { check, done } = results("notes");
   const worker = await startWorker("notes", port);
   // Ada reaches the Worker through a proxy that can cut her sync off; Bo goes straight to it.
-  const proxy = await startProxy(port, port + 50);
+  const proxy = await startProxy(port, proxyPort);
   const adaContext = await browser.newContext();
   const boContext = await browser.newContext();
   const problems = [];
@@ -121,10 +121,33 @@ export async function verifyNotes(browser, port) {
     });
 
     await check("writes made offline show at once and wait", async () => {
+      // Playwright's Firefox takes only pages offline: its workers' `navigator.onLine` stays true, so the hub sees
+      // an online device whose socket is dead and, as documented, reads from the server after BEHIND_READS_MS (5 s).
+      // A fresh hub starts that wait again, so the writes below are made inside it. A reload may keep the shared
+      // worker, and its wait, alive; closing the person's only tab ends it.
+      const workersSeeOffline = engine !== "firefox";
+      if (!workersSeeOffline) {
+        await second.close();
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        second = await adaContext.newPage();
+        second.on("pageerror", (error) => problems.push(`ada: ${error.message}`));
+        await second.goto(proxy.origin);
+        await has(second, "green tea");
+        // The replica is open and answering before the device goes offline, however slow the machine.
+        await until(async () => {
+          const now = await status(second);
+          return now.saved && now.phase !== "waiting" && (await second.getByTestId("notes").getAttribute("data-from")) === "replica";
+        }, "the new tab's replica never opened");
+      }
       // The whole device is offline: the replica keeps answering reads and taking writes.
       await adaContext.setOffline(true);
+      const before = JSON.stringify(await status(second));
       await add(second, "written offline");
-      await has(second, "written offline");
+      await has(second, "written offline").catch(async (error) => {
+        const lists = await second.locator('[data-testid="notes"]').evaluateAll((all) => all.map((list) => list.getAttribute("data-from")));
+        const text = (await second.locator("body").innerText()).slice(0, 300);
+        throw new Error(`${error.message}; before ${before}; after ${JSON.stringify(await status(second))}; lists ${JSON.stringify(lists)}; page ${JSON.stringify(text)}`);
+      });
       // Bo removes a note Ada is about to edit.
       await note(bo, "green tea").getByTestId("remove").click();
       await gone(bo, "green tea");
@@ -133,8 +156,14 @@ export async function verifyNotes(browser, port) {
       await until(async () => (await status(second)).pending === 2, "two writes should be waiting");
       // Longer than the wait after which an online device with a dead socket reads from the server.
       await new Promise((resolve) => setTimeout(resolve, 6_000));
-      expect((await second.getByTestId("notes").getAttribute("data-from")) === "replica", "offline reads left the replica");
-      expect((await bodies(second)).includes("black tea"), "the offline edit went");
+      if (workersSeeOffline) {
+        expect((await second.getByTestId("notes").getAttribute("data-from")) === "replica", "offline reads left the replica");
+        expect((await bodies(second)).includes("black tea"), "the offline edit went");
+      } else {
+        await until(async () => (await status(second)).phase === "stalled", "an online hub with a dead socket never read as stalled");
+        expect((await second.locator('[data-testid="notes"][data-from="replica"]').count()) === 0, "a stalled replica still answered reads");
+        expect((await status(second)).pending === 2, "the waiting writes went");
+      }
       expect(!(await bodies(bo)).includes("written offline"), "an offline write reached the other person");
     });
 
@@ -167,7 +196,8 @@ export async function verifyNotes(browser, port) {
       await has(second, "white tea");
       await until(async () => (await status(second)).pending === 2, "two writes should be waiting");
       await second.close();
-      expect(adaContext.pages().length === 0, "a tab of Ada's is still open");
+      // The profile's own blank page isn't a tab of the app.
+      expect(adaContext.pages().every((page) => page.url() === "about:blank"), "a tab of Ada's is still open");
       expect(!(await bodies(bo)).includes("kept through a close"), "a waiting write reached the other person");
     });
 

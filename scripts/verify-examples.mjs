@@ -14,13 +14,17 @@ import { fileURLToPath } from "node:url";
  * 3. Type-checks and builds both examples.
  * 4. Searches the tarball and the built pages, workers and source maps for
  *    anything `ROWTIDE_FORBIDDEN` names.
- * 5. Runs both examples against local Durable Objects in a real browser.
+ * 5. Runs both examples against local Durable Objects in a real browser:
+ *    Chromium, or the engines `--browser` names (`webkit`, `firefox`, a
+ *    comma-separated list, or `all`; `ROWTIDE_BROWSER` does the same).
  *
- * `node scripts/verify-examples.mjs [--keep] [--no-browser]`
+ * `node scripts/verify-examples.mjs [--keep] [--no-browser] [--browser <names>]`
  */
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const keep = process.argv.includes("--keep");
+const browserFlag = process.argv.findIndex((arg) => arg === "--browser" || arg.startsWith("--browser="));
+const browsers = browserFlag === -1 ? null : process.argv[browserFlag].includes("=") ? process.argv[browserFlag].split("=")[1] : process.argv[browserFlag + 1];
 const out = mkdtempSync(path.join(tmpdir(), "rowtide-examples-"));
 const run = (command, args, cwd, quiet = true) =>
   execFileSync(command, args, { cwd, stdio: quiet ? ["ignore", "pipe", "inherit"] : "inherit", env: { ...process.env, CI: "1" } });
@@ -117,7 +121,7 @@ try {
   if (!process.argv.includes("--no-browser")) {
     step("Run both examples in a browser against local Durable Objects");
     try {
-      run("node", ["verify/run.mjs"], out, false);
+      run("node", ["verify/run.mjs", ...(browsers ? ["--browser", browsers] : [])], out, false);
     } catch {
       ok = false;
     }
