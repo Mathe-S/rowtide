@@ -1,0 +1,18 @@
+{
+  // The Worker under test (worker.mjs). Only the Workers Vitest pool reads this; nothing is deployed.
+  "name": "rowtide-server-tests",
+  "main": "worker.mjs",
+  // Within what the pool's workerd supports.
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "CARDS", "class_name": "CardsObject" },
+      { "name": "NOTES", "class_name": "NotesObject" },
+      { "name": "PLAIN", "class_name": "PlainObject" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CardsObject", "NotesObject", "PlainObject"] }],
+  // Test value only.
+  "vars": { "TOKEN_SECRET": "server-test-secret" }
+}

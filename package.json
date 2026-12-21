@@ -63,6 +63,7 @@
     "build": "node scripts/check.mjs --build",
     "check": "node scripts/check.mjs",
     "test": "vitest run",
+    "test:workers": "vitest run --config test/workers/vitest.config.mjs",
     "pack:candidate": "node scripts/check.mjs --build && pnpm pack",
     "verify:examples": "node scripts/verify-examples.mjs",
     "digest": "node scripts/dist-digest.mjs ."
@@ -76,9 +77,11 @@
     }
   },
   "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.12.21",
     "@cloudflare/workers-types": "5.20261110.1",
     "@types/react": "19.3.0",
     "@typescript/native": "npm:typescript@7.0.2",
+    "drizzle-orm": "0.45.3",
     "jsdom": "26.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

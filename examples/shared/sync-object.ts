@@ -232,7 +232,13 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
   /** `POST /live/<kind>/<name>/catch-up`: what a socket's `sync` would get now, for a returning replica whose socket is still opening. */
   async catchUp(token: string | null, name: string, body: string, path: string): Promise<{ ok: true; body: string } | { ok: false; error: WireError }> {
     return this.#verified(token, name, (caller) => {
-      const message = parseSyncClientMessage(JSON.parse(body) as Record<string, unknown>);
+      // A body that isn't JSON, or isn't a sync message, is the caller's mistake, as on the socket.
+      let message: ReturnType<typeof parseSyncClientMessage>;
+      try {
+        message = parseSyncClientMessage(JSON.parse(body) as Record<string, unknown>);
+      } catch {
+        throw new Refusal("bad_message");
+      }
       if (message.t !== "sync") throw new Refusal("bad_message");
       return { ok: true as const, body: JSON.stringify(this.#sync.catchUp(caller, message, path)) };
     });
