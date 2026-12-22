@@ -141,7 +141,7 @@ export const MUTANTS = [
     from: "ended = this.#saveSettled(settled.values());\n        for (const write of remaining) this.#runInto(runner, write, tables);",
     to: "ended = this.#saveSettled(settled.values());\n        remaining = [];",
     caught: ["replica"],
-    seed: 8,
+    seed: 3,
   },
   {
     name: "a refused write goes out again on the next socket",
@@ -157,7 +157,7 @@ export const MUTANTS = [
     from: "if (error instanceof UnsentMessageError) return this.#unsent(peer, phase, error);",
     to: "if (error instanceof UnsentMessageError) return;",
     caught: ["replica", "stuck"],
-    seed: 14,
+    seed: 8,
   },
   {
     name: "a change sent in parts loses its removals",
@@ -181,6 +181,14 @@ export const MUTANTS = [
     from: "if (!this.whole || message.version !== this.#stream) return null;",
     to: "",
     caught: ["replica"],
-    seed: 8,
+    seed: 71,
+  },
+  {
+    name: "a catch-up in several deltas moves on before its lists",
+    file: "src/cloudflare/socket-sync.ts",
+    from: "? { from, changed } : { at: from }",
+    to: "? { from: start, changed } : { from: start }",
+    caught: ["replica"],
+    seed: 573_603_934_491,
   },
 ];

@@ -176,6 +176,10 @@ shared worker from either build.
   when the row is next written; set a rules `revision` when you upgrade to
   have every device compare its rows once
   ([how](./schema-and-migrations.md#changing-a-rule)).
+- **0.2.0-beta.2 and earlier could miss or keep rows** when a connection
+  closed near the end of a catch-up of over 500 rows, in tables whose rule
+  has a `dependsOn` or a condition for the role. The server has the fix from
+  0.2.0-beta.3 on. A new `revision` mends the replicas here too.
 
 Keep these stable across upgrades, or replicas and sign-out records are
 orphaned:
