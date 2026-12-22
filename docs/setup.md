@@ -2,20 +2,21 @@
 
 How to wire Rowtide into React, Vite, Cloudflare Workers and the browser's
 storage. Each section says what the examples do and why. The
-[Quickstart](./quickstart.md) walks through the same files in order, and the
-[README](../README.md) is the API reference.
+[Quickstart](./quickstart.md) builds the example up step by step, and the
+[README](../README.md) describes what each entry exports.
 
 ## React
 
 `@rowtide/sync/react` holds `copyReader` and the hooks: `useSyncState`,
-`useCopyStatus`, `useCopyQuery`, `useCopyWrite`, `useHeldTooLong` and
-`useLeaveWarning`. The entry imports only types from the browser entry, so
-importing it adds no sync code to a page.
+`useCopyStatus`, `useCopyQuery`, `useCopyWrite`, `useLateOutcomes`,
+`useHeldTooLong` and `useLeaveWarning`. The entry imports only types from
+the browser entry, so importing it adds no sync code to a page.
 
 Start the client in an effect, with a dynamic import of the browser entry.
 The examples import their own `tab.ts`, which imports
 `@rowtide/sync/browser` ([`useSync`](../examples/shared/browser/react.tsx)):
 
+<!-- excerpt: examples/shared/browser/react.tsx#setup-use-sync -->
 ```tsx
 useEffect(() => {
   if (!person) return;
@@ -23,7 +24,7 @@ useEffect(() => {
   let started: DeviceSync | null = null;
   void import("./tab").then(({ startSync }) => {
     if (stopped) return;
-    started = startSync(app.names, app.workers, app.session, person);
+    started = startSync(app.names, app.workers, app.session, person, (object, message) => console.error(`Replica ${object.split("/")[0]}: ${message}`));
     setSync(started);
   });
   return () => {
@@ -35,23 +36,31 @@ useEffect(() => {
 ```
 
 Make one `CopyReader` per replica, outside render:
-`copyReader(sync.open(spec))`, where `spec` comes from `deviceCode(loaders).spec(kind, name)`. Close the
-handle when the component unmounts
+`copyReader(sync.open(spec))`, where `spec` is what
+`await deviceCode(loaders).spec(kind, name)` gives (`null` for a kind with
+no visibility rules). Close the handle when the component unmounts
 ([`useReplica`](../examples/shared/browser/react.tsx)).
 
-Server rendering: every hook takes `null` for "not started" and answers
-`null` then, and also while rendering on a server. Nothing in the hooks
-touches a browser global outside an effect. A component that gets `null`
-renders its loading state or reads from the server.
+Server rendering: the hooks that read sync take `null` for "not started".
+`useSyncState`, `useCopyStatus` and `useCopyQuery` answer `null` then, and
+also while rendering on a server. `useLateOutcomes` answers an empty list,
+and a `useCopyWrite` write answers `not-ready`. Nothing in the hooks touches
+a browser global outside an effect. A component that gets `null` renders its
+loading state or reads from the server.
 
 A query answer with `local: false` means "ask your server". Its `reason`
 says why: `not-ready`, `unruled`, `no-method`, `history` or `unavailable`.
-A write answer with `local: false` means "send a confirmed write". The tab
-state carries what a leave warning needs:
+A write answer with `local: false` means "send a confirmed write", except
+`lost`: past the [limits](./writes.md#limits) for waiting writes, where the
+examples refuse the write and say the connection is down. A saved replica
+keeps its waiting writes when the browser closes
+([writes](./writes.md#writes-that-outlive-the-browser)), so only one in
+memory needs a leave warning. The tab state has what that takes:
 
+<!-- excerpt: examples/excerpts/browser/setup.tsx#setup-leave-warning -->
 ```tsx
 const state = useSyncState(sync);
-useLeaveWarning(state !== null && state.pendingWrites > 0 && state.lastTab);
+useLeaveWarning(state !== null && state.pendingWrites > 0 && !state.saved && state.lastTab);
 ```
 
 ## Vite
@@ -59,21 +68,25 @@ useLeaveWarning(state !== null && state.pendingWrites > 0 && state.lastTab);
 Both examples use the same config
 ([`notes/vite.config.ts`](../examples/notes/vite.config.ts)):
 
+<!-- excerpt: examples/notes/vite.config.ts#setup-vite -->
 ```ts
 export default defineConfig({
   build: { outDir: "dist", emptyOutDir: true, target: "es2022", sourcemap: true },
+  // The two workers are ES modules, each its own file.
   worker: { format: "es" },
+  // The engine's WASM is loaded by the SQLite worker at run time.
   optimizeDeps: { exclude: ["@sqlite.org/sqlite-wasm"] },
 });
 ```
 
 - **Worker entries.** The host names its two worker files with
   `new URL("./sqlite-worker.ts", import.meta.url)` inside `new Worker(…)`
-  and `new SharedWorker(…)` ([`notes/src/app.ts`](../examples/notes/src/app.ts)).
+  and `new URL("./shared-worker.ts", import.meta.url)` inside
+  `new SharedWorker(…)` ([`notes/src/app.ts`](../examples/notes/src/app.ts)).
   Vite sees that pattern and emits each worker as its own file. Both are
   module workers (`type: "module"`), and `worker.format: "es"` builds them
-  as ES modules, so the dynamic imports inside them (device code, SQLite)
-  stay separate chunks.
+  as ES modules, so the SQLite worker's dynamic imports (device code,
+  SQLite) stay separate chunks.
 - **WASM asset.** `@sqlite.org/sqlite-wasm` finds `sqlite3.wasm` through
   `new URL("sqlite3.wasm", import.meta.url)`. Vite emits it as an asset of
   the build. Excluding the package from dependency pre-bundling keeps that
@@ -81,8 +94,8 @@ export default defineConfig({
 - **Where WASM loads.** Only the SQLite worker imports
   `@sqlite.org/sqlite-wasm`, through `createSqliteLoader`, so a page never
   downloads it. The browser entry imports SQLite types only.
-- The built `dist/` holds the page, a `sqlite-worker-*.js`, a
-  `shared-worker-*.js` and a `sqlite3-*.wasm`.
+- The built `dist/` holds the page, and `dist/assets/` a
+  `sqlite-worker-*.js`, a `shared-worker-*.js` and a `sqlite3-*.wasm`.
 
 ## Cloudflare Workers
 
@@ -90,13 +103,14 @@ The examples serve the built page as static assets and let the Worker
 answer the API and socket routes
 ([`notes/wrangler.jsonc`](../examples/notes/wrangler.jsonc)):
 
+<!-- excerpt: examples/notes/wrangler.jsonc#setup-wrangler -->
 ```jsonc
-{
-  "main": "worker.ts",
-  "assets": { "directory": "./dist", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/live/*"] },
-  "durable_objects": { "bindings": [{ "name": "NOTES", "class_name": "NotesObject" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["NotesObject"] }],
-}
+"main": "worker.ts",
+"compatibility_date": "2026-10-01",
+// The built page (vite build). The Worker answers /api and /live itself.
+"assets": { "directory": "./dist", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/live/*"] },
+"durable_objects": { "bindings": [{ "name": "NOTES", "class_name": "NotesObject" }] },
+"migrations": [{ "tag": "v1", "new_sqlite_classes": ["NotesObject"] }],
 ```
 
 - **SQLite storage.** Rowtide's server side reads and writes through
@@ -108,8 +122,9 @@ answer the API and socket routes
   `reconcileTriggers(ctx.storage, rules)`. `createSyncTables` never changes
   a table that exists. A host with its own migrations for these tables may
   create them from `SYNC_TABLES_SQL` instead.
-- **WebSocket hibernation.** Accept sockets with `ctx.acceptWebSocket`, and
-  store at least `socketId` and the verified `caller` with
+- **WebSocket hibernation.** Accept sockets with
+  `ctx.acceptWebSocket(socket, [socketId])`: `SocketSync` finds a socket by
+  that tag. Store at least `socketId` and the verified `caller` with
   `serializeAttachment` (the examples add the socket's `path`). `SocketSync`
   adds `sync: { v, role }` and leaves other fields alone, so a woken object
   needs nothing else. Pass a parsed `sync` or `rows` message to
@@ -117,15 +132,17 @@ answer the API and socket routes
   examples answer pings with `setWebSocketAutoResponse`, without waking the
   object.
 - **Writes.** Every transaction that writes a ruled table raises the
-  version first (`raiseVersion`, or `writesRuledTable` then `raiseVersion`
-  per statement), so the triggers log its rows under a new version. After
-  the commit, call `afterCommit` before answering the writer.
+  version once, first (`raiseVersion`), so the triggers log its rows under a
+  new version. A host that sees each statement can raise it only when needed:
+  before the first one for which `writesRuledTable` is true. After the
+  commit, call `afterCommit` before answering the writer.
 - **Pruning.** `pruneChanges(storage, now, windowMs)` deletes log entries
-  older than the catch-up window (`CATCH_UP_WINDOW_MS`, seven days) and
-  records how far the log still reaches. Schedule it with your own jobs. The
-  examples set an alarm after a write when none is set, and reschedule from
-  the alarm with `nextPruneDelay`:
+  older than the catch-up window (`CATCH_UP_WINDOW_MS`, seven days), at most
+  5,000 a run, and records how far the log still reaches. Schedule it with
+  your own jobs. The examples set an alarm after a write when none is set,
+  and reschedule from the alarm with `nextPruneDelay`:
 
+<!-- excerpt: examples/shared/sync-object.ts#setup-alarm -->
 ```ts
 async alarm() {
   const window = this.#definition.sync.catchUpWindowMs;
@@ -136,15 +153,17 @@ async alarm() {
 ```
 
 - **Routes.** The server names a snapshot at the socket's path plus
-  `/snapshot`. A returning replica asks for a catch-up at
-  `/live/<kind>/<name>/catch-up` while its socket opens; without that route
-  the socket catches up alone. `objectPath` builds `/live/<kind>/<name>`.
+  `/snapshot`. A returning replica asks for a catch-up with a `POST` to
+  `/live/<kind>/<name>/catch-up` while its socket opens; without that route,
+  or without `fetch` in the hub, the socket catches up alone. `objectPath`
+  builds `/live/<kind>/<name>`.
 
 ## Browser storage
 
 The SQLite worker opens a `CopyStore` per mode
 ([`shared/browser/holder.ts`](../examples/shared/browser/holder.ts)):
 
+<!-- excerpt: examples/shared/browser/holder.ts#setup-open-store -->
 ```ts
 openStore: (mode) =>
   openStoreRetrying(mode, (options) => CopyStore.open(options, { location: names.location, loadSqlite, unusedMs: UNUSED_MS }), SAVED_STORE_RETRIES_MS),
@@ -167,9 +186,10 @@ openStore: (mode) =>
   days.
 - **Sign-out.** `sync.signOut()` records the sign-out in `localStorage`
   (`signOuts(config)`), asks the hub's holder to delete the person's
-  replicas, and otherwise removes the pool's folder. It resolves `holder`,
-  `folder` or `later`; the next hub with a holder finishes a `later`. A tab
-  that starts for another person also records the previous one for a wipe.
+  replicas, and otherwise removes the pool's folder, which holds everyone's
+  replicas. It resolves `holder`, `folder` or `later`; the next hub with a
+  holder finishes a `later`. A tab that starts for another person also
+  records the previous one for a wipe.
 - **Web Locks.** One tab holds the replicas at a time, under the
   `holderLock`, and runs the SQLite worker. Other tabs wait on the lock; the
   browser hands it to the next when that tab goes. Tabs and the hub hold
