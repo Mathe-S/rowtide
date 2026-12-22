@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { IDLE_CLOSE_MS } from "../../src/browser/index.ts";
+import { IDLE_CLOSE_MS, SCHEMA_RETRY_MS } from "../../src/browser/index.ts";
 import { runner, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
 import { boardSpec, OTHER, PERSON, tabSync, until } from "../support/transport/test-hub.mjs";
@@ -391,5 +391,70 @@ describe("the tab API", () => {
     // The tab heard of it: it isn't listed as late.
     expect(copy.lateOutcomes).toEqual([]);
     await sync.stop();
+  });
+});
+
+describe("writes that wait during a deploy", () => {
+  const [OLDER, NEWER] = ["1.00000000000000cc", "9.00000000000000ff"];
+  /** A write made offline; then the socket is back, to an object with this schema. */
+  async function madeOffline(on, schema) {
+    const back = f.drop();
+    await until(() => expect(on.status()?.phase).toBe("retrying"));
+    expect(await on.write("cards.setBody", { id: "a", body: "offline" }, "w1")).toMatchObject({ local: true });
+    f.board.schema = schema;
+    return back;
+  }
+
+  it("don't go to an object the deploy hasn't reached, and go once it has", async () => {
+    fakeClock();
+    const on = await f.ready();
+    const { schema } = f.board;
+    (await madeOffline(on, OLDER))();
+    await until(() => expect(on.status()?.phase).toBe("schema-mismatch"));
+    // Not known, as after every stop: the saved copy still has it.
+    expect(on.settled("w1")).toMatchObject({ ok: false, error: { code: "unavailable" } });
+    expect(f.muts()).toEqual([]);
+    f.board.schema = schema;
+    await vi.advanceTimersByTimeAsync(SCHEMA_RETRY_MS);
+    await until(() => expect(f.muts().map(({ id }) => id)).toEqual(["w1"]));
+    await until(async () => expect(await body(on, "a")).toBe("offline"));
+    expect((await on.inspect()).writes).toEqual([]);
+  });
+
+  it("don't go in the next visit either, and go in the one after the deploy", async () => {
+    const { schema } = f.board;
+    const back = await madeOffline(await f.ready(), OLDER);
+    const visit = () => {
+      f.hub.close();
+      f.disk.files.release();
+      f.restart();
+      const on = f.tab();
+      f.hold(on);
+      on.open();
+      return on;
+    };
+    back();
+    const during = visit();
+    await until(() => expect(during.status()?.phase).toBe("schema-mismatch"));
+    expect(f.muts()).toEqual([]);
+    f.board.schema = schema;
+    const after = visit();
+    await until(() => expect(f.muts().map(({ id }) => id)).toEqual(["w1"]));
+    await until(async () => expect(await body(after, "a")).toBe("offline"));
+  });
+
+  it("go to an object of a newer release, whose methods still take them", async () => {
+    const on = await f.ready();
+    (await madeOffline(on, NEWER))();
+    await until(() => expect(on.messages).toContainEqual({ t: "reload" }));
+    expect(f.muts().map(({ id }) => id)).toEqual(["w1"]);
+  });
+
+  it("go though the object fails to answer `sync`", async () => {
+    const on = await f.ready();
+    const back = await madeOffline(on, f.board.schema);
+    f.board.answerNextSync = { t: "error", error: { code: "internal" } };
+    back();
+    await until(() => expect(on.settled("w1")).toMatchObject({ ok: true }));
   });
 });

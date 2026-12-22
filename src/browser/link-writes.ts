@@ -11,9 +11,11 @@ import { PendingWrites, type PendingWrite } from "./pending-writes.js";
  *   learned from `authOk`, which the link asks for with `auth` on each new
  *   socket.
  * - **Sending.** A write goes out as `mut` at once when every older one has
- *   gone out on the current socket; otherwise it waits. A new socket gets
- *   every pending write again under its first ID, in order (the object runs
- *   a repeat once), before any newer one; not one it already refused.
+ *   gone out on the current socket; otherwise it waits. A new socket gets,
+ *   once the object has answered `sync` and isn't of an older release than
+ *   this code, every pending write again under its first ID, in order (the
+ *   object runs a repeat once), before any newer one; not one it already
+ *   refused.
  * - **Settling.** A delta's `applied`, or the object's answer once the copy
  *   reaches its version, confirms a write; an `error` with its ID refuses
  *   it, and the copy's rebase undoes it. The tab that made it hears
@@ -72,6 +74,8 @@ export class LinkWrites<Caller> {
   #offset: number | null = null;
   /** Every pending write has gone out on the current socket: newer ones may go straight out. */
   #flushed = false;
+  /** What has gone out on the current socket: nothing goes twice on one. */
+  readonly #onSocket = new Set<string>();
   /** When the first write that couldn't go out was made (the drop limit's clock), or null. */
   #unsentSince: number | null = null;
   #lostTimer: ReturnType<typeof setTimeout> | null = null;
@@ -119,7 +123,7 @@ export class LinkWrites<Caller> {
   /** Keeps a write and sends it, or keeps it until the socket opens and the older ones have gone. */
   keep(write: PendingWrite<Caller>) {
     this.pending.add(write);
-    if (!(this.#flushed && this.#host.send(mut(write)))) this.#keptUnsent();
+    if (!(this.#flushed && this.#send(write))) this.#keptUnsent();
     this.#writesChanged();
   }
 
@@ -134,7 +138,7 @@ export class LinkWrites<Caller> {
     // The socket's flush has gone: these follow it. Before it, they go with it, in the copy's order.
     if (this.#flushed) {
       for (const write of joined) {
-        if (this.#host.send(mut(write))) continue;
+        if (this.#send(write)) continue;
         this.#flushed = false;
         break;
       }
@@ -143,11 +147,22 @@ export class LinkWrites<Caller> {
     this.#writesChanged();
   }
 
-  /** On a new socket: every pending write in order; then newer ones go straight out, and `lost` clears. */
+  /** A copy opened on a socket whose object hasn't said what it is: writes wait for the next `flush`. */
+  hold() {
+    this.#flushed = false;
+  }
+
+  #send(write: PendingWrite<Caller>): boolean {
+    if (!this.#host.send(mut(write))) return false;
+    this.#onSocket.add(write.id);
+    return true;
+  }
+
+  /** Every pending write that hasn't gone out on this socket, in order; then newer ones go straight out, and `lost` clears. */
   flush() {
     if (!this.#host.socketOpen()) return;
     for (const write of this.pending.toSend()) {
-      if (!this.#host.send(mut(write))) return;
+      if (!this.#onSocket.has(write.id) && !this.#send(write)) return;
     }
     this.#flushed = true;
     this.#unsentSince = null;
@@ -159,6 +174,7 @@ export class LinkWrites<Caller> {
   /** The socket dropped: writes sent on it and not confirmed go again on the next; the drop limit's clock starts now. */
   socketLost() {
     this.#flushed = false;
+    this.#onSocket.clear();
     if (this.pending.size) this.#keptUnsent();
   }
 
@@ -168,6 +184,7 @@ export class LinkWrites<Caller> {
     if (settled.length === 0) return heard;
     const outcomes = new Map(settled.map((entry) => [entry.id, entry]));
     for (const write of this.pending.settle([...outcomes.keys()])) {
+      this.#onSocket.delete(write.id);
       const outcome = outcomes.get(write.id)!;
       if (write.tab && this.#host.tell(write.tab, { t: "settled", object: this.#key, ...outcome })) heard.add(write.id);
     }
@@ -184,6 +201,7 @@ export class LinkWrites<Caller> {
    */
   drop(error: WireError): string[] {
     this.#flushed = false;
+    this.#onSocket.clear();
     const dropped = this.pending.clear();
     if (this.#lostTimer) clearTimeout(this.#lostTimer);
     this.#lostTimer = null;

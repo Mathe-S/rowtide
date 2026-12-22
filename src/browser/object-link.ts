@@ -1,4 +1,4 @@
-import { CATCH_UP_WINDOW_MS, type CopyWriteResult, type Json } from "../core/index.js";
+import { CATCH_UP_WINDOW_MS, migrationsIn, type CopyWriteResult, type Json } from "../core/index.js";
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
 import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./device-copy.js";
@@ -244,6 +244,8 @@ export class ObjectLink<Caller> {
   #socketAsked = 0;
   /** The object puts the `sync`'s number on what it sends. Per socket: its build may change between two. */
   #numbered = false;
+  /** The object answered `sync` on the current socket, and isn't of an older release: writes go out. */
+  #admitted = false;
   /** The object sends no rows until the next `sync`: the socket has sent none, or its last one ended in a `snapshot`. An error doesn't say so: it may answer something else. */
   #quiet = true;
   /**
@@ -486,11 +488,12 @@ export class ObjectLink<Caller> {
     this.#writes.settle(this.pending.all().flatMap((write) => (write.answeredAt === undefined ? [] : [{ id: write.id, ok: true as const }])));
   }
 
-  /** Stops for good (until a tab opens it anew after `forbidden`, or the schema retry). */
-  stop(reason: StopReason) {
+  /** Stops for good (until a tab opens it anew after `forbidden`, or the schema retry). `keepWrites`: the copy goes on saving those a tab hears of here. */
+  stop(reason: StopReason, keepWrites = false) {
     this.#stopped = reason;
     this.#stalled = this.#behind = this.#broken = false;
-    this.#forget(this.#writes.drop({ code: reason === "forbidden" ? "forbidden" : "unavailable" }));
+    const heard = this.#writes.drop({ code: reason === "forbidden" ? "forbidden" : "unavailable" });
+    if (!keepWrites) this.#forget(heard);
     this.#closeSocket(1000, reason);
     this.#clearTimers();
     this.#setPhase(reason);
@@ -782,7 +785,7 @@ export class ObjectLink<Caller> {
       }
       this.#socket = socket;
       this.#socketSynced = false;
-      this.#numbered = false;
+      this.#numbered = this.#admitted = false;
       this.#quiet = true;
       this.#sockets++;
       this.#step("socket-open");
@@ -810,8 +813,8 @@ export class ObjectLink<Caller> {
         if (this.#socket !== socket) return;
         this.#syncQueued = false;
         await this.#withCopy((holder, id) => this.#sendSync(holder, id));
-        // Pending writes again under their first IDs, in order (the object runs a repeat once), before any newer one.
-        if (this.#socket === socket) this.#writes.flush();
+        // They wait for the answer, which says what the object is. With no copy to ask with, they go now.
+        if (this.#socket === socket && !this.#socketSynced) this.#writes.flush();
       });
     } catch {
       // A refused upgrade looks like a network failure here: the next try
@@ -888,6 +891,7 @@ export class ObjectLink<Caller> {
         this.#live.fromSync(message);
         if (this.#handedOff && message.t === "delta") this.#noticeAlone(message);
         if (typeof message.n === "number") this.#numbered = true;
+        if (message.t !== "snapshot" || !this.#isOlder(message.schema)) this.#admitWrites();
         if (message.t === "snapshot") this.#quiet = true;
         return this.#take(message, message.n ?? this.#socketAsked);
       case "checks":
@@ -906,6 +910,8 @@ export class ObjectLink<Caller> {
           this.#take({ t: "refused", id: message.id, error: message.error });
           return;
         }
+        // An object that fails at `sync` may still run writes. These say it hasn't looked: it is of an older release, or wants a token first.
+        if (this.#socketSynced && !["unavailable", "unauthenticated", "token_expired"].includes(message.error.code)) this.#admitWrites();
         return this.#enqueue(() => this.#syncError(message.error.code));
       case "mutResult":
         // Settles once the copy reaches its version: a delta carries the write's rows.
@@ -918,6 +924,24 @@ export class ObjectLink<Caller> {
       default:
         return;
     }
+  }
+
+  /** Pending writes again under their first IDs, in order (the object runs a repeat once), before any newer one. */
+  #admitWrites() {
+    if (this.#admitted || !this.#socket) return;
+    this.#admitted = true;
+    this.#writes.flush();
+  }
+
+  /**
+   * Whether the object, which sent `schema`, has fewer migrations than this
+   * code: a deploy hasn't reached it. Its methods know nothing of this
+   * page's writes, while a newer object's still take an older page's.
+   */
+  #isOlder(schema: string): boolean {
+    const theirs = migrationsIn(labelSchemaVersion(schema));
+    const ours = migrationsIn(this.spec.schemaVersion);
+    return theirs !== null && ours !== null && theirs < ours;
   }
 
   /** Puts a message in the inbox; one queued turn takes everything there. */
@@ -1059,10 +1083,7 @@ export class ObjectLink<Caller> {
     if (labelSchemaVersion(schema) !== this.spec.schemaVersion) {
       // The object's copies are built by other code: empty this one rather than download what it can't hold.
       await holder.call<CopyState>("reset", { id });
-      this.#status = { ...this.#status, version: null };
-      this.stop("schema-mismatch");
-      this.#host.schemaMismatch(labelSchemaVersion(schema), this.spec.schemaVersion);
-      return;
+      return this.#otherSchema(schema);
     }
     const url = this.#host.snapshotUrl(path);
     if (!url) throw new Error("The object named a snapshot outside this origin");
@@ -1083,9 +1104,7 @@ export class ObjectLink<Caller> {
         this.#changed(outcome.tables, outcome.version, "catching-up", undefined);
         return this.#sendSync(holder, id);
       case "schema-mismatch":
-        this.#status = { ...this.#status, version: null };
-        this.stop("schema-mismatch");
-        return this.#host.schemaMismatch(labelSchemaVersion(outcome.schema), this.spec.schemaVersion);
+        return this.#otherSchema(outcome.schema);
       case "refused":
         if (outcome.code === "forbidden") return this.#forbidden();
         if (outcome.code === "token_expired" || outcome.code === "unauthenticated") {
@@ -1093,6 +1112,13 @@ export class ObjectLink<Caller> {
         }
         return this.#resyncLater();
     }
+  }
+
+  #otherSchema(schema: string) {
+    this.#status = { ...this.#status, version: null };
+    // An older object was sent none of the writes: a saved copy keeps them for when the deploy has reached it.
+    this.stop("schema-mismatch", this.#saves && this.#isOlder(schema));
+    this.#host.schemaMismatch(labelSchemaVersion(schema), this.spec.schemaVersion);
   }
 
   async #syncError(code: string) {
@@ -1260,6 +1286,7 @@ export class ObjectLink<Caller> {
     // Ended here with no copy open, or sent another way by the tab that got no answer.
     const over = writes.filter((write) => this.#leaveOut.has(write.id) && !this.pending.has(write.id)).map((write) => write.id);
     if (this.#saves) this.#leaveOut.clear();
+    if (!this.#admitted) this.#writes.hold();
     this.#writes.adopt(over.length ? writes.filter((write) => !over.includes(write.id)) : writes);
     this.#forget(over);
     // Seen by the person, or heard by a tab, while no copy was open.

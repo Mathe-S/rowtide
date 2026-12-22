@@ -173,7 +173,10 @@ A device learns that a write was committed in one of two ways:
   still waiting when the object stopped syncing (no access any more, a
   schema mismatch, a row too large to send, `reload`, the session ended) or, in a memory replica,
   was [closed for being idle](#limits). An open replica forgets the write, so it
-  is not sent again. The server may already have run it, if it was sent.
+  is not sent again. The server may already have run it, if it was sent. The
+  exception is a server of an older release than the page: a saved replica
+  keeps the write, and sends it once
+  [the deploy is there](./schema-and-migrations.md#deploying-while-old-pages-are-open).
 - `{ ok: false, error }` with `unavailable` after `DeviceSync.stop()`: only
   this tab stopped waiting. The hub still holds the write and sends it, or
   the replica's file keeps it for the next visit.
@@ -299,7 +302,8 @@ snapshot.
 
 - A new write goes out at once only when every older one has gone out on the
   current socket. Otherwise it waits.
-- On a new socket the link sends `sync` from the open replica first, then
+- On a new socket the link sends `sync` from the open replica first. Once the
+  server has answered, and isn't of an older release than the page, it sends
   every waiting write again under its first ID, in order, before any newer
   write.
 - The server sends a commit's deltas before the writer's `mutResult`, as

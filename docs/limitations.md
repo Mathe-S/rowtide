@@ -41,7 +41,8 @@ not kept:
   are dropped ([limits](./writes.md#limits));
 - when the page is asked to reload for a newer schema, or the replica stops
   for a schema it can't follow, while a tab waits for them: they settle as
-  `unavailable` and are dropped;
+  `unavailable` and are dropped, unless the server is of an older release than
+  the page and the replica is saved;
 - when the replica is deleted: sign-out, another person signing in, access
   lost, or the browser evicting its files;
 - when a page of an older version of Rowtide opens the replica: it rebuilds
@@ -50,6 +51,9 @@ not kept:
 A refusal counts as told once it was sent to the tab that made the write. If
 that tab closes or crashes in the moment before it reads it, no other tab
 hears of it.
+
+While no tab holds the replicas, waiting writes go out without asking what
+the server is, also to one the deploy hasn't reached.
 
 A write runs once on the server only while the host keeps its receipts long
 enough and refuses older writes

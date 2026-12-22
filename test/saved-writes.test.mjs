@@ -445,7 +445,13 @@ describe("a link over a saved copy", () => {
         if (!online) throw new Error("offline");
         const socket = { sent: [], handlers: socketHandlers };
         sockets.push(socket);
-        return { send: (data) => socket.sent.push(data === "ping" ? data : JSON.parse(data)), close() {} };
+        const send = (data) => {
+          const message = data === "ping" ? data : JSON.parse(data);
+          socket.sent.push(message);
+          // Writes wait for the object's answer: nothing new since.
+          if (message.t === "sync") setTimeout(() => socketHandlers.message(JSON.stringify(delta(message.version, message.version, [], []))), 0);
+        };
+        return { send, close() {} };
       },
       notify: (message) => notices.push(message),
       tell: (tab, message) => tabs.has(tab) && told.push(message) > 0,

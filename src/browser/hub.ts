@@ -1,4 +1,4 @@
-import type { CopyObject } from "../core/index.js";
+import { migrationsIn, type CopyObject } from "../core/index.js";
 import type { LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
 import type { CopyMode, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage } from "./messages.js";
 import { objectKeyOf, objectPath } from "./endpoints.js";
@@ -160,12 +160,6 @@ type Holder = HolderHandle & { client: RpcClient; tab: Tab; label: string; saved
 /** A holder asked to let go at the hub's next idle moment. */
 type Yield = { label: string; until: number; trying: boolean };
 type TokenAnswer = { resolve(token: string | null): void; reject(error: Error): void; tab: Tab };
-
-/** The migration count in a schema version (`syncSchemaVersion`: `<count>.<hash>`), or null. */
-const migrationCount = (schema: string) => {
-  const count = Number(schema.split(".")[0]);
-  return Number.isSafeInteger(count) ? count : null;
-};
 
 export class SyncHub<Caller> {
   readonly #deps: HubDeps<Caller>;
@@ -695,8 +689,8 @@ export class SyncHub<Caller> {
       reload: () => this.#reload(),
       schemaMismatch: (objectSchema, deviceSchema) => {
         // An object with more migrations than this code knows: this code is older, so the app asks to reload.
-        const theirs = migrationCount(objectSchema);
-        const ours = migrationCount(deviceSchema);
+        const theirs = migrationsIn(objectSchema);
+        const ours = migrationsIn(deviceSchema);
         if (theirs !== null && ours !== null && theirs > ours) this.#reload();
       },
     };

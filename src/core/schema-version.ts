@@ -40,6 +40,12 @@ export function syncSchemaVersion(tags: readonly string[], rules: Iterable<Versi
   return `${tags.length}.${fnv1a(JSON.stringify({ tags, tables, format: SYNC_COPY_FORMAT }))}`;
 }
 
+/** How many migrations a schema version covers, or null when it doesn't say. */
+export function migrationsIn(schemaVersion: string): number | null {
+  const count = /^(\d+)\./.exec(schemaVersion)?.[1];
+  return count === undefined ? null : Number(count);
+}
+
 const ROLE_NAME = /^[\w-]{1,50}$/;
 
 /**

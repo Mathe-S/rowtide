@@ -153,34 +153,55 @@ export class CopyMigrationError extends Error {
 /**
  * Builds a copy in an empty database, in one transaction: the object's
  * migrations make its tables, then the undo log with a trigger set per table
- * (`undo-log.ts`), then the header. Migrations run only here: a copy built
- * by other code is deleted and built again, never migrated.
+ * (`undo-log.ts`), then the header. Migrations run only on an empty
+ * database: a copy built by other code is replaced, never migrated.
  *
  * A statement marked `OBJECT_ONLY` writes to a table only objects have (a
  * job in `_jobs`, say) and is left out here.
  */
-export function createCopy(db: Database, header: Omit<CopyHeader, "label" | "version" | "usedAt">, migrations: CopyMigrations) {
+export function createCopy(db: Database, header: NewCopyHeader, migrations: CopyMigrations) {
+  db.transaction(() => buildCopy(db, header, migrations));
+}
+
+type NewCopyHeader = Omit<CopyHeader, "label" | "version" | "usedAt">;
+
+/**
+ * Builds a copy in place of one that other code made, in its own file and
+ * one transaction: the writes that wait in the old one (`carry` puts them
+ * into the new) exist nowhere else, so there is no moment without them.
+ */
+export function rebuildCopy(db: Database, header: NewCopyHeader, migrations: CopyMigrations, carry: () => void) {
   db.transaction(() => {
-    for (const entry of migrations.journal.entries) {
-      const text = migrations.migrations[`m${String(entry.idx).padStart(4, "0")}`];
-      if (text === undefined) throw new CopyMigrationError(entry.tag, new Error("missing from the bundle"));
-      try {
-        for (const statement of text.split("--> statement-breakpoint")) {
-          if (statement.trim() && !statement.includes(OBJECT_ONLY)) db.exec(statement);
-        }
-      } catch (error) {
-        throw new CopyMigrationError(entry.tag, error);
-      }
-    }
-    installUndoLog(db, (table) => readShape(db, table));
-    installSavedWrites(db);
-    db.exec(HEADER_TABLE);
-    db.exec({
-      sql: "INSERT INTO _copy (id, person, object, schema_version, label, version, created_at, used_at) VALUES (1, ?, ?, ?, NULL, NULL, ?, ?)",
-      bind: [header.person, header.object, header.schemaVersion, header.createdAt, header.createdAt],
-    });
-    db.exec(`PRAGMA user_version = ${COPY_FORMAT}`);
+    const named = (type: string) =>
+      // Virtual tables first: those they keep their data in go with them.
+      db.selectValues("SELECT name FROM sqlite_schema WHERE type = ? AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC", [type]) as string[];
+    for (const view of named("view")) db.exec(`DROP VIEW ${quote(view)}`);
+    for (const table of named("table")) db.exec(`DROP TABLE IF EXISTS ${quote(table)}`);
+    buildCopy(db, header, migrations);
+    carry();
   });
+}
+
+function buildCopy(db: Database, header: NewCopyHeader, migrations: CopyMigrations) {
+  for (const entry of migrations.journal.entries) {
+    const text = migrations.migrations[`m${String(entry.idx).padStart(4, "0")}`];
+    if (text === undefined) throw new CopyMigrationError(entry.tag, new Error("missing from the bundle"));
+    try {
+      for (const statement of text.split("--> statement-breakpoint")) {
+        if (statement.trim() && !statement.includes(OBJECT_ONLY)) db.exec(statement);
+      }
+    } catch (error) {
+      throw new CopyMigrationError(entry.tag, error);
+    }
+  }
+  installUndoLog(db, (table) => readShape(db, table));
+  installSavedWrites(db);
+  db.exec(HEADER_TABLE);
+  db.exec({
+    sql: "INSERT INTO _copy (id, person, object, schema_version, label, version, created_at, used_at) VALUES (1, ?, ?, ?, NULL, NULL, ?, ?)",
+    bind: [header.person, header.object, header.schemaVersion, header.createdAt, header.createdAt],
+  });
+  db.exec(`PRAGMA user_version = ${COPY_FORMAT}`);
 }
 
 export type DeviceCopyOptions = {
