@@ -92,6 +92,7 @@ export type OpenArgs<Caller = unknown> = {
   adopt?: boolean;
   oldest?: number;
   maxBytes?: number;
+  sent?: readonly string[];
   caller?: Caller | null;
 };
 export type RememberArgs<Caller = unknown> = ReplicaArgs & { caller: Caller; at: number };
@@ -126,7 +127,7 @@ export class ReplicaHolder<Caller> {
     return { saved: store.saved, fallback: store.saved ? null : (store.fallback ?? "the private file system stayed busy") };
   }
 
-  async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, caller }: OpenArgs<Caller>): Promise<OpenedReplica<Caller>> {
+  async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, sent, caller }: OpenArgs<Caller>): Promise<OpenedReplica<Caller>> {
     const store = await this.#store(mode);
     // Without device code (it failed to load), the writes wait with no effect in the replica.
     let failed: { error: unknown } | null = null;
@@ -148,7 +149,7 @@ export class ReplicaHolder<Caller> {
     if (failed && adopt && replica.savedWrites.all().some((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion))
       throw (failed as { error: unknown }).error;
     // Leftover undo entries first, then the hub's writes, all before anything can read the replica.
-    const listed = this.#writesOf(replica).replace(runner, writes, { adopt, oldest, maxBytes, caller });
+    const listed = this.#writesOf(replica).replace(runner, writes, { adopt, oldest, maxBytes, sent, caller });
     let id = this.#ids.get(replica);
     if (id === undefined || replica.closed) {
       id = this.#next++;
@@ -246,9 +247,12 @@ export class ReplicaHolder<Caller> {
     this.#writesOf(this.#replica(id)).markSent(ids);
   }
 
-  /** A token named this caller at `at`. */
-  remember({ id, caller, at }: RememberArgs<Caller>) {
-    this.#replica(id).rememberCaller(caller, at);
+  /** A token named this caller at `at`: writes taken before one could be had run as it. Returns the tables that changed. */
+  async remember({ id, caller, at }: RememberArgs<Caller>): Promise<string[]> {
+    const runner = await this.#runnerOf(this.#replica(id));
+    const replica = this.#replica(id);
+    replica.rememberCaller(caller, at);
+    return this.#writesOf(replica).madeBy(runner, caller);
   }
 
   /** A tab has heard of these ended writes (or the person dismissed them): the replica forgets them. */

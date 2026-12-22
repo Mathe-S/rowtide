@@ -225,6 +225,44 @@ describe("confirm in place", () => {
   });
 });
 
+describe("a write taken back", () => {
+  it("is gone, or still there when the disk refused, whichever statement it refused", () => {
+    const kept = setBody("b", "car!");
+    const exec = replica.db.exec;
+    let refused = 0;
+    for (let after = 0; ; after++) {
+      // A step it couldn't undo emptied the replica for a snapshot.
+      if (replica.label === null) replica.applySnapshot(snapshot(1));
+      const taken = setBody("a", `house ${after}`);
+      if (after === 0) run(kept);
+      run(taken);
+      let left = after;
+      replica.db.exec = function (...args) {
+        // Undoing is what's left when a statement fails.
+        const text = String(typeof args[0] === "string" ? args[0] : args[0]?.sql);
+        if (!/^\s*ROLLBACK/i.test(text) && left-- === 0) throw new Error("disk I/O error");
+        return exec.apply(this, args);
+      };
+      let failed = false;
+      try {
+        writes.forget(runner, [taken.id]);
+      } catch {
+        failed = true;
+      } finally {
+        replica.db.exec = exec;
+      }
+      const listed = failed ? [kept.id, taken.id] : [kept.id];
+      expect([after, writes.ids, replica.savedWrites.all().map(({ id }) => id)]).toEqual([after, listed, listed]);
+      if (left >= 0) break;
+      if (failed) {
+        refused++;
+        writes.forget(runner, [taken.id]);
+      }
+    }
+    expect(refused).toBeGreaterThan(5);
+  });
+});
+
 describe("the holder", () => {
   const served = snapshot(1);
   const spec = { ...DECK, schemaVersion: SCHEMA, migrations };
@@ -259,5 +297,20 @@ describe("the holder", () => {
     const result = await third.drain({ id: handed.id, items: [delta(1, 2, [["a", "mia", "house!", 0]], [rename.id])] });
     expect(result).toMatchObject({ inPlace: true, settled: [{ id: rename.id, ok: true }] });
     await third.close();
+  });
+
+  it("runs a write listed before anyone could say who made it, once a token names the person", async () => {
+    replica.close();
+    store.close();
+    const holder = holderOn();
+    const rename = { ...setBody("a", "house!"), caller: null };
+    const { id } = await holder.open({ person: "mia", object: spec, mode: "saved", writes: [rename], adopt: true });
+    const read = async () => (await holder.query({ id, method: "cards.get", args: { id: "a" }, caller: MIA })).value.body;
+    expect(await read()).toBe("house");
+    expect(await holder.remember({ id, caller: MIA, at: NOW })).toEqual(["cards"]);
+    expect(await read()).toBe("house!");
+    // The next token finds nothing left to run.
+    expect(await holder.remember({ id, caller: MIA, at: NOW + 1 })).toEqual([]);
+    await holder.close();
   });
 });

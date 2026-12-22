@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { ReplicaHolder, ReplicaStore, HOLDER_IMMEDIATE_OPS, serveRpc, startDeviceSync } from "../../src/browser/index.ts";
+import { ReplicaHolder, ReplicaStore, HOLDER_IMMEDIATE_OPS, SCHEMA_RETRY_MS, serveRpc, startDeviceSync } from "../../src/browser/index.ts";
 import { HOLDER_LOCK, LOCATION, runner, tabApp } from "../support/transport/app.mjs";
 import { OTHER_SCHEMA } from "../support/replicas.mjs";
-import { hubFixture } from "../support/transport/fixture.mjs";
+import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
 import { boardSpec, PERSON, testHub, TestTab, tokenFor, until } from "../support/transport/test-hub.mjs";
 
 // After a deploy, tabs of two builds are open, each build with its own hub,
@@ -168,6 +168,63 @@ describe("a hub asked to let its holder go", () => {
     await until(() => expect(tab.settled("write-offline")).toMatchObject({ outcome: "confirmed" }));
     expect(f.board.cards.has(id)).toBe(true);
     expect(tab.status().phase).toBe("waiting");
+  });
+
+  describe("whose saved writes are too old to send once a replica opens", () => {
+    /** A write made offline that went out while the hub had no holder: the replica still lists it as never sent. */
+    async function sentWithoutHolder(method, args) {
+      f.restart({ app: { savedWrites: { maxAgeMs: -1 } } });
+      const before = f.holder();
+      const tab = await holding("one", before);
+      const back = f.drop();
+      // The hub knows of the drop: nothing goes out before the holder has gone.
+      await until(() => expect(tab.status().phase).toBe("retrying"));
+      expect(await tab.write(method, args, "write-out")).toMatchObject({ local: true });
+      tab.send({ t: "holder-release", generation: "one" });
+      await until(() => expect(tab.state().holder).toBe(false));
+      await before.close();
+      return { tab, back };
+    }
+    async function opened(tab) {
+      f.hold(tab);
+      await until(async () => expect((await tab.inspect()).writes).toEqual([]));
+      await f.current(tab);
+    }
+
+    it("doesn't say that one its tab heard was confirmed has expired", async () => {
+      const { tab, back } = await sentWithoutHolder("cards.create", { id: randomUUID(), body: "ran" });
+      back();
+      await until(() => expect(tab.settled("write-out")).toMatchObject({ outcome: "confirmed" }));
+      await opened(tab);
+      expect([tab.late() ?? [], f.asked()]).toEqual([[], []]);
+    });
+
+    it("doesn't tell again of one its tab heard was refused", async () => {
+      const { tab, back } = await sentWithoutHolder("cards.setBody", { id: "a", body: "refused" });
+      f.board.cards.delete("a");
+      back();
+      await until(() => expect(tab.settled("write-out")).toMatchObject({ outcome: "refused" }));
+      await opened(tab);
+      expect(tab.late() ?? []).toEqual([]);
+    });
+
+    it("asks the object about one that went out and wasn't answered", async () => {
+      const { tab, back } = await sentWithoutHolder("cards.create", { id: randomUUID(), body: "ran" });
+      f.board.holdMutations = true;
+      back();
+      await until(() => expect(f.board.held).toHaveLength(1));
+      fakeClock();
+      f.board.broadcast({ t: "error", error: { code: "too_large" } });
+      await until(() => expect(tab.settled("write-out")).toMatchObject({ outcome: "kept" }));
+      // It ran, and its answer never came.
+      f.board.held = [];
+      f.board.mutations.set("write-out", null);
+      f.hold(tab);
+      await vi.advanceTimersByTimeAsync(SCHEMA_RETRY_MS + 5_000);
+      await untilRetried(() => expect(f.asked()).toEqual(["write-out"]));
+      await f.current(tab);
+      expect(tab.late() ?? []).toEqual([]);
+    });
   });
 
   it("without a holder too, sends nothing to an object of another schema, and asks for the reload", async () => {

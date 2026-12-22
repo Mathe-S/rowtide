@@ -56,6 +56,8 @@ export function hubFixture(cards = [
       return () => void f.server.add(f.board);
     },
     muts: () => f.board.received.map(({ message }) => message).filter((message) => message.t === "mut"),
+    /** The IDs of the writes a hub asked about. */
+    asked: () => f.board.received.map(({ message }) => message).filter((message) => message.t === "outcome").map((message) => message.id),
     syncs: () => f.board.received.filter(({ message }) => message.t === "sync").map(({ message }) => message),
   };
 

@@ -78,6 +78,8 @@ export type ReplaceOptions<Caller> = {
   oldest?: number;
   /** Saved writes larger than this (`sizeOfWrite`) can't be sent: dropped and recorded as ended. */
   maxBytes?: number;
+  /** Writes that went out while no replica could save that: they may have run, whatever the saved list says. */
+  sent?: readonly string[];
   /** The session's caller: writes taken up from the replica run as it rather than as the caller saved with them. */
   caller?: Caller | null;
   now?: number;
@@ -144,7 +146,7 @@ export class ReplicaWrites<Caller> {
    */
   replace(runner: ReplicaRunner<Caller> | null, writes: readonly ReplicaWrite<Caller>[], options: ReplaceOptions<Caller> = {}): ReplaceResult<Caller> {
     const replica = this.#replica;
-    const { adopt, oldest, maxBytes, caller, now = Date.now() } = options;
+    const { adopt, oldest, maxBytes, sent, caller, now = Date.now() } = options;
     const over: LateOutcome[] = [];
     let list = [...writes];
     if (adopt) {
@@ -161,7 +163,7 @@ export class ReplicaWrites<Caller> {
             madeAt: write.now,
             endedAt: now,
             // One an earlier visit may have sent may have run.
-            outcome: write.sent === false ? outcome : "unknown",
+            outcome: write.sent === false && !sent?.includes(write.id) ? outcome : "unknown",
             ...(error ? { error } : {}),
           });
         // `now` is the object's time: the device may be days from it, and `oldest` is the device's.
@@ -178,10 +180,13 @@ export class ReplicaWrites<Caller> {
       const known = writes.map((write) => ({ ...listed.get(write.id), ...write }));
       list = [...taken, ...known];
     }
+    let ended: LateOutcome[] = [];
+    // Read before the commit too: a read that failed after it would say that nothing changed.
     const save = () => {
       if (adopt === undefined) for (const write of list) replica.savedWrites.add(write);
       else replica.savedWrites.replace(list);
       for (const outcome of over) replica.savedWrites.end(outcome);
+      ended = replica.savedWrites.ended();
     };
     const tables = new Set<string>();
     try {
@@ -196,7 +201,7 @@ export class ReplicaWrites<Caller> {
       replica.inTransaction(save);
     }
     this.#writes = list;
-    return { tables: [...tables], writes: list, ended: replica.savedWrites.ended() };
+    return { tables: [...tables], writes: list, ended };
   }
 
   /** A write as this code's methods take it, or null when it can't be brought over. */
@@ -221,6 +226,16 @@ export class ReplicaWrites<Caller> {
     return this.replace(
       runner,
       this.#writes.filter((write) => !gone.has(write.id)),
+      { adopt: false },
+    ).tables;
+  }
+
+  /** Writes listed before any token said who the person is are this caller's: they run now. Returns the tables it changed. */
+  madeBy(runner: ReplicaRunner<Caller> | null, caller: Caller): string[] {
+    if (this.#writes.every((write) => write.caller)) return [];
+    return this.replace(
+      runner,
+      this.#writes.map((write) => (write.caller ? write : { ...write, caller })),
       { adopt: false },
     ).tables;
   }

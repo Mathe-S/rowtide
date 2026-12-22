@@ -177,6 +177,20 @@ describe("offline past the token", () => {
     expect(await on.query("cards.get", { id: "a" })).toEqual({ local: false, reason: "not-ready" });
   });
 
+  it("runs what a closing tab left as the replica's person after that too, since the tab can't be told no", async () => {
+    const { on } = await pastToken({ offlineMs: HOUR });
+    const closing = f.tab(PERSON, {
+      token: () => {
+        throw new Error("offline");
+      },
+    });
+    closing.open();
+    await until(() => expect(closing.status()?.version).toBe(1));
+    closing.send({ t: "call", id: 900, op: "write", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "left" } } });
+    closing.send({ t: "bye" });
+    await until(async () => expect((await on.inspect()).writes).toEqual(["w1"]));
+  });
+
   it("goes on in a browser opened again without a connection, for as long", async () => {
     const { on: before } = await pastToken();
     await setBody(before, "w1", "a", "first visit");

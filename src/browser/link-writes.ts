@@ -106,6 +106,11 @@ export class LinkWrites<Caller> {
     return this.#pastLimits;
   }
 
+  /** What went out with no replica to save that: the next to open is told. */
+  get unmarked(): string[] {
+    return [...this.#unmarked];
+  }
+
   /** `authOk` gave the object's clock. */
   learnClock(objectNow: number) {
     this.#offset = objectNow - Date.now();

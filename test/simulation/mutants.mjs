@@ -314,7 +314,7 @@ export const MUTANTS = [
   {
     name: "one that no longer fits is refused though it may have run",
     file: "src/browser/instant-writes.ts",
-    from: "outcome: write.sent === false ? outcome : \"unknown\",",
+    from: "outcome: write.sent === false && !sent?.includes(write.id) ? outcome : \"unknown\",",
     to: "outcome,",
     caught: ["told"],
     seed: 2703,
@@ -368,19 +368,11 @@ export const MUTANTS = [
     seed: 195,
   },
   {
-    name: "a write taken without a caller stays without",
-    file: "src/browser/object-link.ts",
-    from: "const as = caller ?? this.#caller;",
-    to: "const as = caller;",
+    name: "a write listed before a token named its person stays without one",
+    file: "src/browser/holder.ts",
+    from: "return this.#writesOf(replica).madeBy(runner, caller);",
+    to: "return [];",
     caught: ["replica"],
     seed: 20130,
-  },
-  {
-    name: "an opening replica isn't told of the writes it missed",
-    file: "src/browser/object-link.ts",
-    from: "if (opened.writes) for (const write of this.pending.all()) if (!listed.has(write.id)) void this.#listInReplica(write);",
-    to: "",
-    caught: ["told"],
-    seed: 44494,
   },
 ];

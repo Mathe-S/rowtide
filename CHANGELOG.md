@@ -34,6 +34,14 @@ to 8.
   0.2.0-beta.6 too.
 - **A call posted just before another person signed in is turned down.** It
   could run as that person. Fixed in 0.2.0-beta.6 too.
+- **A write taken back is told of when the disk fails in that moment.** The
+  replica could have removed it and still say that it hadn't, so the write
+  neither ran nor was reported.
+- **A write that ran isn't told as `expired`** when it went out while no tab
+  held the replica and the next one to open it found it too old to send again.
+- **A waiting write shows once a token names the person**, when the replica
+  opened before any token was to be had. It went to the server, but its page
+  didn't show it until the answer came.
 - **Offline goes on past the token**, for the same person and up to
   `HubApp.offlineMs` (seven days), in saved replicas
   ([the rules](docs/writes.md#offline-past-the-token)).

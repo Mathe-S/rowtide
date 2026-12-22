@@ -316,6 +316,8 @@ export class ObjectLink<Caller> {
    * stay here for the next saved one.
    */
   #leaveOut = new Set<string>();
+  /** Writes confirmed while no replica was open: the saved list still has them, and may give them up as too old. */
+  readonly #ran = new Set<string>();
   /** The session's caller, as of the last replica opened: a link serves one person. */
   #caller: Caller | null = null;
   /** Writes let go when the holder stalled, that it may still run and that are then undone. */
@@ -527,7 +529,12 @@ export class ObjectLink<Caller> {
    */
   #settleAnswered() {
     if (this.#host.holder()) return;
-    this.#writes.settle(this.pending.all().flatMap((write) => (write.answeredAt === undefined ? [] : [{ id: write.id, ok: true as const }])));
+    this.#confirm(this.pending.all().flatMap((write) => (write.answeredAt === undefined ? [] : [write.id])));
+  }
+
+  #confirm(ids: readonly string[]) {
+    for (const id of ids) this.#ran.add(id);
+    this.#writes.settle(ids.map((id) => ({ id, ok: true as const })));
   }
 
   /** Stops for good (until a tab opens it anew after `forbidden`, or the schema retry). */
@@ -913,6 +920,7 @@ export class ObjectLink<Caller> {
         adopt: true,
         maxBytes: this.#maxWriteBytes,
         oldest: Date.now() - (this.#host.savedWrites?.maxAgeMs ?? CATCH_UP_WINDOW_MS),
+        sent: this.#writes.unmarked,
         caller: caller as Caller | null,
       } satisfies OpenArgs<Caller>);
       if (this.#host.holder() !== holder) return;
@@ -1211,7 +1219,7 @@ export class ObjectLink<Caller> {
       for (const item of heard) this.#leaveOut.add(item.id);
       this.#writes.settle(heard.map((item) => ({ id: item.id, ok: false as const, error: item.error })));
       if (!holder) {
-        this.#writes.settle(answers.flatMap((item) => (item.t === "answered" ? [{ id: item.id, ok: true as const }] : [])));
+        this.#confirm(answers.flatMap((item) => (item.t === "answered" ? [item.id] : [])));
         this.#settleAnswered();
       }
       return false;
@@ -1509,6 +1517,9 @@ export class ObjectLink<Caller> {
   #takeUp(opened: OpenedReplica<Caller>) {
     // Older holders answer without the lists.
     const writes = opened.writes ?? [];
+    // Given up by the replica as too old, though how they ended is known here.
+    for (const { id } of opened.ended ?? []) if (this.#ran.has(id) || (this.#leaveOut.has(id) && !this.pending.has(id))) this.#clearLater.add(id);
+    if (this.#saves) this.#ran.clear();
     // Ended here with no replica open, or sent another way by the tab that got no answer.
     const over = writes.filter((write) => this.#leaveOut.has(write.id) && !this.pending.has(write.id)).map((write) => write.id);
     if (this.#saves) this.#leaveOut.clear();
@@ -1758,10 +1769,18 @@ export class ObjectLink<Caller> {
   /** The replica and the hub keep who the session's token names, to go on as them while none can be had. */
   #remember() {
     const last = this.#host.lastCaller?.();
+    if (!last) return;
+    this.pending.madeBy((this.#caller = last.caller as Caller));
     const holder = this.#host.holder();
     const replica = this.#replica;
-    if (!last || !this.#saves || !holder || !replica || replica.generation !== holder.generation) return;
-    void holder.call("remember", { id: replica.id, ...last } satisfies RememberArgs).catch(() => undefined);
+    if ((!this.#saves && !this.pending.size) || !holder || !replica || replica.generation !== holder.generation) return;
+    void holder.call<string[] | undefined>("remember", { id: replica.id, ...last } satisfies RememberArgs).then(
+      // Older holders answer nothing.
+      (tables) => {
+        if (tables?.length && this.#replica === replica) this.#host.notify({ t: "changed", object: this.key, tables, version: this.#status.version, notice: [] });
+      },
+      () => undefined,
+    );
   }
 
   /** The socket went: no one answers what was asked on it. */
