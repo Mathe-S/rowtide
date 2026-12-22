@@ -4,6 +4,62 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## 0.2.0-beta.2
+
+Stated sizes for what is sent, and ways to see what a replica does
+([#16](https://github.com/Mathe-S/rowtide/issues/16)). The sync protocol and
+the replica format are the same; server and page may be deployed in any
+order. Code that lists every value of `CopyPhase`, `WriteNotLocalReason`,
+`LateOutcome.outcome`, `SyncErrorCode` or `SyncDiagnostic` has new ones to
+handle.
+
+- **A message the socket didn't take counted as sent**, so the device missed
+  its rows and said it was current. The server now reports it, and the
+  device asks again. When the same message fails twice, the replica stops in
+  the new phase `too-large` and tries again ten minutes later
+  ([how](docs/recovery.md#a-message-too-large-to-send)).
+- **Deltas are split by size too**: at most 500 rows or about 256 KB, with a
+  larger row alone in its own. `SocketSyncHost.limits` changes the limits.
+- **An instant write over 512 KB answers `too-large`** before it runs. It
+  used to run, and one over the socket's own limit never got through and
+  held up every write behind it. One an earlier version saved ends as a
+  late outcome. `HubApp.maxWriteBytes` changes the limit.
+- **A few rows written very often no longer cost a full comparison.** A
+  catch-up counts different rows, not log entries, against its 5,000.
+- **Rows a whole role sees are read and written out once per commit**, not
+  once per socket: tables whose rule for the role is `all`, with no mask,
+  scope or `history`.
+- **A changed row is found by its key.** The server used to read the whole
+  table for it, once per commit and socket, which Cloudflare bills as rows
+  read. This holds for `INTEGER` and `TEXT` keys and for composite ones.
+- **The writes a delta confirms are read once per commit.** An hour of
+  everyone's receipts used to be read for each socket.
+- **New: checksums.** With `SocketSyncHost.checks`, a share of devices
+  compare their replica with the server's rows and fetch it again when it
+  differs; `DeviceSyncOptions.onChecked` hears the result
+  ([how](docs/recovery.md#a-replica-that-differs-from-the-server)). Off
+  unless you set it.
+- **New: counters**, in `SocketSync.counters` on the server and in
+  `inspect().link.counters` on the device.
+- **A whole number of 2^63 or more was another number in a replica.**
+  sqlite-wasm binds it as a 64-bit integer, which wraps around. It is bound
+  as the double it is, as on the server.
+- **A write could stay in a replica's list after its tab heard it was
+  saved**, when the message that said so didn't follow on from the replica's
+  version. It ran again over newer rows on every message until the browser
+  sent it once more. It now ends when the replica reaches its version.
+- **A write could be sent twice on one socket** when the one before it closed
+  while the replica was busy. If the server refused the first and accepted
+  the second, the write ran after its tab had heard of the refusal.
+- **Restoring a backup made soon after another restore, twice**, could still
+  reuse versions. `restartVersions` now jumps further the later it runs.
+- **A stop tells a write's tab what is known**: one the server had answered
+  settles as saved, not as `unavailable`. After the ten minutes, the writes
+  of closed tabs are sent again.
+- **A replica that failed to undo a refused or stalled write is tried
+  again** until it works. Before, the write's rows could stay until the
+  replica was next opened.
+
 ## 0.2.0-beta.1
 
 Fixes to replicas that missed rows or kept rows they shouldn't

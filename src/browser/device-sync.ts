@@ -1,10 +1,11 @@
 import type { CopyObject, Json, WireError } from "../core/index.js";
 import { watchCopy } from "./copy-watch.js";
 import { objectKeyOf } from "./endpoints.js";
+import type { CheckResult } from "./device-copy.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdCopies, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
-import type { CopyAnswer, CopyInspection, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer } from "./messages.js";
+import type { CopyAnswer, CopyInspection, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
 
@@ -91,6 +92,12 @@ export type DeviceSyncOptions = {
   onProblem?: (object: string, message: string) => void;
   /** A copy reached a step on its way to current, at `at` ms since the epoch (`step` messages). */
   onStep?: (object: string, step: string, at: number) => void;
+  /**
+   * A copy was compared with the object's rows at the same version, where the
+   * object's host turned that on (`checks`). A mismatch names the table and
+   * how many rows each side holds; the copy is fetched again.
+   */
+  onChecked?: (object: string, check: CheckResult) => void;
   /** Tests and the harness: the workers to start; `sharedWorker: null` takes the path for browsers without one. */
   workers?: { sharedWorker?: (() => SharedWorker) | null; sqliteWorker?: () => Worker };
   locks?: LockManager;
@@ -141,7 +148,7 @@ export type InstantWrite =
   /** Refused in the copy: nothing was written or sent. */
   | { local: true; error: WireError }
   /** Not run here: the tab sends it as a confirmed write instead. `lost`: past the drop limits (`WriteNotLocalReason`), the screen says the connection is lost. */
-  | { local: false; reason: "not-ready" | "no-method" | "unruled" | "unavailable" | "lost" };
+  | { local: false; reason: WriteNotLocalReason };
 
 /**
  * A commit the copy applied: its tables whose rows changed, and what the
@@ -784,6 +791,8 @@ class TabSync implements DeviceSync {
       }
       case "problem":
         return this.#options.onProblem?.(message.object, message.message);
+      case "checked":
+        return this.#options.onChecked?.(message.object, { version: message.version, mismatches: message.mismatches });
       case "step":
         return this.#options.onStep?.(message.object, message.step, message.at);
       case "signed-out":

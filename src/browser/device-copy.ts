@@ -1,7 +1,9 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import {
+  Checksum,
   MAX_SYNC_ROW_IDS,
   SYNC_PROTOCOL,
+  type CheckMessage,
   type Clock,
   type CopyMigrations,
   type CopyObject,
@@ -12,7 +14,7 @@ import {
   type SyncTableChanges,
   type VisibleMessage,
 } from "../core/index.js";
-import { readShape, TableWriter, userTables, type TableShape } from "./copy-tables.js";
+import { quote, readShape, TableWriter, userTables, type TableShape } from "./copy-tables.js";
 import { addClockOffset, installSavedWrites, SavedWrites } from "./saved-writes.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
 import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
@@ -66,6 +68,10 @@ export type DeltaResult =
   | { status: "applied"; applied: string[]; version: number; tables: string[] }
   /** Not applied: the delta doesn't start at the copy's version. Send `syncMessage()` again. */
   | { status: "out-of-step"; from: number; expected: number | null };
+
+/** A table whose rows aren't the object's, and how many each holds: never which. */
+export type CheckMismatch = { table: string; server: number; replica: number };
+export type CheckResult = { version: number; mismatches: CheckMismatch[] };
 
 export type VisibleResult =
   /** `rows`: the `rows` messages to send for rows the copy lacks or holds older. */
@@ -341,11 +347,11 @@ export class DeviceCopy {
     this.#write(() => {
       if (this.#label !== null && this.#label !== snapshot.schema) {
         for (const table of userTables(this.db)) {
-          if (new TableWriter(this.db, this.#shape(table)).clear()) changed.add(table);
+          if (new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear()) changed.add(table);
         }
       }
       for (const incoming of snapshot.tables) {
-        const writer = new TableWriter(this.db, this.#shape(incoming.table));
+        const writer = new TableWriter(this.#sqlite3, this.db, this.#shape(incoming.table));
         try {
           if (writer.clear()) changed.add(incoming.table);
           if (writer.upsert(incoming)) changed.add(incoming.table);
@@ -419,7 +425,7 @@ export class DeviceCopy {
     let need: string[] = [];
     let saved = this.#saved;
     this.#write(() => {
-      const writer = new TableWriter(this.db, shape);
+      const writer = new TableWriter(this.#sqlite3, this.db, shape);
       if (writer.keepOnly([...listed.keys()])) changed.push(visible.table);
       const held = writer.heldIds();
       need = [...listed].filter(([id, version]) => !held.has(id) || version > current || asked.has(id)).map(([id]) => id);
@@ -439,6 +445,33 @@ export class DeviceCopy {
     return { status: "applied", version: visible.version, tables: changed, rows };
   }
 
+  /** Whether every row it asked for has come: only then do the rows show one version. */
+  get whole(): boolean {
+    return this.#stream !== null && this.#pending.size === 0 && this.#jump === null;
+  }
+
+  /**
+   * Compares the rows with what the object says they are at its version, with
+   * no write of the copy's own among them (`CopyWrites` undoes those first).
+   * Null when the copy isn't whole at that version.
+   */
+  check(message: CheckMessage): CheckResult | null {
+    this.#assertOpen();
+    if (!this.whole || message.version !== this.#stream) return null;
+    const mismatches: CheckMismatch[] = [];
+    for (const { table, columns, count, hash } of message.tables) {
+      const { rowId } = this.#shape(table);
+      const sum = new Checksum();
+      this.db.exec({
+        sql: `SELECT ${[rowId, ...columns.map(quote)].join(", ")} FROM ${quote(table)}`,
+        rowMode: "array",
+        callback: ([id, ...values]) => sum.add(String(id), values),
+      });
+      if (sum.value.count !== count || sum.value.hash !== hash) mismatches.push({ table, server: count, replica: sum.value.count });
+    }
+    return { version: message.version, mismatches };
+  }
+
   /** Applies a `delta` or `visible`. */
   receive(message: DeltaMessage | VisibleMessage): DeltaResult | VisibleResult {
     return message.t === "delta" ? this.applyDelta(message) : this.applyVisible(message);
@@ -449,7 +482,7 @@ export class DeviceCopy {
     this.#assertOpen();
     this.#write(() => {
       this.undo.clear();
-      for (const table of userTables(this.db)) new TableWriter(this.db, this.#shape(table)).clear();
+      for (const table of userTables(this.db)) new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear();
       this.#saveHeader(null, null);
     });
     this.#label = null;
@@ -497,7 +530,7 @@ export class DeviceCopy {
 
   #applyChange(change: SyncTableChanges, changed: Set<string>, answered: Map<string, string[]>, rowsHeld: boolean) {
     if (!rowsHeld) {
-      const writer = new TableWriter(this.db, this.#shape(change.table));
+      const writer = new TableWriter(this.#sqlite3, this.db, this.#shape(change.table));
       try {
         if (writer.remove(change.remove) > 0) changed.add(change.table);
         if (writer.upsert(change.upsert) > 0) changed.add(change.table);

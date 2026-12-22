@@ -1,6 +1,6 @@
 import { changedScopes, createSyncTables, MAX_CATCH_UP_ROWS, MAX_DELTA_ROWS, pruneChanges, raiseVersion, ranges, reconcileTriggers, restartVersions, SocketSync, split, syncState } from "@rowtide/sync/cloudflare";
-import { all, notSent, own, SYNC_PROTOCOL, syncCopySchema } from "@rowtide/sync/core";
-import { eq, inArray } from "drizzle-orm";
+import { all, checksumOf, notSent, own, SYNC_PROTOCOL, syncCopySchema } from "@rowtide/sync/core";
+import { eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineSync, drizzleSql, schemaVersionOf, syncCallerFor, visibility } from "../../examples/shared/define";
@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 /** A new `SocketSync` over the object's own state, as after it slept or was deployed with other `rules`. */
-function wokenSync(state, rules = cardsSync) {
+function wokenSync(state, rules = cardsSync, host = {}) {
   const db = drizzle(state.storage, { schema: cardsSchema });
   return new SocketSync({
     ctx: state,
@@ -49,8 +49,43 @@ function wokenSync(state, rules = cardsSync) {
     report: (error) => {
       throw error;
     },
+    ...host,
   });
 }
+
+/** Sockets a test writes the limits of: `take` says whether one takes a message. */
+function fakeSockets(...callers) {
+  return callers.map((userId, index) => {
+    const ws = {
+      sent: [],
+      closed: null,
+      readyState: 1,
+      take: () => true,
+      attachment: { socketId: `fake-${index}`, caller: { userId, identity: userId, exp: Date.now() }, path: "/live/cards/x" },
+      send(text) {
+        const message = JSON.parse(text);
+        if (!ws.take(message)) throw new Error("too large");
+        // Written out in parts, it must be what JSON.stringify writes.
+        expect(JSON.stringify(message)).toBe(text);
+        ws.sent.push(message);
+      },
+      close: (code) => void (ws.closed = code),
+      serializeAttachment: (value) => void (ws.attachment = structuredClone(value)),
+      deserializeAttachment: () => structuredClone(ws.attachment),
+    };
+    return ws;
+  });
+}
+const over = (sockets) => ({ ctx: { getWebSockets: (id) => sockets.filter((ws) => id === undefined || ws.attachment.socketId === id) } });
+const commit = (state, sync, table, statement, ...bindings) => {
+  const at = state.storage.transactionSync(() => {
+    const raised = raiseVersion(state.storage.sql, Date.now());
+    state.storage.sql.exec(statement, ...bindings);
+    return raised;
+  });
+  sync.afterCommit(new Map([[table, { table }]]), at, [table]);
+  return at;
+};
 
 describe("sync", () => {
   it("points a device without a replica to the snapshot beside its socket, labelled with its role", async () => {
@@ -203,6 +238,52 @@ describe("catching up", () => {
     expect(messages.map((message) => (message.t === "visible" ? message.table : message.t))).toEqual(["cards", "card_tags", "card_comments", "delta"]);
   });
 
+  it("sends each row once when a few were written very often", async () => {
+    const from = await version();
+    await object.inObject((state) => {
+      const { sql } = state.storage;
+      sql.exec("UPDATE _sync_version SET v = v + 1");
+      sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO _changes (version, tbl, row_id, deleted, at) SELECT ? + i, 'cards', CASE i % 2 WHEN 0 THEN 'a' ELSE 'c' END, 0, 0 FROM n`,
+        MAX_CATCH_UP_ROWS + 10,
+        from,
+      );
+      sql.exec("UPDATE _sync_version SET v = ?", from + MAX_CATCH_UP_ROWS + 10);
+    });
+    const editor = await open(EDITOR);
+    editor.send({ t: "sync", protocol: 1, schema: label("editor"), version: from });
+    // A list of the tags may follow: their rule depends on a table without a log.
+    const messages = (await drain(editor)).filter((message) => message.t === "delta");
+    expect(messages.map(({ t, from: start, to }) => [t, start, to])).toEqual([["delta", from, from + MAX_CATCH_UP_ROWS + 10]]);
+    expect(messages[0].tables.map((change) => [change.table, change.upsert.ids])).toEqual([["cards", ["a", "c"]]]);
+  });
+
+  it("splits a change by its size, with one very large row on its own", async () => {
+    const editor = await synced(EDITOR, "editor");
+    const body = (size) => "x".repeat(size);
+    await object.inObject((state) => {
+      const sync = new Map([
+        ["s1", 100_000],
+        ["s2", 100_000],
+        ["s3", 100_000],
+        ["s4", 600_000],
+        ["s5", 10],
+      ]);
+      state.storage.transactionSync(() => {
+        raiseVersion(state.storage.sql, Date.now());
+        for (const [id, size] of sync) state.storage.sql.exec("INSERT INTO cards (id, owner, body) VALUES (?, ?, ?)", id, READER, body(size));
+      });
+    });
+    const at = await version();
+    await mutate("comments.add", { cardId: "a", body: "next" });
+    const deltas = (await drain(editor)).filter((message) => message.t === "delta");
+    const rows = deltas.map((delta) => delta.tables.flatMap((change) => change.upsert.ids).filter((id) => id.startsWith("s")));
+    expect(rows.filter((ids) => ids.length)).toEqual([["s1", "s2"], ["s3"], ["s4"], ["s5"]]);
+    // The version moves with the first; the device trusts it once a later commit follows.
+    expect(deltas.at(-1).to).toBe(at + 1);
+  });
+
   it("splits a large change into deltas of bounded size", async () => {
     const editor = await synced(EDITOR, "editor");
     const from = await version();
@@ -220,6 +301,206 @@ describe("catching up", () => {
       MAX_DELTA_ROWS,
       101,
     ]);
+  });
+});
+
+describe("a message a socket doesn't take", () => {
+  const setup = (state, ws, reported) => {
+    const sync = wokenSync(state, cardsSync, { ...over([ws]), report: (error, phase) => reported.push([phase, error]) });
+    const at = syncState(state.storage.sql).version;
+    sync.receive(ws, { t: "sync", protocol: 1, schema: label("editor"), version: at, n: 1 });
+    expect(ws.sent.splice(0)).toMatchObject([{ t: "delta", from: at, to: at }]);
+    return { sync, at };
+  };
+  const large = (message) => message.t !== "delta" || !JSON.stringify(message).includes("LARGE");
+
+  it("isn't counted as sent: the device asks again from what it has", async () => {
+    await object.inObject((state) => {
+      const [ws] = fakeSockets(EDITOR);
+      const reported = [];
+      const { sync, at } = setup(state, ws, reported);
+      ws.take = large;
+      commit(state, sync, "cards", "UPDATE cards SET body = 'LARGE' WHERE id = 'a'");
+      expect(ws.sent.splice(0)).toEqual([{ t: "error", error: { code: "internal" } }]);
+      expect(reported.map(([phase]) => phase)).toEqual(["sync.delta"]);
+      // It names the table and the size, not the row.
+      expect(reported[0][1].message).toMatch(/^A delta of \d+ characters of cards couldn't be sent: too large$/);
+      expect(ws.attachment.sync).toBeNull();
+      // No deltas meanwhile: one would move the device past the row it lacks.
+      commit(state, sync, "cards", "UPDATE cards SET body = 'later' WHERE id = 'c'");
+      expect(ws.sent).toEqual([]);
+      ws.take = () => true;
+      sync.receive(ws, { t: "sync", protocol: 1, schema: label("editor"), version: at, n: 2 });
+      expect(ws.sent.flatMap((message) => (message.tables ?? []).flatMap((change) => change.upsert.ids))).toEqual(["a", "c"]);
+      expect(ws.attachment).not.toHaveProperty("unsent");
+    });
+  });
+
+  it("stops the replica with a reason when the same row fails again", async () => {
+    await object.inObject((state) => {
+      const [ws] = fakeSockets(EDITOR);
+      const reported = [];
+      const { sync, at } = setup(state, ws, reported);
+      ws.take = large;
+      commit(state, sync, "cards", "UPDATE cards SET body = 'LARGE' WHERE id = 'a'");
+      sync.receive(ws, { t: "sync", protocol: 1, schema: label("editor"), version: at, n: 2 });
+      expect(ws.sent).toEqual([
+        { t: "error", error: { code: "internal" } },
+        { t: "error", error: { code: "too_large" } },
+      ]);
+      expect(sync.counters.unsent).toBe(2);
+    });
+  });
+
+  it("does so for a row the device asked for, whatever got through in between, and forgets it once the row does", async () => {
+    await object.inObject((state) => {
+      const [ws] = fakeSockets(EDITOR);
+      const { sync, at } = setup(state, ws, []);
+      ws.take = large;
+      state.storage.sql.exec("UPDATE cards SET body = 'LARGE' WHERE id = 'a'");
+      const round = () => {
+        sync.receive(ws, { t: "sync", protocol: 1, schema: label("editor"), version: at, n: 2 });
+        ws.sent.length = 0;
+        sync.receive(ws, { t: "rows", table: "cards", ids: ["a"] });
+        return ws.sent.map((message) => message.error?.code ?? message.t);
+      };
+      const lists = () => {
+        // As after a log that was pruned: every table's list goes first, and gets through.
+        state.storage.sql.exec("DELETE FROM _changes");
+      };
+      lists();
+      expect(round()).toEqual(["internal"]);
+      ws.take = () => true;
+      expect(round()).toEqual(["delta"]);
+      expect(ws.attachment).not.toHaveProperty("unsent");
+      ws.take = large;
+      expect([round(), round()]).toEqual([["internal"], ["too_large"]]);
+    });
+  });
+
+  it("reads as little for a commit however many receipts are kept, and little more for each socket", async () => {
+    const readFor = async (sockets) => {
+      const open = [];
+      for (let at = 0; at < sockets; at++) open.push(await object.synced(EDITOR, "editor"));
+      const read = await object.inObject((state) => {
+        const { sql } = state.storage;
+        const exec = sql.exec.bind(sql);
+        const cursors = [];
+        sql.exec = (...args) => {
+          cursors.push(exec(...args));
+          return cursors.at(-1);
+        };
+        return { exec, cursors };
+      });
+      await object.mutate("comments.add", { cardId: "a", body: "x" }, `w-read-${sockets}`);
+      const total = await object.inObject((state) => {
+        delete state.storage.sql.exec;
+        return read.cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0);
+      });
+      for (const socket of open) {
+        expect((await socket.next("delta")).applied).toEqual([`w-read-${sockets}`]);
+        socket.close();
+      }
+      return total;
+    };
+    for (let at = 0; at < 200; at++) await object.mutate("notes.add", { body: "x" });
+    // Those were ten minutes ago, further back than a clock is ever set.
+    await object.inObject((state) => state.storage.sql.exec("UPDATE _mutations SET at = at - 600000"));
+    await object.mutate("comments.add", { cardId: "a", body: "x" });
+    const one = await readFor(1);
+    const five = await readFor(5);
+    expect(one).toBeLessThan(60);
+    expect(five - one).toBeLessThan(80);
+  });
+
+  it("closes a socket that takes nothing at all, and reports nothing for one that closed", async () => {
+    await object.inObject((state) => {
+      const [ws] = fakeSockets(EDITOR);
+      const reported = [];
+      const { sync } = setup(state, ws, reported);
+      ws.take = () => false;
+      ws.readyState = 3;
+      commit(state, sync, "cards", "UPDATE cards SET body = 'one' WHERE id = 'a'");
+      expect([reported, ws.closed]).toEqual([[], null]);
+      ws.readyState = 1;
+      commit(state, sync, "cards", "UPDATE cards SET body = 'two' WHERE id = 'a'");
+      expect([reported.length, ws.closed]).toEqual([1, 1011]);
+    });
+  });
+});
+
+describe("rows a whole role sees", () => {
+  it("are read once for all its sockets, and per person under a condition, a mask, a scope or history", async () => {
+    await object.inObject((state) => {
+      const roles = { roles: ["editor", "reader"], roleOf: cardsSync.roleOf };
+      const none = notSent("not in this test");
+      const rulesOf = (rule) => defineSync(cardsSchema, { ...roles, tables: { members: notSent("roles"), cards: rule, cardTags: none, cardComments: none, notes: none } });
+      const reads = (rule) => {
+        const sockets = fakeSockets(EDITOR, EDITOR, EDITOR);
+        const rules = rulesOf(rule);
+        const sync = wokenSync(state, rules, over(sockets));
+        const at = syncState(state.storage.sql).version;
+        for (const ws of sockets) sync.receive(ws, { t: "sync", protocol: 1, schema: label("editor"), version: at });
+        const before = sync.counters.rowsRead;
+        commit(state, sync, "cards", "UPDATE cards SET body = body || '.' WHERE id = 'a'");
+        for (const ws of sockets) expect(ws.sent.at(-1).tables[0].upsert.ids).toEqual(["a"]);
+        expect(new Set(sockets.map((ws) => JSON.stringify(ws.sent.at(-1)))).size).toBe(1);
+        return sync.counters.rowsRead - before;
+      };
+      expect(reads(visibility(cards, { roles: { editor: { rows: all } } }))).toBe(1);
+      expect(reads(visibility(cards, { roles: { editor: { rows: () => eq(cards.archived, false) } } }))).toBe(3);
+      expect(reads(visibility(cards, { roles: { editor: { rows: all, masked: { hint: sql`'-'` } } } }))).toBe(3);
+      expect(reads(visibility(cards, { roles: { editor: { rows: all } }, history: () => eq(cards.archived, true) }))).toBe(3);
+    });
+  });
+
+  it("aren't shared between roles", async () => {
+    const editor = await synced(EDITOR, "editor");
+    const reader = await synced(READER, "reader");
+    await mutate("comments.add", { cardId: "a", body: "for editors" });
+    expect(JSON.stringify(await drain(editor))).toContain("for editors");
+    expect(JSON.stringify(await drain(reader))).not.toContain("for editors");
+  });
+});
+
+describe("checksums", () => {
+  it("are offered to the share of devices the host names, and answered once with what the role may hold", async () => {
+    await object.inObject((state) => {
+      const [ws, unasked] = fakeSockets(READER, READER);
+      const values = [0.1, 0.9];
+      const sync = wokenSync(state, cardsSync, { ...over([ws, unasked]), checks: 0.5, random: () => values.shift() });
+      const at = syncState(state.storage.sql).version;
+      for (const socket of [ws, unasked]) sync.receive(socket, { t: "sync", protocol: 1, schema: label("reader"), version: at, n: 4 });
+      expect(ws.sent.map((message) => [message.t, message.n])).toEqual([
+        ["delta", 4],
+        ["checks", 4],
+      ]);
+      // Not offered, not answered: it reads every row the person may see.
+      sync.receive(unasked, { t: "check" });
+      expect(unasked.sent.map((message) => message.t)).toEqual(["delta"]);
+      ws.sent.length = 0;
+      sync.receive(ws, { t: "check" });
+      sync.receive(ws, { t: "check" });
+      expect(ws.sent).toHaveLength(1);
+      const [check] = ws.sent;
+      expect(check).toMatchObject({ t: "check", version: at, n: 4 });
+      // The reader's own card without the editors' hint, and no table they may not see.
+      const row = state.storage.sql.exec("SELECT id, owner, body, archived FROM cards WHERE id = 'a'").one();
+      expect(check.tables.find(({ table }) => table === "cards")).toEqual({ table: "cards", columns: Object.keys(row), ...checksumOf(["a"], [Object.values(row)]) });
+      expect(check.tables.map(({ table, count }) => [table, count])).toEqual([
+        ["cards", 1],
+        ["card_tags", 1],
+      ]);
+    });
+  });
+
+  it("are off unless the host turns them on", async () => {
+    await object.inObject((state) => {
+      const [ws] = fakeSockets(READER);
+      const sync = wokenSync(state, cardsSync, over([ws]));
+      sync.receive(ws, { t: "sync", protocol: 1, schema: label("reader"), version: syncState(state.storage.sql).version });
+      expect(ws.sent.map((message) => message.t)).toEqual(["delta"]);
+    });
   });
 });
 
@@ -879,8 +1160,11 @@ describe("after a restore to an earlier time", () => {
     expect(held.rows).toEqual([["a", held.version]]);
   });
 
-  it("gives other versions after a second restore of the same backup", async () => {
-    const backup = await version();
+  it.each([
+    ["a", 0],
+    ["a backup whose version is ahead of the clock, as after an earlier restore, a", 5_000_000],
+  ])("gives other versions after %s second restore of the same backup", async (_, ahead) => {
+    const backup = (await version()) + ahead;
     const restore = () =>
       object.inObject((state) => {
         state.storage.sql.exec("UPDATE _sync_version SET v = ?", backup);
@@ -917,6 +1201,13 @@ describe("splitting", () => {
       [6, 7],
       [7, 10],
     ]);
+  });
+
+  it("cuts by size, never leaving a row out or a part empty", () => {
+    const change = { table: "x", upsert: { columns: ["id"], ids: ["a", "b", "c"], rows: [["short"], ["y".repeat(500)], ["short"]] }, remove: ["r".repeat(300), "s"] };
+    const parts = split([change], 10, 400);
+    expect(parts.map((part) => part.flatMap((piece) => [...piece.upsert.ids, ...piece.remove.map((id) => id[0])]))).toEqual([["a"], ["b"], ["c", "r", "s"]]);
+    expect(split([change], 10)).toEqual([[change]]);
   });
 
   it("cuts table changes into parts of at most the limit", () => {

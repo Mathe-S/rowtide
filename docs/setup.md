@@ -54,7 +54,8 @@ A query answer with `local: false` means "ask your server". Its `reason`
 says why: `not-ready`, `unruled`, `no-method`, `history` or `unavailable`.
 A write answer with `local: false` means "send a confirmed write", except
 `lost`: past the [limits](./writes.md#limits) for waiting writes, where the
-examples refuse the write and say the connection is down. A saved replica
+examples refuse the write and say the connection is down. A `too-large`
+one needs a way with room for it, such as HTTP. A saved replica
 keeps its waiting writes when the browser closes
 ([writes](./writes.md#writes-that-outlive-the-browser)), so only one in
 memory needs a leave warning. The tab state has what that takes:
@@ -131,8 +132,10 @@ answer the API and socket routes
   `ctx.acceptWebSocket(socket, [socketId])`: `SocketSync` finds a socket by
   that tag. Store at least `socketId` and the verified `caller` with
   `serializeAttachment` (the examples add the socket's `path`). `SocketSync`
-  adds `sync: { v, role, n }` and leaves other fields alone, so a woken object
-  needs nothing else. Pass a parsed `sync` or `rows` message to
+  adds `sync: { v, role, n, check }` and, after a message that couldn't be
+  sent, `unsent`, and leaves other fields alone, so a woken object needs
+  nothing else. Pass a parsed `sync`, `rows` or `check` message
+  (`parseSyncClientMessage`) to
   `SocketSync.receive` and call `forget(socketId)` on close and error. The
   examples answer pings with `setWebSocketAutoResponse`, without waking the
   object.

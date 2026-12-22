@@ -54,6 +54,37 @@ describe("visibility rules", () => {
   });
 
   describe("visibleRows", () => {
+    it("reads the rows asked for by their key, not the table", async () => {
+      await object.inObject((state) => {
+        const { sql } = state.storage;
+        const many = (statement) => sql.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) ${statement}`);
+        many("INSERT INTO cards (id, owner, body) SELECT 'n' || i, 'someone', 'x' FROM n");
+        many("INSERT INTO card_tags (card_id, tag) SELECT 'n' || (i % 20 + 1), 't' || i FROM n");
+        many("INSERT INTO card_comments (id, card_id, body) SELECT i + 100, 'n1', 'x' FROM n");
+        let read = 0;
+        const counting = {
+          exec: (...args) => {
+            const cursor = sql.exec(...args);
+            const all = [...cursor.raw()];
+            const names = cursor.columnNames;
+            read += cursor.rowsRead;
+            return { raw: () => ({ toArray: () => all, [Symbol.iterator]: () => all[Symbol.iterator]() }), toArray: () => all.map((row) => Object.fromEntries(names.map((name, at) => [name, row[at]]))), one: () => Object.fromEntries(names.map((name, at) => [name, all[0][at]])) };
+          },
+        };
+        const source = { db: drizzle({ sql: counting }, { schema: cardsSchema }), sql: counting, rules: cardsSync, build: drizzleSql };
+        const caller = { identity: EDITOR, userId: EDITOR, role: "editor" };
+        const asked = (table, ids) => {
+          read = 0;
+          return visibleRows(source, caller, table, { ids }).ids;
+        };
+        expect([asked("cards", ["n7", "n8", "N9", "gone"]), read < 40]).toEqual([["n7", "n8"], true]);
+        expect([asked("card_comments", ["107", "0107", "x"]), read < 40]).toEqual([["107"], true]);
+        expect([asked("card_tags", ['["n8","t7"]', '["n8","t8"]']), read < 40]).toEqual([['["n8","t7"]'], true]);
+        // What the key can't tell is still answered, by reading them all.
+        expect(asked("card_tags", ['["n8","t7"]', '["n8",null]', "not json"])).toEqual(['["n8","t7"]']);
+      });
+    });
+
     it("gives an editor every current row with every column, and leaves history out", async () => {
       const cards = await asCaller(EDITOR, (source, caller) => visibleRows(source, caller, "cards"));
       expect(cards).toEqual({

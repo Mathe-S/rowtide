@@ -1,7 +1,7 @@
 import type { CopyInboxItem, CopyRunner, CopyWrite, CopyWriteResult, Json, WriteSettled } from "../core/index.js";
 import { bindable, quote } from "./copy-tables.js";
-import type { CopySnapshot, DeltaMessage, DeviceCopy, RowsMessage, SnapshotResult } from "./device-copy.js";
-import type { LateOutcome } from "./saved-writes.js";
+import type { CheckResult, CopySnapshot, DeltaMessage, DeviceCopy, RowsMessage, SnapshotResult } from "./device-copy.js";
+import { sizeOfWrite, type LateOutcome } from "./saved-writes.js";
 import { UndoConflictError } from "./undo-log.js";
 
 /**
@@ -35,7 +35,7 @@ import { UndoConflictError } from "./undo-log.js";
  *   write is saved in the transaction that runs it and removed in the one
  *   that settles it. A link's first opening of a copy takes up what it
  *   saved (`replace` with `adopt`), so writes outlive the browser. A write
- *   the object refused, or one too old to send, is recorded as ended until
+ *   the object refused, or one too old or too large to send, is recorded as ended until
  *   a tab has heard of it.
  */
 
@@ -55,6 +55,8 @@ export type DrainResult = {
   settled: WriteSettled[];
   /** Confirmed in place: nothing was undone or run again. */
   inPlace: boolean;
+  /** How it compared with the object's rows (`check`), when it could. */
+  checked?: CheckResult;
   /** Writes of `settled` that ended without being applied, as the copy recorded them: cleared once a tab has heard (`clearEnded`). */
   ended: LateOutcome[];
 };
@@ -70,6 +72,8 @@ export type ReplaceOptions<Caller> = {
   adopt?: boolean;
   /** Saved writes made before this time, on the device's own clock, are too old to send: dropped and recorded as `expired`. */
   oldest?: number;
+  /** Saved writes larger than this (`sizeOfWrite`) can't be sent: dropped and recorded as `too-large`. */
+  maxBytes?: number;
   /** The session's caller: writes taken up from the copy run as it rather than as the caller saved with them. */
   caller?: Caller | null;
   now?: number;
@@ -127,12 +131,13 @@ export class CopyWrites<Caller> {
    * Replaces the list when a holder opens the copy: undoes every entry the
    * log holds, leftovers of a worker that died included, then runs the
    * writes in order. With `adopt`, the writes the copy saved come first,
-   * but for those too old to send.
+   * but for those too old or too large to send.
    */
   replace(runner: CopyRunner<Caller> | null, writes: readonly CopyWrite<Caller>[], options: ReplaceOptions<Caller> = {}): ReplaceResult<Caller> {
     const copy = this.#copy;
-    const { adopt, oldest, caller, now = Date.now() } = options;
+    const { adopt, oldest, maxBytes, caller, now = Date.now() } = options;
     const expired: CopyWrite<Caller>[] = [];
+    const tooLarge: CopyWrite<Caller>[] = [];
     let list = [...writes];
     if (adopt) {
       const given = new Set(writes.map((write) => write.id));
@@ -143,6 +148,7 @@ export class CopyWrites<Caller> {
         if (given.has(write.id)) continue;
         // `now` is the object's time: the device may be days from it, and `oldest` is the device's.
         if (oldest !== undefined && write.now - (write.clockOffset ?? 0) < oldest) expired.push(write);
+        else if (maxBytes !== undefined && sizeOfWrite(write) > maxBytes) tooLarge.push(write);
         else taken.push(caller ? { ...write, caller } : write);
       }
       // A tab that sends its write again doesn't say how its clock was corrected; the saved one does.
@@ -155,7 +161,10 @@ export class CopyWrites<Caller> {
     const save = () => {
       if (adopt === undefined) for (const write of list) copy.savedWrites.add(write);
       else copy.savedWrites.replace(list);
-      for (const write of expired) copy.savedWrites.end({ id: write.id, method: write.method, madeAt: write.now, endedAt: now, outcome: "expired" });
+      const end = (write: CopyWrite<Caller>, outcome: "expired" | "too-large") =>
+        copy.savedWrites.end({ id: write.id, method: write.method, madeAt: write.now, endedAt: now, outcome });
+      for (const write of expired) end(write, "expired");
+      for (const write of tooLarge) end(write, "too-large");
     };
     const tables = new Set<string>();
     try {
@@ -217,6 +226,7 @@ export class CopyWrites<Caller> {
     let deltas = false;
     let remaining = this.#writes;
     let ended: LateOutcome[] = [];
+    let checked: CheckResult | null = null;
     try {
       copy.inTransaction(() => {
         for (const table of copy.undo.undoAll()) tables.add(table);
@@ -226,10 +236,14 @@ export class CopyWrites<Caller> {
           } else if (item.t === "answered") {
             // Without a version, the delta carrying the write came before its answer on the socket.
             answered.set(item.id, item.version ?? copy.version ?? Number.MAX_SAFE_INTEGER);
-          } else if (!outOfStep) {
-            const result = copy.receive(item);
-            if (result.status === "out-of-step") {
+          } else if (item.t === "check") {
+            if (!outOfStep) checked = copy.check(item);
+          } else {
+            const result = outOfStep ? null : copy.receive(item);
+            if (result === null || result.status === "out-of-step") {
               outOfStep = true;
+              // It says no less that these ran: they show until the copy has their version, and then end.
+              if (item.t === "delta") for (const id of item.applied) answered.set(id, item.to);
               continue;
             }
             for (const table of result.tables) tables.add(table);
@@ -275,6 +289,7 @@ export class CopyWrites<Caller> {
       deltas,
       settled: [...settled.values()],
       inPlace: false,
+      ...(checked ? { checked } : {}),
       ended,
     };
   }

@@ -193,3 +193,36 @@ describe("a socket that opens and closes at once", () => {
     }
   });
 });
+
+describe("a write waiting while the copy is busy and its socket closes", () => {
+  it("goes out once on the next socket", async () => {
+    const holder = f.holder();
+    const on = f.tab();
+    f.hold(on, holder);
+    on.open();
+    await f.current(on);
+    fakeClock();
+    const back = f.drop();
+    f.board.holdMutations = true;
+    expect(await on.write("cards.setBody", { id: "a", body: "once" }, "w1")).toMatchObject({ local: true });
+    const ask = holder.syncMessage.bind(holder);
+    let go;
+    const freed = new Promise((resolve) => (go = resolve));
+    let asked = 0;
+    holder.syncMessage = async (args) => {
+      if (asked++ === 0) await freed;
+      return ask(args);
+    };
+    back();
+    await untilRetried(() => expect(asked).toBe(1));
+    f.server.openSockets(f.board)[0].connection.close(1006, "gone");
+    await untilRetried(() => expect(f.board.sockets).toBe(3));
+    go();
+    await until(() => expect(asked).toBe(2));
+    await until(() => expect(f.muts()).not.toEqual([]));
+    await settled();
+    expect(f.muts().map(({ id }) => id)).toEqual(["w1"]);
+    f.board.release();
+    await until(() => expect(on.settled("w1")).toMatchObject({ ok: true }));
+  });
+});

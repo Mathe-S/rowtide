@@ -1,4 +1,5 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
+import { bindAll } from "./copy-tables.js";
 
 /**
  * A device copy's database with the shape of a Durable Object's storage
@@ -98,7 +99,7 @@ export function deviceStorage(sqlite3: Pick<Sqlite3Static, "capi">, db: Database
       // SQLite compiles the first statement only; its text says where the next one starts.
       const rest = query.slice((sqlite3.capi.sqlite3_sql(statement.pointer!) ?? query).length);
       if (bindings.length && !NOTHING_MORE.test(rest)) throw new Error("Bindings apply to one statement; this query has several");
-      if (bindings.length) statement.bind(bindings.map(binding) as never);
+      if (bindings.length) bindAll(sqlite3, statement, bindings.map(binding));
       const columns = statement.columnCount ? statement.getColumnNames() : [];
       const rows: DeviceSqlValue[][] = [];
       while (statement.step()) rows.push((statement.get([]) as unknown[]).map(value));

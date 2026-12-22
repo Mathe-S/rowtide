@@ -1,10 +1,10 @@
 import { CATCH_UP_WINDOW_MS, type CopyWriteResult, type Json } from "../core/index.js";
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
-import { labelSchemaVersion, type SyncMessage } from "./device-copy.js";
+import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./device-copy.js";
 import type { CopyState, DrainArgs, ForgetArgs, OpenArgs, OpenedCopy, SnapshotOutcome, WriteArgs } from "./holder.js";
 import type { CopyInboxItem, DrainResult, WriteSettled } from "./instant-writes.js";
-import { DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
+import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
 import type {
   CopyAnswer,
@@ -16,12 +16,13 @@ import type {
   CopyStatus,
   DeviceObjectSpec,
   HubMessage,
+  LinkCounters,
   TabWrite,
   WriteAnswer,
 } from "./messages.js";
 import { copyWrite, type PendingWrite, type PendingWrites } from "./pending-writes.js";
 import { HOLDER_GONE } from "./rpc.js";
-import type { LateOutcome } from "./saved-writes.js";
+import { sizeOfWrite, type LateOutcome } from "./saved-writes.js";
 import { TokenRefresh } from "./session-tokens.js";
 
 /**
@@ -34,7 +35,8 @@ import { TokenRefresh } from "./session-tokens.js";
  *                       ├─ sync ─┬─ snapshot → holder fetches and applies → sync
  *          socket opens ┘        ├─ delta / visible → holder applies → rows, or sync when out of step
  *                                ├─ reload → every copy stops; the app asks to reload
- *                                └─ error without ID: forbidden → copy deleted · unavailable → sync later · other → sync again
+ *                                ├─ checks → check, once the copy is whole → compared; fetched again when it differs
+ *                                └─ error without ID: forbidden → copy deleted · too_large → stopped · other → sync later
  * ```
  *
  * - **Start.** The copy opens and the socket connects side by side (a
@@ -83,7 +85,7 @@ export const IDLE_CLOSE_MS = 10_000;
 export const STEADY_SOCKET_MS = 5_000;
 /** An expired token reconnects the socket at once at most this often; sooner, a `token_expired` answer is passed on and a close waits its turn. */
 const RENEW_AGAIN_AFTER_MS = 10_000;
-/** A copy whose schema the object doesn't share tries again this much later (a deploy may have caught up). */
+/** A copy whose schema the object doesn't share, or that a message can't reach, tries again this much later (a deploy may have caught up, a row may have shrunk). */
 export const SCHEMA_RETRY_MS = 10 * 60_000;
 /** Failed applies in a row after which the copy is emptied for a snapshot. */
 const FAILURES_BEFORE_RESET = 3;
@@ -111,7 +113,7 @@ const BEHIND_PHASES: ReadonlySet<CopyPhase> = new Set(["connecting", "retrying"]
 /** How long a returning copy's catch-up over HTTP may take before the socket's is waited for alone. */
 export const CATCH_UP_WAIT_MS = 3_000;
 
-export type StopReason = Extract<CopyPhase, "forbidden" | "schema-mismatch" | "reload" | "signed-out">;
+export type StopReason = Extract<CopyPhase, "forbidden" | "schema-mismatch" | "too-large" | "reload" | "signed-out">;
 
 /** A holder as a link calls it. */
 export type HolderHandle = {
@@ -156,6 +158,7 @@ export type LinkHost = {
   caller?(): Promise<unknown>;
   /** The host's limits for a copy that saves its writes: how old one may be and still be sent (`CATCH_UP_WINDOW_MS`), and how many may wait (`DEFAULT_SAVED_WAITING_WRITES`). */
   savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
+  maxWriteBytes?: number;
   /** Tests: the drop limits instead of 200 writes and two minutes. */
   writeLimits?: { writes: number; ms: number };
   /** Tests: `HOLDER_STALL_MS` instead. */
@@ -181,6 +184,13 @@ export class ObjectLink<Caller> {
   readonly #host: LinkHost;
   /** Instant writes waiting for the object (`link-writes.ts`). */
   readonly #writes: LinkWrites<Caller>;
+  readonly #counters: LinkCounters = { syncs: 0, outOfStep: 0, snapshots: 0, resets: 0, failures: 0, checks: 0, mismatches: 0 };
+  /** The number of the `sync` after which the object offered to compare the copy, or null. */
+  #checkOffered: number | null = null;
+  /** Every row the copy asked for had come after the last messages. */
+  #whole = false;
+  /** The copy differed from the object's rows, was fetched again and hasn't been found the same since. */
+  #refetched = false;
   readonly #backoff: Backoff;
   /** Starts the reconnect delays over once a socket has stayed open. */
   #steadyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -486,11 +496,13 @@ export class ObjectLink<Caller> {
     this.#setPhase(reason);
     // Their live clients reconnect on their own sockets: the hub refuses a stopped link's channels.
     this.#live.closeAll(1000, reason);
-    if (reason === "schema-mismatch") {
+    if (reason === "schema-mismatch" || reason === "too-large") {
       this.#restartTimer = setTimeout(() => {
         this.#restartTimer = null;
-        if (this.#stopped !== "schema-mismatch") return;
+        if (this.#stopped !== reason) return;
         this.#stopped = null;
+        // Opened again: it lists the writes the stop let go of here, which no tab heard the end of.
+        this.#copy = null;
         this.#drive();
       }, SCHEMA_RETRY_MS);
     }
@@ -547,6 +559,7 @@ export class ObjectLink<Caller> {
       holderGeneration: this.#copy?.generation ?? null,
       pending: this.pending.ids(),
       lost: this.#writes.lost,
+      counters: { ...this.#counters },
     };
     const holder = this.#host.holder();
     const copy = this.#copy;
@@ -606,6 +619,7 @@ export class ObjectLink<Caller> {
     const refusal = this.#writes.refusal(write.id);
     if (refusal) return { local: false, reason: refusal };
     const pending = this.#writes.stamp(write, caller, tab);
+    if (sizeOfWrite(pending) > this.#maxWriteBytes) return { local: false, reason: "too-large" };
     let result: CopyWriteResult | "stalled";
     try {
       const run = this.#watched(() => holder.call<CopyWriteResult>("write", { id: copy.id, write: copyWrite(pending) } satisfies WriteArgs<Caller>));
@@ -666,6 +680,10 @@ export class ObjectLink<Caller> {
     }
   }
 
+  get #maxWriteBytes(): number {
+    return this.#host.maxWriteBytes ?? DEFAULT_MAX_WRITE_BYTES;
+  }
+
   // ---- Driving ----------------------------------------------------------------
 
   #drive() {
@@ -706,6 +724,7 @@ export class ObjectLink<Caller> {
         mode: session.mode,
         writes: this.pending.forCopy(),
         adopt: true,
+        maxBytes: this.#maxWriteBytes,
         oldest: Date.now() - (this.#host.savedWrites?.maxAgeMs ?? CATCH_UP_WINDOW_MS),
         caller: caller as Caller | null,
       } satisfies OpenArgs<Caller>);
@@ -786,10 +805,13 @@ export class ObjectLink<Caller> {
       this.#live.socketOpened();
       this.#syncQueued = true;
       this.#enqueue(async () => {
+        // One that waited past its socket's end leaves the next socket to its own turn: a write sent twice on one
+        // could be refused, and run the second time.
+        if (this.#socket !== socket) return;
         this.#syncQueued = false;
         await this.#withCopy((holder, id) => this.#sendSync(holder, id));
         // Pending writes again under their first IDs, in order (the object runs a repeat once), before any newer one.
-        this.#writes.flush();
+        if (this.#socket === socket) this.#writes.flush();
       });
     } catch {
       // A refused upgrade looks like a network failure here: the next try
@@ -867,6 +889,12 @@ export class ObjectLink<Caller> {
         if (this.#handedOff && message.t === "delta") this.#noticeAlone(message);
         if (typeof message.n === "number") this.#numbered = true;
         if (message.t === "snapshot") this.#quiet = true;
+        return this.#take(message, message.n ?? this.#socketAsked);
+      case "checks":
+        // After what is waiting for the copy: it is asked for once that leaves the copy whole.
+        this.#checkOffered = message.n ?? this.#socketAsked;
+        return this.#enqueue(async () => this.#askCheck());
+      case "check":
         return this.#take(message, message.n ?? this.#socketAsked);
       case "reload":
         return this.#host.reload();
@@ -953,9 +981,9 @@ export class ObjectLink<Caller> {
       }
       return false;
     }
-    let result: DrainResult;
+    let result: DrainResult & { whole?: boolean };
     try {
-      result = await holder.call<DrainResult>("drain", { id: copy.id, items } satisfies DrainArgs);
+      result = await holder.call<DrainResult & { whole?: boolean }>("drain", { id: copy.id, items } satisfies DrainArgs);
     } catch (error) {
       // The copy rolled back: deltas come again after `sync`, the object's answers don't, so they wait for the next turn.
       this.#inbox.unshift(...answers.map((item) => ({ item })));
@@ -965,7 +993,8 @@ export class ObjectLink<Caller> {
     if (result.status !== "reset") {
       this.#failures = 0;
       this.#syncBackoff.reset();
-    }
+    } else this.#counters.resets++;
+    if (result.status === "out-of-step") this.#counters.outOfStep++;
     // The first deltas on a socket after a drop: anything may have changed, at this version too (`#missedNotices`).
     const reconnected = this.#missedNotices && this.#socketSynced && items.some((item) => item.t === "delta");
     if (reconnected) this.#missedNotices = false;
@@ -989,8 +1018,41 @@ export class ObjectLink<Caller> {
     const heard = this.#writes.settle([...settled.values()]);
     if (!this.#saves) for (const id of heard) if (settled.get(id)?.ok === false) this.#leaveOut.add(id);
     this.#ended(result.ended, heard);
+    this.#whole = result.status === "applied" && result.whole === true;
+    if (result.checked && this.#checked(result.checked)) return false;
+    this.#askCheck();
     if (result.status !== "applied" && this.#host.holder() === holder) await this.#withCopy((now, id) => this.#sendSync(now, id));
     return false;
+  }
+
+  /** Takes the object's offer to compare the copy, once per offer, when no row is on its way. */
+  #askCheck() {
+    if (this.#checkOffered === null || !this.#whole) return;
+    // Offered before the last `sync`: the copy went back since.
+    const fresh = this.#checkOffered === this.#asked;
+    this.#checkOffered = null;
+    if (fresh) this.#send({ t: "check" });
+  }
+
+  /** Tells the tabs how the copy compared. One that differs is fetched whole: its version can't be trusted for the other tables either. True then. */
+  #checked({ version, mismatches }: CheckResult): boolean {
+    this.#counters.checks++;
+    this.#counters.mismatches += mismatches.length;
+    this.#host.notify({ t: "checked", object: this.key, version, mismatches });
+    if (mismatches.length === 0) this.#refetched = false;
+    // Once in a row: a table that differs right after a snapshot differs by how it is read.
+    if (mismatches.length === 0 || this.#refetched) return false;
+    this.#refetched = true;
+    this.#counters.resets++;
+    this.#whole = false;
+    this.#enqueue(() =>
+      this.#withCopy(async (holder, id) => {
+        await holder.call<CopyState>("reset", { id });
+        this.#changed([], null, "catching-up", undefined);
+        await this.#sendSync(holder, id);
+      }),
+    );
+    return true;
   }
 
   async #snapshot(holder: Holder, id: number, path: string, schema: string) {
@@ -1016,6 +1078,7 @@ export class ObjectLink<Caller> {
     }
     switch (outcome.status) {
       case "applied":
+        this.#counters.snapshots++;
         // A whole snapshot names nothing: anything may have changed.
         this.#changed(outcome.tables, outcome.version, "catching-up", undefined);
         return this.#sendSync(holder, id);
@@ -1035,6 +1098,7 @@ export class ObjectLink<Caller> {
   async #syncError(code: string) {
     if (this.#stopped || this.#closed) return;
     if (code === "forbidden") return this.#forbidden();
+    if (code === "too_large") return this.stop("too-large");
     // `unavailable`: a device newer than the object, during a deploy; anything else: send `sync` again.
     this.#setPhase("retrying");
     this.#resyncLater();
@@ -1052,6 +1116,7 @@ export class ObjectLink<Caller> {
     if (!socket) return;
     // From here on, what the object sent before no longer fits the copy.
     const n = ++this.#asked;
+    this.#whole = false;
     // An object that numbers nothing may still have rows on their way: ask it on a new socket, where they can't come.
     if (!this.#quiet && !this.#numbered) {
       this.#lost(socket, 1000);
@@ -1064,6 +1129,7 @@ export class ObjectLink<Caller> {
     this.#socketAsked = n;
     this.#quiet = false;
     this.#socketSynced = true;
+    this.#counters.syncs++;
     this.#step("sync-sent");
     // A copy the request caught up stays current: the socket brings what came after.
     if (this.#status.phase !== "current") this.#setPhase("catching-up");
@@ -1210,8 +1276,12 @@ export class ObjectLink<Caller> {
     this.#host.notify({ t: "late", object: this.key, outcomes: this.#late });
   }
 
-  /** Takes writes off the copy's list, if one is open: their tabs heard they ended. Without one, the next opening leaves them out. */
-  #forget(ids: readonly string[]) {
+  /**
+   * Takes writes off the copy's list, if one is open: their tabs heard they
+   * ended. Without one, the next opening leaves them out. One the copy fails
+   * at is tried again: nothing else would take its rows out.
+   */
+  #forget(ids: readonly string[], backoff = new Backoff({ random: this.#host.random })) {
     const holder = this.#host.holder();
     const copy = this.#copy;
     const later = () => {
@@ -1222,9 +1292,16 @@ export class ObjectLink<Caller> {
     if (!holder || !copy || copy.generation !== holder.generation) return later();
     void holder.call<string[]>("forget", { id: copy.id, ids: [...ids] } satisfies ForgetArgs).then(
       (tables) => {
+        if (this.#saves) for (const id of ids) this.#leaveOut.delete(id);
         if (tables.length && !this.#closed && !this.#stopped) this.#host.notify({ t: "changed", object: this.key, tables, version: this.#status.version, notice: [] });
       },
-      later,
+      (error: unknown) => {
+        later();
+        if (isHolderGone(error)) return;
+        setTimeout(() => {
+          if (this.#copy === copy && !this.#closed && !this.#stopped) this.#forget(ids, backoff);
+        }, backoff.next());
+      },
     );
   }
 
@@ -1346,11 +1423,13 @@ export class ObjectLink<Caller> {
       return this.#drive();
     }
     this.#problem(error);
+    this.#counters.failures++;
     // What the failed messages carried is gone, so what comes after them doesn't fit until the `sync` below.
     this.#asked++;
     if (!this.#stopped && !this.#closed) this.#break();
     if (++this.#failures >= FAILURES_BEFORE_RESET) {
       this.#failures = 0;
+      this.#counters.resets++;
       await holder.call("reset", { id }).catch(() => undefined);
     }
     this.#resyncLater();

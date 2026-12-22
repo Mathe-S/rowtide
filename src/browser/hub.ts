@@ -108,6 +108,12 @@ export type HubApp<Caller> = {
    * left out).
    */
   savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
+  /**
+   * How large an instant write's message may be (512 KB when left out). A
+   * larger one isn't run in the copy (`too-large`), since a socket might
+   * never take it, and one saved before ends as a late outcome.
+   */
+  maxWriteBytes?: number;
 };
 
 export type HubDeps<Caller> = {
@@ -664,6 +670,7 @@ export class SyncHub<Caller> {
       random: this.#deps.random,
       writeLimits: this.#deps.writeLimits,
       savedWrites: this.#app.savedWrites,
+      maxWriteBytes: this.#app.maxWriteBytes,
       caller: () => this.#caller(),
       quiet: () => this.#yieldWhenIdle(),
       stallMs: this.#deps.stallMs,

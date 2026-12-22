@@ -102,19 +102,24 @@ export function raiseVersion(sql: SqlStorage, now: number): number {
 }
 
 const RESTORED_VERSIONS = 1_000_000;
+/** Late 2023, before any object of this package was restored. */
+const RESTORED_SINCE = 1_700_000_000_000;
 
 /**
  * After a restore from a backup: the version jumps past every one a
  * device can hold from the time that was undone, and the log is dropped as
  * if pruned, so a device reconciles by visible IDs, each at the new version,
  * and fetches every row again. It jumps from the time in ms, where a new object's
- * versions start: later than what followed an earlier restore of the same
- * backup. The margin is for an object that counted faster than the clock,
- * as one may in its first moments.
+ * versions start, or from the backup's version when an earlier restore put
+ * that ahead of the clock. The jump itself grows by ten a millisecond, so a
+ * second restore of the same backup goes past all that followed the first.
+ * The margin is for an object that counted faster than the clock, as one may
+ * in its first moments.
  */
 export function restartVersions(sql: SqlStorage, now: number) {
   sql.exec("DELETE FROM _changes");
-  sql.exec("UPDATE _sync_version SET v = max(v, ?1) + ?2, pruned = max(v, ?1) + ?2, at = ?1 WHERE id = 1", now, RESTORED_VERSIONS);
+  const jump = RESTORED_VERSIONS + 10 * Math.max(0, now - RESTORED_SINCE);
+  sql.exec("UPDATE _sync_version SET v = max(v, ?1) + ?2, pruned = max(v, ?1) + ?2, at = ?1 WHERE id = 1", now, jump);
 }
 
 /** The object's current version and the version through which the log may have been pruned. */
@@ -127,6 +132,18 @@ export function syncState(sql: SqlStorage): { version: number; pruned: number } 
 export function logReaches(sql: SqlStorage, fromVersion: number): boolean {
   const { version, pruned } = syncState(sql);
   return fromVersion >= pruned && fromVersion <= version;
+}
+
+/** How many rows changed after `fromVersion` up to `toVersion`, each counted once however often it was written. */
+export function countChangedRows(sql: SqlStorage, fromVersion: number, toVersion: number): number {
+  return sql
+    .exec<{ n: number }>("SELECT count(*) AS n FROM (SELECT DISTINCT tbl, row_id FROM _changes WHERE version > ? AND version <= ?)", fromVersion, toVersion)
+    .one().n;
+}
+
+/** The log's size, for a host's own metrics. It reads every entry. */
+export function logSize(sql: SqlStorage): { entries: number; oldest: number | null } {
+  return sql.exec<{ entries: number; oldest: number | null }>("SELECT count(*) AS entries, min(at) AS oldest FROM _changes").one();
 }
 
 export type ChangedRows = { written: string[]; deleted: string[] };

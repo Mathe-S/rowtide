@@ -219,6 +219,10 @@ export class SimDevice {
         write.heard = message;
         return;
       }
+      case "checked":
+        this.counts.checksums++;
+        if (message.mismatches.length) this.problems.push(["replica", `${this.name} differs at ${message.version}: ${JSON.stringify(message.mismatches)}`]);
+        return;
       case "late":
         for (const outcome of message.outcomes) {
           const write = this.writes.get(outcome.id);
@@ -399,7 +403,7 @@ export class SimDevice {
     if (!this.copy || this.copy.closed) return [];
     return this.#look(() =>
       this.copy.savedWrites.all().filter(({ id, method, args }, at, list) => {
-        if (method !== "cards.append" || this.object.ran.has(id)) return false;
+        if (method !== "cards.append" || this.object.everRan.has(id)) return false;
         const marks = this.copy.db.selectValue("SELECT body FROM cards WHERE id = ?", [args.id])?.split("+");
         if (!marks || marks.includes(args.mark)) return false;
         return !list.slice(at + 1).some((later) => later.method === "cards.create" && later.args.mark === marks[0]);

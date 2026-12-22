@@ -48,6 +48,7 @@ const PHASES: Record<string, string> = {
   stalled: "Reading from the server",
   forbidden: "No access",
   "schema-mismatch": "This page is out of date",
+  "too-large": "Something here is too large to keep on this device",
   reload: "This page is out of date",
   "signed-out": "Signed out",
 };

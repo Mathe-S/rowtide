@@ -1,3 +1,5 @@
+import type { TableChecksum } from "./checksum.js";
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 /** Single-column keys travel as text. Composite keys use a JSON array in key order. */
@@ -25,7 +27,9 @@ export type SyncClientMessage =
    */
   | { t: "sync"; protocol: number; schema: string; version: number | null; n?: number }
   /** The rows of `table` the device lacks after `visible`. */
-  | { t: "rows"; table: string; ids: RowId[] };
+  | { t: "rows"; table: string; ids: RowId[] }
+  /** The checksums the object offered (`checks`), once no row is on its way. */
+  | { t: "check" };
 
 /** One table's rows: SQL column names, then each row's ID and values in that order. */
 export type SyncRows = { columns: string[]; ids: RowId[]; rows: Json[][] };
@@ -62,8 +66,18 @@ export type SyncServerMessage =
    * fetches rows it lacks or holds older (`rows`) and drops IDs not listed.
    */
   | { t: "visible"; version: number; table: string; rows: [id: RowId, version: number][]; n?: number }
+  /**
+   * The object would compare this replica with its own rows: the device may
+   * ask once with `check`. Sent after some catch-ups when the host turned
+   * it on (`checks`). A device of an older build ignores it.
+   */
+  | { t: "checks"; n?: number }
+  /** The rows this person may hold at `version`: per table of their role, the columns, the count and a hash (`Checksum`). */
+  | ({ t: "check" } & ReplicaCheck & { n?: number })
   /** The device's code is older than this object accepts: reload the app. */
   | { t: "reload" };
+
+export type ReplicaCheck = { version: number; tables: ({ table: string; columns: string[] } & TableChecksum)[] };
 
 /** Row IDs a single `rows` message may ask for. */
 export const MAX_SYNC_ROW_IDS = 5_000;
@@ -74,7 +88,7 @@ const SCHEMA_VERSION = /^[\w.:-]{1,200}$/;
 const isVersion = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 /**
- * Validates a parsed `sync` or `rows` message from a device; throws on
+ * Validates a parsed `sync`, `rows` or `check` message from a device; throws on
  * anything else. Unknown fields are dropped.
  */
 export function parseSyncClientMessage(message: Record<string, unknown>): SyncClientMessage {
@@ -95,6 +109,8 @@ export function parseSyncClientMessage(message: Record<string, unknown>): SyncCl
       if (!ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= MAX_ROW_ID_LENGTH)) throw new Error("bad ids");
       return { t: "rows", table, ids: [...new Set(ids as string[])] };
     }
+    case "check":
+      return { t: "check" };
     default:
       throw new Error("not a sync message");
   }
@@ -111,6 +127,8 @@ export type SyncErrorCode =
   | "conflict"
   | "unavailable"
   | "bad_message"
+  /** A message to the device couldn't be sent, twice: its replica stops rather than ask for ever. */
+  | "too_large"
   | "internal";
 
 /** Optional data is safe to show the caller. */
@@ -119,6 +137,7 @@ export type WireError = { code: SyncErrorCode; data?: Json };
 export type SyncMessage = Extract<SyncClientMessage, { t: "sync" }>;
 export type RowsMessage = Extract<SyncClientMessage, { t: "rows" }>;
 export type DeltaMessage = Extract<SyncServerMessage, { t: "delta" }>;
+export type CheckMessage = Extract<SyncServerMessage, { t: "check" }>;
 export type VisibleMessage = Extract<SyncServerMessage, { t: "visible" }>;
 
 export type SnapshotTable = SyncRows & { table: string };

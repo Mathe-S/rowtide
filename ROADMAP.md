@@ -9,7 +9,7 @@ Rowtide is in beta. This is what stands between it and 1.0, in order.
    says ([#15](https://github.com/Mathe-S/rowtide/issues/15)).
 3. **Limits**: large rows and writes with stated sizes, checksums that find
    a replica that differs, and counters a host can read
-   ([#16](https://github.com/Mathe-S/rowtide/issues/16)).
+   ([#16](https://github.com/Mathe-S/rowtide/issues/16)): 0.2.0-beta.2.
 4. **Measurements** anyone can repeat on their own Cloudflare account
    ([#17](https://github.com/Mathe-S/rowtide/issues/17)).
 5. **0.3, one breaking release** ([#18](https://github.com/Mathe-S/rowtide/issues/18)):

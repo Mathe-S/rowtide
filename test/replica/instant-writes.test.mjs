@@ -126,6 +126,19 @@ describe("the undo log", () => {
 });
 
 describe("rebase", () => {
+  it("ends a write that a delta it can't take says ran, once the replica reaches that version", () => {
+    const first = setBody("a", "house!");
+    run(first);
+    // The delta before it is missing.
+    const missed = { ...delta(2, 3, [["a", "mia", "house!", 0]]), applied: [first.id] };
+    expect(drain(missed)).toMatchObject({ status: "out-of-step", settled: [] });
+    expect(cards()).toContainEqual(["a", "mia", "house!"]);
+    expect(writes.ids).toEqual([first.id]);
+    // The catch-up says nothing of writes.
+    expect(drain(delta(1, 3, [["a", "mia", "house!", 0]]))).toMatchObject({ status: "applied", settled: [{ id: first.id, ok: true }] });
+    expect([writes.ids, copy.savedWrites.all()]).toEqual([[], []]);
+  });
+
   it("runs pending writes again over a delta between them and ends in the object's state", () => {
     const first = setBody("a", "house!");
     const second = write("cards.create", { id: NEW_CARD, body: " new " });

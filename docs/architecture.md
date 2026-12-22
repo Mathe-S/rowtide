@@ -136,7 +136,8 @@ ends after 10 seconds, or when the replica stops syncing.
    so the link drops what carries an earlier number. A server from before
    0.2.0-beta.1 sends none: there the link asks again on a new socket.
 4. **Catch-up.** If the log reaches the device's version and holds at most
-   5,000 entries since, the server sends deltas of at most 500 rows each.
+   5,000 different rows since, the server sends deltas of at most 500 rows
+   or about 256 KB each.
    Otherwise it sends `visible` (row IDs and versions) per table, and the
    device asks for the rows it lacks with `rows`; an empty delta after the
    lists says they were all. A `visible` also follows
@@ -147,7 +148,7 @@ ends after 10 seconds, or when the replica stops syncing.
 
 A replica's phase is one of `waiting`, `connecting`, `catching-up`,
 `current`, `retrying`, `stalled`, or a stop: `forbidden`,
-`schema-mismatch`, `reload`, `signed-out`.
+`schema-mismatch`, `too-large`, `reload`, `signed-out`.
 
 ## Host and Rowtide
 
