@@ -422,10 +422,13 @@ describe("a link over a saved copy", () => {
   afterEach(() => disk.close());
 
   /** A browser: one tab, a holder and a link. `online: false` keeps its socket from opening. */
-  function browser({ online = true, savedWrites } = {}) {
+  function browser({ online = true, savedWrites, slow } = {}) {
     const holderEngine = new CopyHolder({ openStore: async () => disk, fetch: undefined, loadRunner: async () => runner });
     const handlers = holderEngine.handlers();
-    const holder = { generation: 1, saved: true, call: async (op, args) => handlers[op](structuredClone(args)) };
+    const holder = { generation: 1, saved: true, call: async (op, args) => {
+      await slow?.(op);
+      return handlers[op](structuredClone(args));
+    } };
     const sockets = [];
     const notices = [];
     const told = [];
@@ -501,6 +504,29 @@ describe("a link over a saved copy", () => {
     third.link.clearLate(["w1"]);
     await settle();
     expect(third.late()).toEqual([]);
+    expect((await file()).savedWrites.ended()).toEqual([]);
+  });
+
+  it("shows a dismissed record until the copy has forgotten it, so a reload can't bring it back", async () => {
+    const before = browser({ online: false });
+    await settle();
+    await before.link.write({ id: "w1", method: "items.rename", args: { id: "a", title: "oat milk" } }, ANN, "tab");
+    const after = browser();
+    await settle();
+    after.receive({ t: "error", id: "w1", error: { code: "forbidden" } });
+    await settle();
+    let forget;
+    const forgotten = new Promise((resolve) => (forget = resolve));
+    const next = browser({ slow: (op) => (op === "clearEnded" ? forgotten : undefined) });
+    await settle();
+    next.link.clearLate(["w1"]);
+    await settle();
+    // The browser could close here, with the record still in the file.
+    expect((await file()).savedWrites.ended()).toHaveLength(1);
+    expect(next.late()).toHaveLength(1);
+    forget();
+    await settle();
+    expect(next.late()).toEqual([]);
     expect((await file()).savedWrites.ended()).toEqual([]);
   });
 

@@ -324,12 +324,17 @@ export class ObjectLink<Caller> {
     return this.#late;
   }
 
-  /** The person has seen these ended writes: the copy forgets them, now or when it next opens. */
-  clearLate(ids: readonly string[]) {
+  /**
+   * The person has seen these ended writes: the copy forgets them, now or
+   * when it next opens. An open copy forgets them first and the tabs hear
+   * after, so a notice that has gone stays gone though the browser closes.
+   */
+  async clearLate(ids: readonly string[]) {
     const gone = new Set(ids);
     if (!this.#late.some((outcome) => gone.has(outcome.id))) return;
-    this.#setLate(this.#late.filter((outcome) => !gone.has(outcome.id)));
-    this.#clearEnded([...gone]);
+    // A frozen holder doesn't keep the notice up: it, or the next one, forgets them later.
+    await this.#unlessStalled(this.#clearEnded([...gone]));
+    if (!this.#closed) this.#setLate(this.#late.filter((outcome) => !gone.has(outcome.id)));
   }
 
   /** A tab got no answer to these writes and sends them another way: a copy that saved one must not send it too. */
@@ -1127,8 +1132,7 @@ export class ObjectLink<Caller> {
     this.#forget(over);
     // Seen by the person, or heard by a tab, while no copy was open.
     const cleared = [...this.#clearLater];
-    this.#clearLater.clear();
-    this.#clearEnded(cleared);
+    void this.#clearEnded(cleared);
     this.#setLate((opened.ended ?? []).filter((outcome) => !cleared.includes(outcome.id)));
     for (const item of this.#heldRefusals.splice(0)) this.#take(item);
     this.#host.quiet?.();
@@ -1159,21 +1163,26 @@ export class ObjectLink<Caller> {
   }
 
   /** The copy forgets ended writes a tab has heard of, now or once it is open. */
-  #clearEnded(ids: readonly string[]) {
+  async #clearEnded(ids: readonly string[]): Promise<void> {
     if (ids.length === 0) return;
     const holder = this.#host.holder();
     const copy = this.#copy;
-    const later = () => {
-      for (const id of ids) this.#clearLater.add(id);
-    };
-    if (!holder || !copy || copy.generation !== holder.generation) return later();
-    void holder.call("clearEnded", { id: copy.id, ids: [...ids] } satisfies ForgetArgs).catch(later);
+    const saves = this.#saves;
+    // Listed until the saved copy has forgotten them: another may open meanwhile.
+    for (const id of ids) this.#clearLater.add(id);
+    if (!holder || !copy || copy.generation !== holder.generation) return;
+    try {
+      await holder.call("clearEnded", { id: copy.id, ids: [...ids] } satisfies ForgetArgs);
+    } catch {
+      return;
+    }
+    if (saves) for (const id of ids) this.#clearLater.delete(id);
   }
 
   /** After a drain: tabs that made refused writes have heard; what no tab heard is shown later. */
   #ended(ended: readonly LateOutcome[] | undefined, heard: ReadonlySet<string>) {
     if (!ended?.length) return;
-    this.#clearEnded(ended.filter((outcome) => heard.has(outcome.id)).map((outcome) => outcome.id));
+    void this.#clearEnded(ended.filter((outcome) => heard.has(outcome.id)).map((outcome) => outcome.id));
     const unheard = ended.filter((outcome) => !heard.has(outcome.id));
     if (unheard.length) this.#setLate([...this.#late, ...unheard]);
   }
