@@ -190,7 +190,7 @@ export type HubMessage =
   /** Copies of these people were deleted: forget them in the sign-out record. */
   | { t: "wiped"; persons: string[] }
   | { t: "holder-released"; generation: string }
-  /** The hub let the holder go as asked (`holder-yield`): the tab closes its worker and lets the lock go. */
+  /** The hub let the holder go as asked (`holder-yield`): that tab closes its worker and lets the lock go, and the hub's other tabs wait for it again behind the asking build's. */
   | { t: "holder-yielded"; generation: string }
   | { t: "answer"; id: number; value?: unknown; error?: string }
   | { t: "signed-out"; id: number; wiped: boolean }

@@ -26,6 +26,8 @@ export type HoldOptions = {
   /** Tells the hub this tab is letting go, and waits for it. */
   release(generation: string): Promise<void>;
   onHolding(holding: boolean): void;
+  /** The SQLite worker didn't start: this tab gave the lock up and doesn't try again. */
+  onFailed?(): void;
 };
 
 export type Hold = {
@@ -54,7 +56,7 @@ export function holdCopies(options: HoldOptions): Hold {
       try {
         worker = options.createWorker();
       } catch {
-        return;
+        return options.onFailed?.();
       }
       const rpc = new RpcClient(worker as unknown as RpcPort);
       worker.addEventListener("error", () => rpc.fail(new Error("The SQLite worker failed to start")));
@@ -62,7 +64,7 @@ export function holdCopies(options: HoldOptions): Hold {
         await rpc.call("hello");
       } catch {
         worker.terminate();
-        return;
+        return options.onFailed?.();
       }
       if (stopped) {
         worker.terminate();

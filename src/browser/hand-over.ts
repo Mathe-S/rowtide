@@ -7,13 +7,13 @@ import { Backoff } from "./backoff.js";
  * opened last should have them, since that is the one the server gives out
  * now: after a deploy the newer, after a rollback the older.
  *
- * - **Asking.** A tab whose hub has no holder while it waits for the lock
- *   asks over a broadcast channel, and again with a growing delay until its
- *   hub has one.
+ * - **Asking.** A tab asks over a broadcast channel once as it joins the
+ *   lock's queue, so older builds' tabs step behind it, and again with a
+ *   growing delay while its hub has no holder.
  * - **Letting go.** A tab of another hub, opened before the asking one,
  *   lets go: the holding tab at its hub's next idle moment (`holder-yield`),
- *   and a tab that only waits for the lock goes to the end of its queue, or
- *   the lock would pass to the older build's next tab.
+ *   and then the tabs of its hub that wait for the lock go to the end of its
+ *   queue, or the lock would pass to the older build's next tab.
  * - **Once.** A tab that heard a later page of another build ask never asks
  *   again itself, and no tab lets go for an earlier page, so two builds
  *   don't take the copies from each other in turn.
@@ -38,7 +38,7 @@ export type HandOverOptions = {
   openedAt: number;
   /** This tab's hub, or null while it isn't known. */
   hub(): string | null;
-  /** A later page of another build waits for the copies. */
+  /** A later page of another build is there and should have the copies. */
   onAsked(): void;
 };
 
@@ -58,6 +58,8 @@ export class HandOver {
   #waiting = false;
   /** A later page of another build has asked: that one should have the copies. */
   #passed = false;
+  /** `announce` waits to know the hub. */
+  #announcing = false;
 
   constructor(options: HandOverOptions) {
     this.#options = options;
@@ -75,8 +77,18 @@ export class HandOver {
     if (waiting) this.#askLater();
   }
 
+  /** This tab joined the lock's queue: other builds' tabs hear of it, once the hub is known. */
+  announce() {
+    this.#announcing = !this.#ask();
+  }
+
+  hubKnown() {
+    if (this.#announcing) this.announce();
+  }
+
   close() {
     this.waiting = false;
+    this.#announcing = false;
     this.#channel?.close();
   }
 
@@ -84,10 +96,17 @@ export class HandOver {
     if (!this.#channel || this.#passed) return;
     this.#timer = setTimeout(() => {
       this.#timer = null;
-      const hub = this.#options.hub();
-      if (hub) this.#channel?.postMessage({ t: "hand-over", hub, openedAt: this.#options.openedAt } satisfies Ask);
+      this.#ask();
       this.#askLater();
     }, this.#backoff.next());
+  }
+
+  /** False while the hub isn't known. */
+  #ask(): boolean {
+    const hub = this.#options.hub();
+    if (!hub) return false;
+    this.#channel?.postMessage({ t: "hand-over", hub, openedAt: this.#options.openedAt } satisfies Ask);
+    return true;
   }
 
   #heard(data: unknown) {

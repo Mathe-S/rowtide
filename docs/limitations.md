@@ -154,12 +154,14 @@ shared worker from either build.
   last gets them, usually within a second: the other build's tabs let go
   once none of their instant writes waits. From then on those tabs read
   `waiting`, and their queries and instant writes answer `not-ready`, until
-  the tabs of the build that holds have closed or a page of their own build
-  is opened. See [recovery](./recovery.md#two-builds-open-at-once).
+  the tabs of the other build have closed or a page of their own build is
+  opened. See [recovery](./recovery.md#two-builds-open-at-once).
 - **When the other build doesn't let go.** The newer tab reads `waiting` and
   uses the server until the older tabs close when one of them runs
   0.2.0-alpha.1 or earlier, which don't know the request, is frozen by the
-  browser while it holds, or is offline with writes waiting.
+  browser while it holds, or is offline with writes waiting. The same goes
+  for a newer tab whose SQLite worker can't start: it asks once, and the
+  older tabs take the replicas back.
 - **Older peers.** A device accepts a write's answer without a version and
   deltas without `changed`, which older servers send.
 

@@ -272,6 +272,8 @@ class TabSync implements DeviceSync {
   /** The last hold letting go after a hand-over, for `stop` to wait on. */
   #lettingGo: Promise<unknown> = Promise.resolve();
   #handOver: HandOver | null = null;
+  /** This tab's SQLite worker didn't start: it neither waits for the holder lock nor asks for the copies. */
+  #cantHold = false;
   #hub: TabHub | null = null;
   #fallbackChannel: BroadcastChannel | null = null;
   #releaseTab: (() => void) | null = null;
@@ -515,6 +517,7 @@ class TabSync implements DeviceSync {
       hub: () => this.#hubLock,
       onAsked: () => this.#letGo(),
     });
+    this.#handOver.announce();
     this.#watchHandOver();
   }
 
@@ -529,25 +532,34 @@ class TabSync implements DeviceSync {
         this.#holding = holding;
         this.#update();
       },
+      onFailed: () => {
+        this.#cantHold = true;
+        this.#watchHandOver();
+      },
     });
   }
 
   /** This tab asks other builds for the copies while its hub has no holder and it waits for the lock. */
   #watchHandOver() {
-    if (this.#handOver) this.#handOver.waiting = this.#state.status === "waiting" && !this.#holding && this.#hold !== null;
+    if (this.#handOver) this.#handOver.waiting = this.#state.status === "waiting" && !this.#holding && this.#hold !== null && !this.#cantHold;
   }
 
-  /** A later page of another build waits for the copies: this tab holds them until its hub is idle, or only waits for the lock too. */
+  /**
+   * A later page of another build is there. The holding tab lets go once its
+   * hub is idle. A tab that waits for the lock steps behind only when its hub
+   * has no holder: until then it is next, so this build's waiting writes stay
+   * with the hub that has them if the holding tab closes.
+   */
   #letGo() {
     if (!this.#hold) return;
     const { generation } = this.#hold;
     if (generation) this.#send({ t: "holder-yield", generation });
-    else this.#queueAgain();
+    else if (!this.#hubState?.holder) this.#queueAgain();
   }
 
   /** Lets the holder lock go, or stops waiting for it, and waits for it again behind the tabs that wait now. */
   #queueAgain() {
-    if (!this.#hold || !this.#locks || this.#stopped) return;
+    if (!this.#hold || !this.#locks || this.#stopped || this.#cantHold) return;
     const before = this.#hold;
     this.#hold = this.#holdCopies(this.#locks);
     this.#lettingGo = Promise.all([this.#lettingGo, before.stop()]);
@@ -557,6 +569,7 @@ class TabSync implements DeviceSync {
   #watchHub(lock: string) {
     if (this.#hubLock === lock) return;
     this.#hubLock = lock;
+    this.#handOver?.hubKnown();
     const hellos = this.#hellos;
     void this.#locks
       ?.request(lock, async () => {
@@ -751,9 +764,12 @@ class TabSync implements DeviceSync {
         this.#released.get(message.generation)?.();
         this.#released.delete(message.generation);
         return;
-      case "holder-yielded":
-        if (this.#hold?.generation === message.generation) this.#queueAgain();
+      case "holder-yielded": {
+        // Another generation is a newer hold of this tab's, which the hub hasn't let go.
+        const generation = this.#hold?.generation ?? null;
+        if (generation === null || generation === message.generation) this.#queueAgain();
         return;
+      }
       case "answer": {
         const call = this.#calls.get(message.id);
         if (!call) return;

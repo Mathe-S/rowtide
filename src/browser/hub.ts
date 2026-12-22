@@ -51,8 +51,8 @@ import { TokenSource, type TokenClock } from "./session-tokens.js";
  *   of the other build see `holder: false`: their queries answer not ready
  *   and the hooks read live. The build whose page was opened last asks for
  *   the copies (`hand-over.ts`), and the holding tab then asks its hub to
- *   let go (`holder-yield`): the hub does once no write waits or runs, so
- *   none is left for another hub to send. A tab whose transport version isn't this
+ *   let go (`holder-yield`): the hub does once no write waits or runs, and
+ *   tells every tab, so those waiting for the lock step behind the asking one. A tab whose transport version isn't this
  *   hub's is told `ended: "other-build"` and keeps live queries.
  * - **Instant writes** run in the holder's copy as the
  *   session's person and wait in the object's link,
@@ -72,8 +72,6 @@ const TOKEN_HEDGE_MS = 1_500;
 
 /** How long a tab's ask to let go holds without being repeated: longer than an asking tab's longest wait between asks. */
 const YIELD_ASK_MS = 2 * 60_000;
-/** How long letting go waits for calls the holder has begun: a snapshot download isn't worth more. */
-const YIELD_SETTLE_MS = 2_000;
 
 /** What the application supplies: its names, socket protocol, addresses and what its tokens say. */
 export type HubApp<Caller> = {
@@ -558,7 +556,7 @@ export class SyncHub<Caller> {
   }
 
   /** The holder (or the one still preparing) is gone: calls to it fail, and links wait for the next. */
-  #holderLost(yielded = false) {
+  #holderLost() {
     this.#generation++;
     this.#yield = null;
     const gone = new RpcError(HOLDER_GONE, "The holder tab went away");
@@ -569,7 +567,7 @@ export class SyncHub<Caller> {
     this.#holder = null;
     holder.client.fail(gone);
     this.#broadcastState();
-    for (const link of this.#links.values()) link.holderChanged({ yielded });
+    for (const link of this.#links.values()) link.holderChanged();
   }
 
   /** The holding tab was asked for the copies by a tab of another build. It asks again while it is asked. */
@@ -584,9 +582,9 @@ export class SyncHub<Caller> {
     this.#yieldWhenIdle();
   }
 
-  /** No write waits for an object or runs in a copy: another build's hub would send it too, and its tab would never hear how it ended. */
+  /** No write waits for an object or runs in a copy, and no copy holds one its tab sends another way: another build's hub would take it up. */
   get #idle(): boolean {
-    return this.#writesRunning === 0 && [...this.#links.values()].every((link) => link.pending.size === 0);
+    return this.#writesRunning === 0 && [...this.#links.values()].every((link) => !link.busy);
   }
 
   async #runWrite<T>(run: () => Promise<T>): Promise<T> {
@@ -611,14 +609,12 @@ export class SyncHub<Caller> {
     void this.#queueHolderWork(async () => {
       const holder = this.#holder;
       if (!holder || this.#yield !== asked) return;
-      // What the holder was sent and hasn't done (writes to forget, a delta) goes first.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, YIELD_SETTLE_MS)));
-      await Promise.race([holder.call("settle", null).catch(() => undefined), late]);
-      clearTimeout(timer);
+      // What the holder was sent and hasn't done (writes to forget, a delta) goes first, however long it is busy.
+      await holder.call("settle", null).catch(() => undefined);
       if (this.#yield !== asked || !this.#idle) return;
-      this.#holderLost(true);
-      this.#post(holder.tab, { t: "holder-yielded", generation: holder.label });
+      this.#holderLost();
+      // Every tab: those that wait for the lock are ahead of the asking tab in its queue, and step behind.
+      for (const tab of this.#tabs) if (tab.id !== null) this.#post(tab, { t: "holder-yielded", generation: holder.label });
     }).finally(() => {
       asked.trying = false;
       // A write came and went meanwhile.
@@ -669,6 +665,7 @@ export class SyncHub<Caller> {
       writeLimits: this.#deps.writeLimits,
       savedWrites: this.#app.savedWrites,
       caller: () => this.#caller(),
+      quiet: () => this.#yieldWhenIdle(),
       stallMs: this.#deps.stallMs,
       behindMs: this.#deps.behindMs,
       online: this.#deps.online,

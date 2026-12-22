@@ -117,20 +117,22 @@ its own hub, and one tab holds the replicas for its build alone. The build
 whose page was opened last gets them: the newer one after a deploy, the
 older one after a rollback.
 
-1. A tab whose hub has no holder asks the other builds' tabs for the
-   replicas, on a `BroadcastChannel` named after the holder lock. It asks
-   after half a second, then with a growing delay, up to about half a minute.
-2. A tab of another build whose page was opened earlier lets go. If it holds
-   the replicas, its hub first waits until no instant write waits or runs in
-   any of its tabs, so every write settles in the tab that made it. If it
-   only waits for the lock, it goes to the end of the queue.
+1. A tab that joins the holder lock's queue asks the other builds' tabs for
+   the replicas, on a `BroadcastChannel` named after the lock. While its hub
+   has no holder it asks again, with a growing delay, up to about half a
+   minute.
+2. The holding tab, if its page was opened earlier, lets go once its hub has
+   no instant write waiting or running in any of its tabs. The other tabs of
+   its build go to the end of the lock's queue then.
 3. The asking build's tab takes the lock and opens the replicas from their
    files.
 
 Tabs that let go read `waiting`, their queries and instant writes answer
 `not-ready`, and the host uses the server. They don't ask for the replicas
-back. When the last tab of the build that holds closes, the browser grants
-them the lock, and their hub takes up the writes the other one had saved.
+back. They get the lock when the tabs that wait before them have closed, and
+their hub takes up the writes the other one had saved. A write still waiting
+in a hub with no holder is sent all the same, and its tab hears how it ended
+from the server's answer.
 
 ### A holder tab that stops answering
 
