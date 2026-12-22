@@ -62,6 +62,9 @@ handle.
 
 ## 0.2.0-beta.1
 
+Not published on its own: 0.2.0-beta.2 is the first version with these
+changes.
+
 Fixes to replicas that missed rows or kept rows they shouldn't
 ([#14](https://github.com/Mathe-S/rowtide/issues/14)). A host that calls
 `createSyncTables` and `reconcileTriggers` on every start has one thing to
