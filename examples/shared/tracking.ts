@@ -1,4 +1,4 @@
-import type { CopyStorage } from "@rowtide/sync/core";
+import type { ReplicaStorage } from "@rowtide/sync/core";
 
 /**
  * Wraps a storage so each statement Drizzle runs says which tables it read
@@ -14,7 +14,7 @@ export type Tracked = { read: Set<string>; written: Set<string> };
 
 const WRITE = /^\s*(?:insert\s+(?:or\s+\w+\s+)?into|update|delete\s+from)\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i;
 
-export function trackedStorage<S extends CopyStorage>(storage: S, tables: readonly string[], tracked: () => Tracked | null): S {
+export function trackedStorage<S extends ReplicaStorage>(storage: S, tables: readonly string[], tracked: () => Tracked | null): S {
   const note = (query: string) => {
     const current = tracked();
     if (!current) return;

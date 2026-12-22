@@ -1,9 +1,9 @@
 import initialize from "@sqlite.org/sqlite-wasm";
 import { asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { CopyStore, CopyWrites, deviceStorage } from "../../src/browser/index.ts";
+import { ReplicaStore, ReplicaWrites, deviceStorage } from "../../src/browser/index.ts";
 import { createSyncTables, raiseVersion, readSnapshot, reconcileTriggers, SocketSync, syncState } from "../../src/cloudflare/index.ts";
-import { all, notSent, syncCopySchema } from "../../src/core/index.ts";
+import { all, notSent, syncReplicaSchema } from "../../src/core/index.ts";
 import { defineSync, drizzleSql, schemaVersionOf, visibility } from "../../examples/shared/define";
 import { deviceRunner } from "../../examples/shared/device";
 import { cards, cardsDefinition, cardsSchema } from "../workers/definitions.mjs";
@@ -85,7 +85,7 @@ function server(rows, { changed = 0, sockets = [] } = {}) {
       throw error;
     },
   });
-  const ask = (role, version = from) => ({ t: "sync", protocol: 1, schema: syncCopySchema(SCHEMA, role), version });
+  const ask = (role, version = from) => ({ t: "sync", protocol: 1, schema: syncReplicaSchema(SCHEMA, role), version });
   return { db, from, commit, source, sync, ask };
 }
 
@@ -98,7 +98,7 @@ function socket(at, role) {
       this.sent += text.length;
     },
     close() {},
-    // As the platform does: a copy each way.
+    // As the platform does: a replica each way.
     serializeAttachment(value) {
       this.attachment = structuredClone(value);
     },
@@ -124,23 +124,23 @@ function snapshotOf(rows) {
 let made = 0;
 async function replica(rows) {
   const config = { location: { root: "bench", folder: "bench", poolName: "bench" }, loadSqlite: async () => sqlite3, unusedMs: 1e12 };
-  const store = await CopyStore.open({ mode: "memory", sqlite3 }, config);
-  const copy = await store.openCopy({ person: PERSON, object: { kind: "cards", name: `n${++made}` }, schemaVersion: SCHEMA, migrations: definition.migrations });
-  if (rows) copy.applySnapshot(snapshotOf(rows));
-  return { copy, writes: new CopyWrites(copy), close: () => store.close() };
+  const store = await ReplicaStore.open({ mode: "memory", sqlite3 }, config);
+  const replica = await store.openReplica({ person: PERSON, object: { kind: "cards", name: `n${++made}` }, schemaVersion: SCHEMA, migrations: definition.migrations });
+  if (rows) replica.applySnapshot(snapshotOf(rows));
+  return { replica, writes: new ReplicaWrites(replica), close: () => store.close() };
 }
 
 let ids = 0;
 const edit = (at) => ({ id: `write-${++ids}`, method: "cards.edit", args: { id: idOf(at), body: bodyOf(at + ids) }, caller, now: NOW });
 /** The delta of a commit that wrote these cards. */
-const delta = (copy, ats, applied = [], body = bodyOf) => ({
+const delta = (replica, ats, applied = [], body = bodyOf) => ({
   t: "delta",
-  from: copy.version,
-  to: copy.version + 1,
+  from: replica.version,
+  to: replica.version + 1,
   tables: [{ table: "cards", upsert: { columns: ["id", "owner", "body", "hint", "archived"], ids: ats.map(idOf), rows: ats.map((at) => [idOf(at), at % 10 ? `other-${at % 1000}` : PERSON, body(at), null, 0]) }, remove: [] }],
   applied,
 });
-const ask = (copy, method, args = null) => runner.run(copy.storage(), { objectName: "n", role: "editor", method, args, caller }).value;
+const ask = (replica, method, args = null) => runner.run(replica.storage(), { objectName: "n", role: "editor", method, args, caller }).value;
 const must = (holds, what) => {
   if (!holds) throw new Error(`The benchmark measured nothing: ${what}`);
 };
@@ -157,24 +157,24 @@ const CASES = [
         await state.at?.close();
         state.at = await replica(0);
       },
-      run: ({ at, snapshot }) => must(at.copy.applySnapshot(snapshot).status === "applied", "a snapshot"),
+      run: ({ at, snapshot }) => must(at.replica.applySnapshot(snapshot).status === "applied", "a snapshot"),
       close: ({ at }) => at.close(),
     },
     {
       name: `replica: query one of ${rows} rows by key`,
       setup: () => replica(rows),
-      run: ({ copy }, turn) => must(ask(copy, "cards.get", { id: idOf((turn * 37) % rows) }), "a query"),
+      run: ({ replica }, turn) => must(ask(replica, "cards.get", { id: idOf((turn * 37) % rows) }), "a query"),
     },
     {
       name: `replica: query 50 of ${rows} rows in order`,
       setup: () => replica(rows),
-      run: ({ copy }) => must(ask(copy, "cards.page").length === 50, "a query"),
+      run: ({ replica }) => must(ask(replica, "cards.page").length === 50, "a query"),
     },
     {
       name: `replica: instant write among ${rows} rows`,
       setup: () => replica(rows),
       before: (state, turn) => {
-        if (state.last) must(state.writes.drain(runner, [delta(state.copy, [state.last.at], [state.last.write.id], () => state.last.write.args.body)]).inPlace, "a confirmation in place");
+        if (state.last) must(state.writes.drain(runner, [delta(state.replica, [state.last.at], [state.last.write.id], () => state.last.write.args.body)]).inPlace, "a confirmation in place");
         const at = (turn * 37) % rows;
         state.last = { at, write: edit(at) };
       },
@@ -188,12 +188,12 @@ const CASES = [
       for (let at = 0; at < waiting; at++) made.writes.write(runner, edit(at));
       return made;
     },
-    run: ({ writes, copy }) => must(writes.drain(runner, [delta(copy, [5_000])]).status === "applied", "a rebase"),
+    run: ({ writes, replica }) => must(writes.drain(runner, [delta(replica, [5_000])]).status === "applied", "a rebase"),
   })),
   {
     name: "replica: a delta of 500 rows",
     setup: () => replica(10_000),
-    run: ({ writes, copy }) => must(writes.drain(runner, [delta(copy, Array.from({ length: 500 }, (_, at) => at))]).status === "applied", "a delta"),
+    run: ({ writes, replica }) => must(writes.drain(runner, [delta(replica, Array.from({ length: 500 }, (_, at) => at))]).status === "applied", "a delta"),
   },
   ...[1, 500, 5_000, 5_001].map((changed) => ({
     name: `server: catch-up over ${changed} changes among 10000 rows`,

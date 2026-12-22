@@ -1,13 +1,13 @@
-import type { CopyObject } from "../core/index.js";
+import type { ReplicaObject } from "../core/index.js";
 import type { LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
-import type { CopyMode, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage } from "./messages.js";
+import type { ReplicaMode, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage } from "./messages.js";
 import { objectKeyOf, objectPath } from "./endpoints.js";
 import { ObjectLink, type HolderHandle, type LinkHost } from "./object-link.js";
 import { HOLDER_GONE, RpcClient, RpcError } from "./rpc.js";
 import { TokenSource, type TokenClock } from "./session-tokens.js";
 
 /**
- * The hub of device copies:
+ * The hub of replicas:
  * it runs in the shared worker, one per origin and build, or, where there is
  * no `SharedWorker`, in the holding tab itself.
  *
@@ -16,25 +16,25 @@ import { TokenSource, type TokenClock } from "./session-tokens.js";
  * tab ──┼──────── hub: sessions, tokens, ───┤
  * tab ──┘         pending writes, routing   └─ snapshot URLs on the page's origin
  *   │                    │ MessagePort
- *   └─ holder tab ─ dedicated worker: CopyHolder → CopyStore → SQLite copies
+ *   └─ holder tab ─ dedicated worker: ReplicaHolder → ReplicaStore → SQLite replicas
  * ```
  *
  * - **Tabs** connect with `hello` (person, "view as", the sign-out record),
  *   open and close objects, answer `token?` asks, and receive state,
  *   statuses and change notices for the objects they opened. Each tab holds
  *   a lock named for it, which the hub waits on to learn it closed.
- * - **Session.** One person and copy mode at a time: `memory` when any tab
+ * - **Session.** One person and replica mode at a time: `memory` when any tab
  *   or token says "view as", else `saved`. A hello for another person
- *   ends the session (the earlier person's copies are deleted) and the newer
+ *   ends the session (the earlier person's replicas are deleted) and the newer
  *   tab's starts; so do sign-out and a token that is gone.
  * - **Holder.** The tab with the holder lock hands over a port to its SQLite
- *   worker. A new holder gets a new generation; each link reopens its copy
+ *   worker. A new holder gets a new generation; each link reopens its replica
  *   under it and sends `sync` on the socket it kept. Owed wipes run first.
- * - **Wipes**: `forbidden` deletes one copy; sign-out, a token
- *   that is gone and another person delete the person's copies, and tabs
+ * - **Wipes**: `forbidden` deletes one replica; sign-out, a token
+ *   that is gone and another person delete the person's replicas, and tabs
  *   send the sign-out record they keep so a sign-out with
  *   no holder alive is finished by the next. A schema mismatch empties the
- *   copy; copies unused for 30 days go when the saved
+ *   replica; replicas unused for 30 days go when the saved
  *   store opens.
  * - **Restarts.** WebKit restarts a shared worker whose hosting page closed
  *   and reconnects the other pages' ports to the new one. Every new port is
@@ -47,20 +47,20 @@ import { TokenSource, type TokenClock } from "./session-tokens.js";
  *   wait on (`hub`), and a tab granted it starts the worker again.
  * - **Builds.** A shared worker belongs to one build (its script URL). After
  *   a deploy, tabs of the old build keep the old hub; the holder lock is one
- *   for all builds, so only the hub whose tab holds it has copies, and tabs
+ *   for all builds, so only the hub whose tab holds it has replicas, and tabs
  *   of the other build see `holder: false`: their queries answer not ready
  *   and the hooks read live. The build whose page was opened last asks for
- *   the copies (`hand-over.ts`), and the holding tab then asks its hub to
+ *   the replicas (`hand-over.ts`), and the holding tab then asks its hub to
  *   let go (`holder-yield`): the hub does once no write waits or runs, and
  *   tells every tab, so those waiting for the lock step behind the asking one. A tab whose transport version isn't this
  *   hub's is told `ended: "other-build"` and keeps live queries.
- * - **Instant writes** run in the holder's copy as the
+ * - **Instant writes** run in the holder's replica as the
  *   session's person and wait in the object's link,
  *   which tells the tab that made each one when it settles and every tab of
  *   the object how many wait (`writes`, for the leave warning and the
  *   lost-connection state).
- * - **Queries** run in the holder over the copy, as the person
- *   the session's token names (`#caller`), and answer with the copy's
+ * - **Queries** run in the holder over the replica, as the person
+ *   the session's token names (`#caller`), and answer with the replica's
  *   version; the link notifies `changed` only after a message's
  *   transaction committed, so a rerun never sees one half applied.
  */
@@ -85,23 +85,23 @@ export type HubApp<Caller> = {
   /** The application's own channels on a link's socket; `tell` posts to one tab. */
   channels(tell: (tab: string, message: HubMessage) => void): SocketChannels;
   /** An object's socket address for a page at `origin`. */
-  socketUrl(object: CopyObject, origin: string): string;
+  socketUrl(object: ReplicaObject, origin: string): string;
   /** The absolute URL of a path the object named, or null when a token must not go to it. */
   snapshotUrl(path: string, origin: string): string | null;
   /**
-   * Where a returning copy asks for its catch-up while its socket opens: an
+   * Where a returning replica asks for its catch-up while its socket opens: an
    * absolute URL, sent the session's token, or null for the socket alone.
    * When left out, `snapshotUrl` of `/live/<kind>/<name>/catch-up`.
    */
-  catchUpUrl?(object: CopyObject, origin: string): string | null;
+  catchUpUrl?(object: ReplicaObject, origin: string): string | null;
   tokenClock: TokenClock;
   /** The person a token names and whether it is a read-only view, read without verifying: they choose local state only. */
   tokenFacts(token: string): { person: string | null; viewAs: boolean };
-  /** The caller a copy's queries run as when the token names `person`, else null. The server checks every write again. */
+  /** The caller a replica's queries run as when the token names `person`, else null. The server checks every write again. */
   callerOf(token: string, person: string): Caller | null;
   /**
-   * Limits for copies that save their waiting writes. `maxAgeMs`: a saved
-   * write older than this when the copy next opens is not sent (7 days when
+   * Limits for replicas that save their waiting writes. `maxAgeMs`: a saved
+   * write older than this when the replica next opens is not sent (7 days when
    * left out; the server must keep its mutation receipts at least as long,
    * and refuse older writes itself: a tab left open still sends its own).
    * `maxWaiting`: how many may wait while the socket is down (1,000 when
@@ -110,7 +110,7 @@ export type HubApp<Caller> = {
   savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
   /**
    * How large an instant write's message may be (512 KB when left out). A
-   * larger one isn't run in the copy (`too-large`), since a socket might
+   * larger one isn't run in the replica (`too-large`), since a socket might
    * never take it, and one saved before ends as a late outcome.
    */
   maxWriteBytes?: number;
@@ -121,7 +121,7 @@ export type HubDeps<Caller> = {
   /** The page's origin: sockets and snapshots go to it, unless the application names another host. */
   origin: string;
   openSocket?: OpenSocket;
-  /** For returning copies' catch-up over HTTP while their sockets open; without it, sockets alone catch up. */
+  /** For returning replicas' catch-up over HTTP while their sockets open; without it, sockets alone catch up. */
   fetch?: typeof fetch;
   /** Web Locks in this scope, to learn when a tab closes; without them, tabs say `bye` on `pagehide`. */
   locks?: Pick<LockManager, "request"> | null;
@@ -130,9 +130,9 @@ export type HubDeps<Caller> = {
   testHooks?: boolean;
   /** Tests: the drop limits for instant writes instead of 200 writes and two minutes. */
   writeLimits?: { writes: number; ms: number };
-  /** Tests: how long a holder call may go unanswered before the copy reads as stalled, instead of `HOLDER_STALL_MS`. */
+  /** Tests: how long a holder call may go unanswered before the replica reads as stalled, instead of `HOLDER_STALL_MS`. */
   stallMs?: number;
-  /** Tests: how long a copy may hear nothing from its object while online before its reads go there, instead of `BEHIND_READS_MS`. */
+  /** Tests: how long a replica may hear nothing from its object while online before its reads go there, instead of `BEHIND_READS_MS`. */
   behindMs?: number;
   /** Tests: whether the device is online, instead of `navigator.onLine`. */
   online?: () => boolean;
@@ -154,8 +154,8 @@ type Tab = {
   live: Map<number, string>;
 };
 
-/** `saved`: whether it ever kept saved copies, which a later "view as" (`mode` then `memory`) leaves on the disk. */
-type Session = { person: string; mode: CopyMode; saved: boolean };
+/** `saved`: whether it ever kept saved replicas, which a later "view as" (`mode` then `memory`) leaves on the disk. */
+type Session = { person: string; mode: ReplicaMode; saved: boolean };
 type Holder = HolderHandle & { client: RpcClient; tab: Tab; label: string; saved: boolean; fallback: string | null };
 /** A holder asked to let go at the hub's next idle moment. */
 type Yield = { label: string; until: number; trying: boolean };
@@ -185,7 +185,7 @@ export class SyncHub<Caller> {
   #reloading = false;
   #holderWork: Promise<void> = Promise.resolve();
   #yield: Yield | null = null;
-  /** Writes tabs asked for that a copy or a link hasn't taken yet. */
+  /** Writes tabs asked for that a replica or a link hasn't taken yet. */
   #writesRunning = 0;
   /** The lock that says this hub lives, once held, and what lets it go. */
   #lock: string | null = null;
@@ -337,7 +337,7 @@ export class SyncHub<Caller> {
     tab.hello = ++this.#hellos;
     if (first) this.#watchTab(tab);
     for (const person of message.wipes) this.#wipes.add(person);
-    const mode: CopyMode = message.viewAs ? "memory" : "saved";
+    const mode: ReplicaMode = message.viewAs ? "memory" : "saved";
     const session = this.#session;
     if (this.#reloading) tab.ended = "reload";
     else if (!session) this.#startSession(message.person, mode);
@@ -360,13 +360,13 @@ export class SyncHub<Caller> {
       if (this.#session && tab.person === this.#session.person && !tab.ended) this.#link(spec).want();
     }
     const link = this.#links.get(key);
-    const status: CopyStatus = link?.status ?? { phase: tab.ended === "reload" ? "reload" : "signed-out", version: null };
+    const status: ReplicaStatus = link?.status ?? { phase: tab.ended === "reload" ? "reload" : "signed-out", version: null };
     this.#post(tab, { t: "status", object: key, status });
     if (link && (link.pending.size || link.lost)) this.#post(tab, { t: "writes", object: key, pending: link.pending.size, lost: link.lost });
     if (link?.late.length) this.#post(tab, { t: "late", object: key, outcomes: [...link.late] });
   }
 
-  #close(tab: Tab, object: CopyObject) {
+  #close(tab: Tab, object: ReplicaObject) {
     const key = objectKeyOf(object);
     if (!tab.objects.delete(key)) return;
     this.#closeLive(tab, key);
@@ -426,14 +426,14 @@ export class SyncHub<Caller> {
 
   // ---- Session ----------------------------------------------------------------
 
-  #startSession(person: string, mode: CopyMode) {
+  #startSession(person: string, mode: ReplicaMode) {
     this.#session = { person, mode, saved: mode === "saved" };
     this.#tokens.forget();
     this.#relink();
     void this.#queueHolderWork(() => (this.#holder ? this.#prepare(this.#holder) : Promise.resolve()));
   }
 
-  /** Ends the session: every link stops and, with `wipe`, the person's copies are deleted. */
+  /** Ends the session: every link stops and, with `wipe`, the person's replicas are deleted. */
   #endSession(reason: "signed-out" | "replaced", wipe: boolean) {
     const session = this.#session;
     if (!session) return;
@@ -452,17 +452,17 @@ export class SyncHub<Caller> {
       this.#wipes.add(session.person);
       void this.#runWipes();
     } else {
-      // A view from the start saved nothing. Its memory copies go with their holder if none is attached, and a
+      // A view from the start saved nothing. Its memory replicas go with their holder if none is attached, and a
       // wipe the person is owed stays owed.
       void this.#queueHolderWork(async () => {
         if (this.#session?.person === session.person) return;
-        await this.#holder?.call("wipePerson", { person: session.person, modes: ["memory"] satisfies CopyMode[] });
+        await this.#holder?.call("wipePerson", { person: session.person, modes: ["memory"] satisfies ReplicaMode[] });
       }).catch(() => undefined);
     }
   }
 
-  /** "View as" turned up mid-session: every copy opens again in memory, and nothing more is saved. What was saved goes when the session ends. */
-  #switchMode(mode: CopyMode) {
+  /** "View as" turned up mid-session: every replica opens again in memory, and nothing more is saved. What was saved goes when the session ends. */
+  #switchMode(mode: ReplicaMode) {
     const session = this.#session;
     if (!session || session.mode === mode) return;
     for (const link of this.#links.values()) link.close();
@@ -489,7 +489,7 @@ export class SyncHub<Caller> {
   }
 
   /**
-   * Deletes the copies of every person in the wipe list, now if a holder is
+   * Deletes the replicas of every person in the wipe list, now if a holder is
    * attached. Resolves whether the list was emptied; tabs then forget it.
    */
   #runWipes(): Promise<boolean> {
@@ -501,21 +501,21 @@ export class SyncHub<Caller> {
 
   /**
    * Runs the wipe list on a holder. The current session's person is left
-   * out: a record from before they signed in again, whose copies are theirs.
-   * A view of them is no sign-in: their saved copies go, and its own stay.
+   * out: a record from before they signed in again, whose replicas are theirs.
+   * A view of them is no sign-in: their saved replicas go, and its own stay.
    */
   async #wipeWith(holder: Holder) {
     const persons = [...this.#wipes];
     for (const person of persons) {
       const session = this.#session?.person === person ? this.#session : null;
-      const modes: CopyMode[] = session ? ["saved"] : ["saved", "memory"];
+      const modes: ReplicaMode[] = session ? ["saved"] : ["saved", "memory"];
       if (!session?.saved) await holder.call("wipePerson", { person, modes });
       this.#wipes.delete(person);
     }
     if (persons.length) for (const tab of this.#tabs) this.#post(tab, { t: "wiped", persons });
   }
 
-  /** Holder work (preparing, wipes) runs one at a time, before links reopen their copies. */
+  /** Holder work (preparing, wipes) runs one at a time, before links reopen their replicas. */
   #queueHolderWork<T>(run: () => Promise<T>): Promise<T> {
     const work = this.#holderWork.then(run);
     this.#holderWork = work.then(
@@ -556,7 +556,7 @@ export class SyncHub<Caller> {
       holder.fallback = prepared.fallback;
     } catch {
       holder.saved = false;
-      holder.fallback = "the copies couldn't open";
+      holder.fallback = "the replicas couldn't open";
     }
     if (this.#holder === holder) this.#broadcastState();
   }
@@ -576,7 +576,7 @@ export class SyncHub<Caller> {
     for (const link of this.#links.values()) link.holderChanged();
   }
 
-  /** The holding tab was asked for the copies by a tab of another build. It asks again while it is asked. */
+  /** The holding tab was asked for the replicas by a tab of another build. It asks again while it is asked. */
   #askedToYield(tab: Tab, label: string) {
     const holder = this.#holder ?? this.#candidate;
     // Nothing to let go: the tab holds the lock for no one.
@@ -588,7 +588,7 @@ export class SyncHub<Caller> {
     this.#yieldWhenIdle();
   }
 
-  /** No write waits for an object or runs in a copy, and no copy holds one its tab sends another way: another build's hub would take it up. */
+  /** No write waits for an object or runs in a replica, and no replica holds one its tab sends another way: another build's hub would take it up. */
   get #idle(): boolean {
     return this.#writesRunning === 0 && [...this.#links.values()].every((link) => !link.busy);
   }
@@ -682,12 +682,12 @@ export class SyncHub<Caller> {
         for (const tab of this.#tabs) if (tab.objects.has(key) && !tab.ended) this.#post(tab, message);
         if (message.t === "writes") this.#yieldWhenIdle();
       },
-      wipeCopy: async (spec) => {
+      wipeReplica: async (spec) => {
         const session = this.#session;
         if (!session) return;
-        // With no holder now, the copy stays until the object refuses again; it is unreachable meanwhile, since the link stopped.
+        // With no holder now, the replica stays until the object refuses again; it is unreachable meanwhile, since the link stopped.
         await this.#queueHolderWork(async () => {
-          await this.#holder?.call("wipeCopy", { person: session.person, object: { kind: spec.kind, name: spec.name }, modes: [session.mode] });
+          await this.#holder?.call("wipeReplica", { person: session.person, object: { kind: spec.kind, name: spec.name }, modes: [session.mode] });
         }).catch(() => undefined);
       },
       signedOut: () => this.#endSession("signed-out", true),
@@ -773,7 +773,7 @@ export class SyncHub<Caller> {
     });
   }
 
-  /** A token for another person ends the session; a "view as" token moves it to memory copies. */
+  /** A token for another person ends the session; a "view as" token moves it to memory replicas. */
   #checkToken(session: Session, token: string | null): string | null {
     if (!token) return null;
     const facts = this.#app.tokenFacts(token);
@@ -786,7 +786,7 @@ export class SyncHub<Caller> {
   }
 
   /**
-   * The person queries over copies run as: from the session's token, read
+   * The person queries over replicas run as: from the session's token, read
    * without verifying (the application's `callerOf`). Null when there is none (signed
    * out, or no tab answers), and the query is then not ready.
    */

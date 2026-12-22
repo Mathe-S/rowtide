@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Json } from "../core/index.js";
-import type { CopyAnswer, CopyStatus, DeviceSync, DeviceSyncState, InstantWrite, LateOutcome } from "../browser/index.js";
-import type { CopyReader, LateOutcomeSource } from "./copy-reader.js";
+import type { ReplicaAnswer, ReplicaStatus, DeviceSync, DeviceSyncState, InstantWrite, LateOutcome } from "../browser/index.js";
+import type { ReplicaReader, LateOutcomeSource } from "./replica-reader.js";
 
 /**
  * React bindings for a tab's sync client. Every hook takes `null` for "not
@@ -19,14 +19,14 @@ export function useSyncState(sync: Pick<DeviceSync, "state" | "subscribe"> | nul
 }
 
 /** Where a replica stands, or null without one and on the server. */
-export function useCopyStatus(copy: Pick<CopyReader, "status" | "subscribe"> | null): CopyStatus | null {
-  return useSyncExternalStore(copy ? (listener) => copy.subscribe(listener) : noStore, copy ? () => copy.status() : nothing, nothing);
+export function useReplicaStatus(replica: Pick<ReplicaReader, "status" | "subscribe"> | null): ReplicaStatus | null {
+  return useSyncExternalStore(replica ? (listener) => replica.subscribe(listener) : noStore, replica ? () => replica.status() : nothing, nothing);
 }
 
 /** A replica's answer with the query's result typed as `R`. */
 export type TypedAnswer<R> =
-  | Exclude<CopyAnswer, { value: Json }>
-  | (Extract<CopyAnswer, { value: Json }> extends infer Value ? Omit<Value, "value"> & { value: R } : never);
+  | Exclude<ReplicaAnswer, { value: Json }>
+  | (Extract<ReplicaAnswer, { value: Json }> extends infer Value ? Omit<Value, "value"> & { value: R } : never);
 
 /**
  * A query kept current from a replica. `answer` is null until the first
@@ -35,20 +35,20 @@ export type TypedAnswer<R> =
  * shown is dropped, so a screen never steps back. An answer that isn't
  * local (`local: false`) means: ask the server.
  */
-export function useCopyQuery<R = Json>(copy: Pick<CopyReader, "watch"> | null, method: string, args: Json): TypedAnswer<R> | null {
+export function useReplicaQuery<R = Json>(replica: Pick<ReplicaReader, "watch"> | null, method: string, args: Json): TypedAnswer<R> | null {
   const key = JSON.stringify(args);
-  const [held, setHeld] = useState<{ copy: unknown; method: string; key: string; answer: TypedAnswer<R> } | null>(null);
+  const [held, setHeld] = useState<{ replica: unknown; method: string; key: string; answer: TypedAnswer<R> } | null>(null);
   useEffect(() => {
-    if (!copy) return;
-    return copy.watch(method, JSON.parse(key) as Json, (answer) => {
+    if (!replica) return;
+    return replica.watch(method, JSON.parse(key) as Json, (answer) => {
       setHeld((previous) => {
-        const same = previous !== null && previous.copy === copy && previous.method === method && previous.key === key;
+        const same = previous !== null && previous.replica === replica && previous.method === method && previous.key === key;
         if (same && previous.answer.local && answer.local && answer.version < previous.answer.version) return previous;
-        return { copy, method, key, answer: answer as TypedAnswer<R> };
+        return { replica, method, key, answer: answer as TypedAnswer<R> };
       });
     });
-  }, [copy, method, key]);
-  return held !== null && held.copy === copy && held.method === method && held.key === key ? held.answer : null;
+  }, [replica, method, key]);
+  return held !== null && held.replica === replica && held.method === method && held.key === key ? held.answer : null;
 }
 
 const NO_OUTCOMES: readonly LateOutcome[] = Object.freeze([]);
@@ -59,9 +59,9 @@ const noOutcomes = () => NO_OUTCOMES;
  * person closed the browser with them waiting, and the server later refused
  * them or they grew too old to send. Tell the person, then `clear`.
  */
-export function useLateOutcomes(copy: LateOutcomeSource | null): { outcomes: readonly LateOutcome[]; clear(ids?: readonly string[]): void } {
-  const outcomes = useSyncExternalStore(copy ? (listener) => copy.onLateOutcomes(listener) : noStore, copy ? () => copy.lateOutcomes : noOutcomes, noOutcomes);
-  const clear = useCallback((ids?: readonly string[]) => copy?.clearLateOutcomes(ids), [copy]);
+export function useLateOutcomes(replica: LateOutcomeSource | null): { outcomes: readonly LateOutcome[]; clear(ids?: readonly string[]): void } {
+  const outcomes = useSyncExternalStore(replica ? (listener) => replica.onLateOutcomes(listener) : noStore, replica ? () => replica.lateOutcomes : noOutcomes, noOutcomes);
+  const clear = useCallback((ids?: readonly string[]) => replica?.clearLateOutcomes(ids), [replica]);
   return { outcomes, clear };
 }
 
@@ -70,7 +70,7 @@ export function useLateOutcomes(copy: LateOutcomeSource | null): { outcomes: rea
  * answers `not-ready`, so the caller sends a confirmed write. `pending`
  * counts this component's writes the server hasn't settled.
  */
-export function useCopyWrite(copy: Pick<CopyReader, "write"> | null): { write(method: string, args: Json): Promise<InstantWrite>; pending: number } {
+export function useReplicaWrite(replica: Pick<ReplicaReader, "write"> | null): { write(method: string, args: Json): Promise<InstantWrite>; pending: number } {
   const [pending, setPending] = useState(0);
   const mounted = useRef(true);
   useEffect(() => {
@@ -81,8 +81,8 @@ export function useCopyWrite(copy: Pick<CopyReader, "write"> | null): { write(me
   }, []);
   const write = useCallback(
     async (method: string, args: Json): Promise<InstantWrite> => {
-      if (!copy) return { local: false, reason: "not-ready" };
-      const result = await copy.write(method, args);
+      if (!replica) return { local: false, reason: "not-ready" };
+      const result = await replica.write(method, args);
       if (result.local && "settled" in result && mounted.current) {
         setPending((count) => count + 1);
         void result.settled.finally(() => {
@@ -91,7 +91,7 @@ export function useCopyWrite(copy: Pick<CopyReader, "write"> | null): { write(me
       }
       return result;
     },
-    [copy],
+    [replica],
   );
   return { write, pending };
 }

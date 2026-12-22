@@ -1,4 +1,4 @@
-import type { CopyLocation, SignOutConfig } from "@rowtide/sync/browser";
+import type { ReplicaLocation, SignOutConfig } from "@rowtide/sync/browser";
 
 /**
  * The names one application holds in a browser: its Web Locks, its worker,
@@ -14,7 +14,7 @@ export type AppNames = {
   tabLockPrefix: string;
   hubLockPrefix: string;
   fallbackChannel: string;
-  location: CopyLocation;
+  location: ReplicaLocation;
   signOut: SignOutConfig;
   tokenKey: string;
 };
@@ -23,7 +23,7 @@ export function appNames(app: string): AppNames {
   const pool = `${app}-replicas`;
   const fallbackChannel = `${app}-sync-fallback`;
   return {
-    transportVersion: 2,
+    transportVersion: 3,
     sharedWorker: `${app}-sync`,
     sqliteWorker: `${app}-sync-sqlite`,
     holderLock: `${app}-sync-holder`,

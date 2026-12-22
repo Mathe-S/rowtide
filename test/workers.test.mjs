@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deviceCode, HOLDER_GONE, holdCopies, RpcClient, RpcError, serveRpc, watchCopy } from "../src/browser/index.ts";
+import { deviceCode, HOLDER_GONE, holdReplicas, RpcClient, RpcError, serveRpc, watchReplica } from "../src/browser/index.ts";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -23,8 +23,8 @@ describe("calls over a port", () => {
         },
         fast: (value) => (order.push(value), value),
         fail: () => {
-          const error = new Error("no such copy");
-          error.name = "CopyGoneError";
+          const error = new Error("no such replica");
+          error.name = "ReplicaGoneError";
           throw error;
         },
       },
@@ -33,7 +33,7 @@ describe("calls over a port", () => {
     const rpc = new RpcClient(client);
     expect(await Promise.all([rpc.call("slow", 1), rpc.call("fast", 2)])).toEqual([1, 2]);
     expect(order).toEqual([1, 2]);
-    await expect(rpc.call("fail")).rejects.toMatchObject({ name: "CopyGoneError", message: "no such copy" });
+    await expect(rpc.call("fail")).rejects.toMatchObject({ name: "ReplicaGoneError", message: "no such replica" });
     await expect(rpc.call("missing")).rejects.toBeInstanceOf(RpcError);
     // A property of every object is no operation.
     await expect(rpc.call("constructor")).rejects.toThrow("Unknown operation constructor");
@@ -80,7 +80,7 @@ describe("a watched query", () => {
     const local = (value, version) => ({ local: true, value, tables: ["cards"], version });
     const from = source([local(1, 1), local(2, 2), local(3, 3)]);
     const heard = [];
-    const stop = watchCopy(from.watch, (answer) => heard.push(answer.value));
+    const stop = watchReplica(from.watch, (answer) => heard.push(answer.value));
     await tick();
     from.change(["notes"]);
     await tick();
@@ -136,7 +136,7 @@ describe("the application's device code", () => {
   });
 });
 
-describe("holding the copies", () => {
+describe("holding the replicas", () => {
   // Web Locks in one page: a lock goes to the next request when its holder's callback ends.
   function locks() {
     const queues = new Map();
@@ -182,7 +182,7 @@ describe("holding the copies", () => {
     const log = [];
     const requested = [];
     const tab = (name) =>
-      holdCopies({
+      holdReplicas({
         lock: "app-holder",
         locks: { request: (lock, options, run) => (requested.push(lock), shared.request(lock, options, run)) },
         createWorker: () => worker(log, name),

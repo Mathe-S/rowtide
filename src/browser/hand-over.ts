@@ -1,9 +1,9 @@
 import { Backoff } from "./backoff.js";
 
 /**
- * Handing the copies over between builds. After a deploy, tabs of two
+ * Handing the replicas over between builds. After a deploy, tabs of two
  * builds are open, each build with its own shared worker, and one tab holds
- * the copies for its build alone (`holder-tab.ts`). The build whose page was
+ * the replicas for its build alone (`holder-tab.ts`). The build whose page was
  * opened last should have them, since that is the one the server gives out
  * now: after a deploy the newer, after a rollback the older.
  *
@@ -16,7 +16,7 @@ import { Backoff } from "./backoff.js";
  *   queue, or the lock would pass to the older build's next tab.
  * - **Once.** A tab that heard a later page of another build ask never asks
  *   again itself, and no tab lets go for an earlier page, so two builds
- *   don't take the copies from each other in turn.
+ *   don't take the replicas from each other in turn.
  *
  * Tabs of other builds read these messages: a field can be added, but none
  * renamed or given another meaning. A build without this module never
@@ -38,7 +38,7 @@ export type HandOverOptions = {
   openedAt: number;
   /** This tab's hub, or null while it isn't known. */
   hub(): string | null;
-  /** A later page of another build is there and should have the copies. */
+  /** A later page of another build is there and should have the replicas. */
   onAsked(): void;
 };
 
@@ -56,7 +56,7 @@ export class HandOver {
   readonly #backoff = new Backoff();
   #timer: ReturnType<typeof setTimeout> | null = null;
   #waiting = false;
-  /** A later page of another build has asked: that one should have the copies. */
+  /** A later page of another build has asked: that one should have the replicas. */
   #passed = false;
   /** `announce` waits to know the hub. */
   #announcing = false;

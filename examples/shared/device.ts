@@ -1,5 +1,5 @@
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { createCopyRunner, type CopyRunner, type CopyStorage, type Json } from "@rowtide/sync/core";
+import { createReplicaRunner, type ReplicaRunner, type ReplicaStorage, type Json } from "@rowtide/sync/core";
 import { Refusal, schemaVersionOf, tableNames, type Db, type MethodContext, type ObjectDefinition, type Schema } from "./define";
 import type { Caller } from "./tokens";
 import { trackedStorage, type Tracked } from "./tracking";
@@ -13,11 +13,11 @@ import { trackedStorage, type Tracked } from "./tracking";
  * Rowtide decides whether an answer may stand for the server's: only when
  * every table the handler read has a rule for the replica's role.
  */
-export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>): CopyRunner<Caller> {
+export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>): ReplicaRunner<Caller> {
   const rules = definition.sync;
   const tables = tableNames(definition.schema);
   const run = (
-    storage: CopyStorage,
+    storage: ReplicaStorage,
     input: { objectName: string; caller: Caller | null; args: Json },
     now: number,
     handler: (ctx: MethodContext<S>, args: Json) => Json,
@@ -34,8 +34,8 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
     return { outcome, read: [...tracked.read].sort(), written: [...tracked.written].sort() };
   };
   const methods = Object.entries(definition.methods);
-  // #region quickstart-copy-runner
-  return createCopyRunner<Caller>({
+  // #region quickstart-replica-runner
+  return createReplicaRunner<Caller>({
     kind: definition.kind,
     schemaVersion: schemaVersionOf(definition),
     migrations: definition.migrations,
@@ -63,5 +63,5 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
     },
     refusal: (error) => (error instanceof Refusal ? { code: error.code, ...(error.message !== error.code ? { data: error.message } : {}) } : null),
   });
-  // #endregion quickstart-copy-runner
+  // #endregion quickstart-replica-runner
 }

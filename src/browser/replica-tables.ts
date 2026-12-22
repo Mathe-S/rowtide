@@ -2,7 +2,7 @@ import type { Database, PreparedStatement, Sqlite3Static } from "@sqlite.org/sql
 import { rowIdSql as rowIdExpression, type Json, type SyncRows } from "../core/index.js";
 
 /**
- * Writing the object's rows into a copy's tables, as the sync messages carry
+ * Writing the object's rows into a replica's tables, as the sync messages carry
  * them: column names, then each row's
  * ID and values with the key first. A row ID is a single-column key as text
  * (an integer key `1` arrives as `"1"`), or a composite key as
@@ -24,10 +24,10 @@ export type TableShape = {
   match: string;
 };
 
-export class CopyTableError extends Error {
+export class ReplicaTableError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = "CopyTableError";
+    this.name = "ReplicaTableError";
   }
 }
 
@@ -45,7 +45,7 @@ function affinity(type: string): "integer" | "text" | "blob" | "real" | "numeric
 
 /**
  * The value written to a NOT NULL column without a default that the
- * person's role isn't sent (a rule's `columns`): a copy's tables come from
+ * person's role isn't sent (a rule's `columns`): a replica's tables come from
  * the object's full migrations, its rows from one role's columns. Nothing on
  * the device reads a column its role isn't sent. A column in a UNIQUE index
  * gets the row's own ID instead (`TableWriter`): one shared filler there
@@ -63,7 +63,7 @@ function filler(column: Column): string {
   }
 }
 
-/** The tables a copy holds rows in: everything but SQLite's own and the platform's (`_copy`, `_undo`, `_undo_state`). */
+/** The tables a replica holds rows in: everything but SQLite's own and the platform's (`_copy`, `_undo`, `_undo_state`). */
 export function userTables(db: Database): string[] {
   return db.selectValues(
     "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_%' ESCAPE '\\' ORDER BY name",
@@ -87,12 +87,12 @@ export function readShape(db: Database, table: string): TableShape {
     string | null,
     number,
   ][];
-  if (info.length === 0 || table.startsWith("_")) throw new CopyTableError(`The copy has no table "${table}"`);
+  if (info.length === 0 || table.startsWith("_")) throw new ReplicaTableError(`The replica has no table "${table}"`);
   const key = info
     .filter(([, , , , pk]) => pk > 0)
     .sort((a, b) => a[4] - b[4])
     .map(([name]) => name);
-  if (key.length === 0) throw new CopyTableError(`Table "${table}" has no primary key to name its rows by`);
+  if (key.length === 0) throw new ReplicaTableError(`Table "${table}" has no primary key to name its rows by`);
   const unique = uniqueColumns(db, table, key);
   const columns = new Map(
     info.map(([name, type, notNull, defaultValue]) => [
@@ -145,21 +145,21 @@ export class TableWriter {
   /**
    * Inserts or replaces rows by key. `OR REPLACE` also drops a held row that
    * clashes on another unique index: the object's rows are the truth, so a
-   * clashing row is one the copy hasn't heard leave yet.
+   * clashing row is one the replica hasn't heard leave yet.
    */
   upsert({ columns, ids, rows }: IncomingRows): number {
-    if (ids.length !== rows.length) throw new CopyTableError(`Table "${this.#shape.name}": ${ids.length} IDs for ${rows.length} rows`);
+    if (ids.length !== rows.length) throw new ReplicaTableError(`Table "${this.#shape.name}": ${ids.length} IDs for ${rows.length} rows`);
     if (rows.length === 0) return 0;
     const { statement, idFilled } = this.#insert(columns);
     rows.forEach((row, at) => {
-      if (row.length !== columns.length) throw new CopyTableError(`Table "${this.#shape.name}": a row of ${row.length} values for ${columns.length} columns`);
+      if (row.length !== columns.length) throw new ReplicaTableError(`Table "${this.#shape.name}": a row of ${row.length} values for ${columns.length} columns`);
       bindAll(this.#sqlite3, statement, [...row.map(bindable), ...Array.from({ length: idFilled }, () => ids[at]!)]);
       statement.stepReset();
     });
     return rows.length;
   }
 
-  /** Deletes the rows with these IDs; IDs the copy doesn't hold are ignored. Returns how many went. */
+  /** Deletes the rows with these IDs; IDs the replica doesn't hold are ignored. Returns how many went. */
   remove(ids: readonly string[]): number {
     if (ids.length === 0) return 0;
     this.#db.exec({
@@ -195,10 +195,10 @@ export class TableWriter {
     if (cached) return cached;
     const { name, columns: known, key } = this.#shape;
     for (const column of columns) {
-      if (!known.has(column)) throw new CopyTableError(`Table "${name}" has no column "${column}"`);
+      if (!known.has(column)) throw new ReplicaTableError(`Table "${name}" has no column "${column}"`);
     }
     for (const column of key) {
-      if (!columns.includes(column)) throw new CopyTableError(`Rows of "${name}" lack key column "${column}"`);
+      if (!columns.includes(column)) throw new ReplicaTableError(`Rows of "${name}" lack key column "${column}"`);
     }
     const sent = new Set(columns);
     const filled = [...known.values()].filter((column) => !sent.has(column.name) && column.notNull && !column.hasDefault);

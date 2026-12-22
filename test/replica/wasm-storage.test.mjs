@@ -68,7 +68,7 @@ describe("transactionSync", () => {
     expect(count()).toBe(1);
   });
 
-  it("rolls back everything when the closure throws, nested or inside the copy's own transaction", () => {
+  it("rolls back everything when the closure throws, nested or inside the replica's own transaction", () => {
     expect(() =>
       storage.transactionSync(() => {
         storage.sql.exec("DELETE FROM words");

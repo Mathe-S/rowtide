@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { CopyHolder, CopyStore, deviceCode } from "../../src/browser/index.ts";
-import { diskFiles, EDITOR_CARD_COLUMNS, label, migrations, READER_CARD_COLUMNS, SCHEMA } from "../support/copies.mjs";
+import { ReplicaHolder, ReplicaStore, deviceCode } from "../../src/browser/index.ts";
+import { diskFiles, EDITOR_CARD_COLUMNS, label, migrations, READER_CARD_COLUMNS, SCHEMA } from "../support/replicas.mjs";
 import { cardsRunner as runner, loadSqlite, MIA, storeConfig } from "../support/replica/cards.mjs";
 
 // Queries over a replica: the host's handlers run in the holder over a
@@ -48,8 +48,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   const disk = diskFiles(sqlite3);
   served = null;
-  holder = new CopyHolder({
-    openStore: (mode) => CopyStore.open({ mode, sqlite3, files: disk.files }, storeConfig),
+  holder = new ReplicaHolder({
+    openStore: (mode) => ReplicaStore.open({ mode, sqlite3, files: disk.files }, storeConfig),
     fetch: async () => (served ? Response.json(served) : Response.json({ error: { code: "not_found" } }, { status: 404 })),
     loadRunner: async (kind) => (kind === "deck" ? runner : null),
   });
@@ -64,8 +64,8 @@ async function snapshotOf(role, version = 4) {
 
 const query = (method, args = {}, who = MIA) => holder.query({ id, method, args, caller: who });
 
-describe("a query over the copy", () => {
-  it("is local when it reads only tables ruled for the copy's role, with the tables and the copy's version", async () => {
+describe("a query over the replica", () => {
+  it("is local when it reads only tables ruled for the replica's role, with the tables and the replica's version", async () => {
     await snapshotOf("reader", 7);
     expect(await query("cards.mine")).toEqual({
       local: true,
@@ -83,9 +83,9 @@ describe("a query over the copy", () => {
   it.each([
     ["also reads a table without a rule, whatever it found in the ruled ones", "cards.withNotes", "unruled"],
     // SQLite's "no such table" doesn't become an answer.
-    ["its access rule reads a table the copy lacks", "cards.forMembers", "unruled"],
+    ["its access rule reads a table the replica lacks", "cards.forMembers", "unruled"],
     ["reads a table ruled for another role only", "comments.list", "unruled"],
-    ["reads a table whose rule keeps history out of copies", "cards.tags", "history"],
+    ["reads a table whose rule keeps history out of replicas", "cards.tags", "history"],
     ["reads presence, which only the object knows", "presence.watch", "unruled"],
   ])("is not local when it %s", async (_case, method, reason) => {
     await snapshotOf("reader");
@@ -147,7 +147,7 @@ describe("a query over the copy", () => {
     expect(await query("cards.mine")).toMatchObject({ local: true, value: [{ id: "a" }, { id: "b" }, { id: "d" }] });
   });
 
-  it("follows the copy: a delta's rows and version show in the next answer", async () => {
+  it("follows the replica: a delta's rows and version show in the next answer", async () => {
     await snapshotOf("reader", 4);
     holder.receive({
       id,
@@ -164,8 +164,8 @@ describe("a query over the copy", () => {
 
   it("has no answer for a kind without device code", async () => {
     const disk = diskFiles(sqlite3);
-    const bare = new CopyHolder({
-      openStore: (mode) => CopyStore.open({ mode, sqlite3, files: disk.files }, storeConfig),
+    const bare = new ReplicaHolder({
+      openStore: (mode) => ReplicaStore.open({ mode, sqlite3, files: disk.files }, storeConfig),
       fetch: () => Promise.reject(new Error("no network here")),
       loadRunner: async () => null,
     });
@@ -175,11 +175,11 @@ describe("a query over the copy", () => {
 });
 
 describe("the host's device code", () => {
-  it("opens a copy from the spec its device code names, as a holder does when sync starts", async () => {
+  it("opens a replica from the spec its device code names, as a holder does when sync starts", async () => {
     const code = deviceCode({ deck: async () => runner });
     const disk = diskFiles(sqlite3);
-    const fresh = new CopyHolder({
-      openStore: (mode) => CopyStore.open({ mode, sqlite3, files: disk.files }, storeConfig),
+    const fresh = new ReplicaHolder({
+      openStore: (mode) => ReplicaStore.open({ mode, sqlite3, files: disk.files }, storeConfig),
       fetch: async () => Response.json({ error: { code: "not_found" } }, { status: 404 }),
       loadRunner: (kind) => code.load(kind),
     });

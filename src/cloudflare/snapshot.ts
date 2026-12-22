@@ -1,4 +1,4 @@
-import { syncCopySchema, SyncRefusal, type SnapshotTable, type SyncCaller, type SyncSnapshot } from "../core/index.js";
+import { syncReplicaSchema, SyncRefusal, type SnapshotTable, type SyncCaller, type SyncSnapshot } from "../core/index.js";
 import { syncState } from "./change-log.js";
 import { visibleRows, type SyncSource } from "./visible-rows.js";
 
@@ -24,5 +24,5 @@ export function readSnapshot<Sql, Db extends { values<T extends unknown[]>(query
     const { columns, ids, rows } = visibleRows(source, caller, table);
     return { table, columns, ids, rows };
   });
-  return { schema: syncCopySchema(schemaVersion(), caller.role), version, tables };
+  return { schema: syncReplicaSchema(schemaVersion(), caller.role), version, tables };
 }

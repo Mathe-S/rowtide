@@ -1,6 +1,6 @@
-import { CopyHolder, CopyStore, HOLDER_IMMEDIATE_OPS, serveRpc } from "../../src/browser/index.ts";
+import { ReplicaHolder, ReplicaStore, HOLDER_IMMEDIATE_OPS, serveRpc } from "../../src/browser/index.ts";
 import { deviceRunner } from "../../examples/shared/device";
-import { diskFiles } from "../support/copies.mjs";
+import { diskFiles } from "../support/replicas.mjs";
 import { createHub, fakeToken, LOCATION, TAB_LOCK_PREFIX, TRANSPORT_VERSION } from "../support/transport/app.mjs";
 import { definition, identityOf, RULED, SCHEMA_VERSION } from "./definition.mjs";
 
@@ -119,7 +119,7 @@ export class SimDevice {
   }
 
   #releaseDisk() {
-    this.copy = null;
+    this.replica = null;
     this.failAfter = null;
     this.disk.files.release();
   }
@@ -179,14 +179,14 @@ export class SimDevice {
     const { world, sqlite3 } = this;
     const config = { location: LOCATION, loadSqlite: async () => sqlite3, unusedMs: UNUSED_MS };
     let store = null;
-    const holder = new CopyHolder({
+    const holder = new ReplicaHolder({
       openStore: async (mode) => {
-        store = await CopyStore.open({ mode, sqlite3, files: this.disk.files }, config);
-        const openCopy = store.openCopy.bind(store);
-        store.openCopy = async (options) => {
-          const copy = await openCopy(options);
-          if (tab.holder) this.copy = copy;
-          return copy;
+        store = await ReplicaStore.open({ mode, sqlite3, files: this.disk.files }, config);
+        const openReplica = store.openReplica.bind(store);
+        store.openReplica = async (options) => {
+          const replica = await openReplica(options);
+          if (tab.holder) this.replica = replica;
+          return replica;
         };
         return store;
       },
@@ -236,7 +236,7 @@ export class SimDevice {
     return fakeToken({ sub: this.person, exp: Math.floor((this.world.now + TOKEN_MS) / 1000) });
   }
 
-  /** An instant write in a tab, as `DeviceCopyHandle.write` sends it. */
+  /** An instant write in a tab, as `ReplicaHandle.write` sends it. */
   write(at, method, args, id) {
     const tab = this.tabs[at % this.tabs.length];
     if (!tab) return;
@@ -390,8 +390,8 @@ export class SimDevice {
 
   #quiet() {
     const status = this.tabs[0]?.status;
-    if (!this.copy || this.copy.closed || !this.connected || status?.phase !== "current") return false;
-    return !this.world.busy(this) && this.copy.pending === 0 && this.copy.undo.writes().length === 0;
+    if (!this.replica || this.replica.closed || !this.connected || status?.phase !== "current") return false;
+    return !this.world.busy(this) && this.replica.pending === 0 && this.replica.undo.writes().length === 0;
   }
 
   /**
@@ -400,11 +400,11 @@ export class SimDevice {
    * one to a card that was gone, made again since by a write after it.
    */
   unseen() {
-    if (!this.copy || this.copy.closed) return [];
+    if (!this.replica || this.replica.closed) return [];
     return this.#look(() =>
-      this.copy.savedWrites.all().filter(({ id, method, args }, at, list) => {
+      this.replica.savedWrites.all().filter(({ id, method, args }, at, list) => {
         if (method !== "cards.append" || this.object.everRan.has(id)) return false;
-        const marks = this.copy.db.selectValue("SELECT body FROM cards WHERE id = ?", [args.id])?.split("+");
+        const marks = this.replica.db.selectValue("SELECT body FROM cards WHERE id = ?", [args.id])?.split("+");
         if (!marks || marks.includes(args.mark)) return false;
         return !list.slice(at + 1).some((later) => later.method === "cards.create" && later.args.mark === marks[0]);
       }),
@@ -417,13 +417,13 @@ export class SimDevice {
   }
 
   #differences() {
-    const { copy, object } = this;
+    const { replica, object } = this;
     const visible = object.visible(this.caller());
     const found = [];
     for (const table of RULED) {
       const allowed = visible.get(table);
       const columns = allowed?.columns.length ? allowed.columns : ["rowid"];
-      const held = copy.db.selectArrays(`SELECT ${columns.map((column) => `"${column}"`).join(", ")} FROM "${table}"`).map((row) => JSON.stringify(row));
+      const held = replica.db.selectArrays(`SELECT ${columns.map((column) => `"${column}"`).join(", ")} FROM "${table}"`).map((row) => JSON.stringify(row));
       const want = [...(allowed?.rows.values() ?? [])];
       const [a, b] = [held.sort().join("\n"), want.sort().join("\n")];
       if (a !== b) found.push(`${table}: holds [${held.join(" ")}], may see [${want.join(" ")}]`);

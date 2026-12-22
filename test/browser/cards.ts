@@ -1,4 +1,4 @@
-import { createCopyRunner, type CopyMigrations, type CopyStorage, type Json } from "../../src/core/index.ts";
+import { createReplicaRunner, type ReplicaMigrations, type ReplicaStorage, type Json } from "../../src/core/index.ts";
 import type { Caller } from "./app.ts";
 
 /**
@@ -11,7 +11,7 @@ import type { Caller } from "./app.ts";
 export const KIND = "board";
 /** One migration: `<count>.<hash>`, as `syncSchemaVersion` writes it. */
 export const SCHEMA = "1.00000000harness";
-export const migrations: CopyMigrations = {
+export const migrations: ReplicaMigrations = {
   journal: { entries: [{ idx: 0, tag: "0000_cards" }] },
   migrations: {
     m0000: [
@@ -29,7 +29,7 @@ class Refusal extends Error {
 }
 
 type Sql = { exec(query: string, ...bindings: unknown[]): { toArray(): Record<string, Json>[] } };
-const sqlOf = (storage: CopyStorage) => storage.sql as unknown as Sql;
+const sqlOf = (storage: ReplicaStorage) => storage.sql as unknown as Sql;
 const attempt = (run: () => Json) => {
   try {
     return { value: run() };
@@ -97,7 +97,7 @@ const mutations: Record<string, { read: string[]; written: string[]; run(sql: Sq
   },
 };
 
-export default createCopyRunner<Caller>({
+export default createReplicaRunner<Caller>({
   kind: KIND,
   schemaVersion: SCHEMA,
   migrations,

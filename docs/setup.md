@@ -7,8 +7,8 @@ storage. Each section says what the examples do and why. The
 
 ## React
 
-`@rowtide/sync/react` holds `copyReader` and the hooks: `useSyncState`,
-`useCopyStatus`, `useCopyQuery`, `useCopyWrite`, `useLateOutcomes`,
+`@rowtide/sync/react` holds `replicaReader` and the hooks: `useSyncState`,
+`useReplicaStatus`, `useReplicaQuery`, `useReplicaWrite`, `useLateOutcomes`,
 `useHeldTooLong` and `useLeaveWarning`. The entry imports only types from
 the browser entry, so importing it adds no sync code to a page.
 
@@ -37,16 +37,16 @@ useEffect(() => {
 }, [app, person]);
 ```
 
-Make one `CopyReader` per replica, outside render:
-`copyReader(sync.open(spec))`, where `spec` is what
+Make one `ReplicaReader` per replica, outside render:
+`replicaReader(sync.open(spec))`, where `spec` is what
 `await deviceCode(loaders).spec(kind, name)` gives (`null` for a kind with
 no visibility rules). Close the handle when the component unmounts
 ([`useReplica`](../examples/shared/browser/react.tsx)).
 
 Server rendering: the hooks that read sync take `null` for "not started".
-`useSyncState`, `useCopyStatus` and `useCopyQuery` answer `null` then, and
+`useSyncState`, `useReplicaStatus` and `useReplicaQuery` answer `null` then, and
 also while rendering on a server. `useLateOutcomes` answers an empty list,
-and a `useCopyWrite` write answers `not-ready`. Nothing in the hooks touches
+and a `useReplicaWrite` write answers `not-ready`. Nothing in the hooks touches
 a browser global outside an effect. A component that gets `null` renders its
 loading state or reads from the server.
 
@@ -176,13 +176,13 @@ async alarm() {
 
 ## Browser storage
 
-The SQLite worker opens a `CopyStore` per mode
+The SQLite worker opens a `ReplicaStore` per mode
 ([`shared/browser/holder.ts`](../examples/shared/browser/holder.ts)):
 
 <!-- excerpt: examples/shared/browser/holder.ts#setup-open-store -->
 ```ts
 openStore: (mode) =>
-  openStoreRetrying(mode, (options) => CopyStore.open(options, { location: names.location, loadSqlite, unusedMs: UNUSED_MS }), SAVED_STORE_RETRIES_MS),
+  openStoreRetrying(mode, (options) => ReplicaStore.open(options, { location: names.location, loadSqlite, unusedMs: UNUSED_MS }), SAVED_STORE_RETRIES_MS),
 ```
 
 - **Location.** `location` is `{ poolName, root, suffix }`. Replicas live in

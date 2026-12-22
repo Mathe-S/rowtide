@@ -1,11 +1,11 @@
-import type { CopyObject, Json, WireError } from "../core/index.js";
-import { watchCopy } from "./copy-watch.js";
+import type { ReplicaObject, Json, WireError } from "../core/index.js";
+import { watchReplica } from "./replica-watch.js";
 import { objectKeyOf } from "./endpoints.js";
-import type { CheckResult } from "./device-copy.js";
+import type { CheckResult } from "./replica.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
-import { afterFirstPaint, holdCopies, type Hold } from "./holder-tab.js";
+import { afterFirstPaint, holdReplicas, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
-import type { CopyAnswer, CopyInspection, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
+import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
 
@@ -16,7 +16,7 @@ export type TabHub = { connect(port: MessagePort): void; close(): void };
 export type TabApp = {
   transportVersion: number;
   tabLockPrefix: string;
-  /** The Web Lock the holding tab keeps; the same in every build, which also hand the copies to each other over a channel named after it. */
+  /** The Web Lock the holding tab keeps; the same in every build, which also hand the replicas to each other over a channel named after it. */
   holderLock: string;
   /** Where the holding tab's in-page hub listens when there is no `SharedWorker`. */
   fallbackChannel: string;
@@ -37,21 +37,21 @@ export type TabApp = {
  *
  * ```ts
  * const sync = startDeviceSync({ person, viewAs, getToken: sessionToken, onReload });
- * const copy = sync.open(spec);             // { kind, name, schemaVersion, migrations } from the device entry
- * copy.subscribe((status) => …);            // waiting · connecting · catching-up · current · retrying · stopped reasons
- * copy.onChange(({ tables, version, notice }) => …); // rerun queries that read these tables; ask the object again for what `notice` names
- * await copy.query("notes.list", args);          // { local: true, value, tables, version } or { local: false, reason }
- * const stop = copy.watch(method, args, (answer) => …); // the same, again after each change to a table it read
- * const write = await copy.write("notes.add", args);      // InstantWrite: run in the copy, refused there, or not run
+ * const replica = sync.open(spec);             // { kind, name, schemaVersion, migrations } from the device entry
+ * replica.subscribe((status) => …);            // waiting · connecting · catching-up · current · retrying · stopped reasons
+ * replica.onChange(({ tables, version, notice }) => …); // rerun queries that read these tables; ask the object again for what `notice` names
+ * await replica.query("notes.list", args);          // { local: true, value, tables, version } or { local: false, reason }
+ * const stop = replica.watch(method, args, (answer) => …); // the same, again after each change to a table it read
+ * const write = await replica.write("notes.add", args);      // InstantWrite: run in the replica, refused there, or not run
  * if (write.local && "value" in write) await write.settled; // { ok: true } once a delta confirmed it, or the refusal
- * copy.close();
- * await sync.signOut();                     // deletes the person's copies, then stops
+ * replica.close();
+ * await sync.signOut();                     // deletes the person's replicas, then stops
  * ```
  *
  * - With a `SharedWorker` the hub runs there and this tab talks to it over
  *   its port; the tab also waits on the holder lock and, once it holds,
  *   starts the SQLite worker after first paint (`holder-tab.ts`).
- * - After a deploy, the build whose page was opened last gets the copies
+ * - After a deploy, the build whose page was opened last gets the replicas
  *   (`hand-over.ts`): tabs of the other build let go once no write waits,
  *   then read `waiting`, and ask the server meanwhile.
  * - Without one, the tab that takes the holder lock runs the hub itself and
@@ -60,21 +60,21 @@ export type TabApp = {
  * - Without Web Locks or workers: `unsupported`.
  * - Tokens: the hub asks this tab (`getToken`, the live client's), never
  *   reading cookies; "view as" (`viewAs`, and the token's own claims) keeps
- *   every copy in memory. `onReload` runs when an object refuses this
+ *   every replica in memory. `onReload` runs when an object refuses this
  *   code; the app's reload prompt is its caller's.
  * - **Reads**: `query` runs a client query in the holder over
- *   the copy, as the person the hub's token names, and answers local with
- *   the copy's version, or not local with why (`CopyAnswer`); the hooks then
+ *   the replica, as the person the hub's token names, and answers local with
+ *   the replica's version, or not local with why (`ReplicaAnswer`); the hooks then
  *   ask the object. Nothing is local until this tab's state is `ready` and
- *   the copy has its first snapshot. `watch` keeps one current
+ *   the replica has its first snapshot. `watch` keeps one current
  *  . A tab whose transport version isn't the hub's reads
  *   `other-build` and keeps live queries.
- * - **Instant writes**: `write` runs one of the copy's
- *   `instant` methods in the copy and hands it to the hub, which sends it to
+ * - **Instant writes**: `write` runs one of the replica's
+ *   `instant` methods in the replica and hands it to the hub, which sends it to
  *   the object; see `InstantWrite` for what the caller does with each
  *   answer. The tab keeps each write it made until it settles, and sends it
  *   again to a hub that restarted (WebKit). `pendingWrites` counts the
- *   writes waiting for the object on this tab's copies (the leave warning,
+ *   writes waiting for the object on this tab's replicas (the leave warning,
  *   shown only while `lastTab`: other tabs keep the hub and its writes),
  *   and `lost` says one is past the drop limits (the lost-connection state).
  */
@@ -82,7 +82,7 @@ export type TabApp = {
 export type DeviceSyncOptions = {
   /** The signed-in person's ID in the host application, from the session. */
   person: string;
-  /** A read-only view of another person's data: copies are never saved. */
+  /** A read-only view of another person's data: replicas are never saved. */
   viewAs: boolean;
   /** The live client's token source; null when signed out. */
   getToken(options: { forceRefresh: boolean }): Promise<string | null>;
@@ -90,12 +90,12 @@ export type DeviceSyncOptions = {
   onReload?: () => void;
   /** Something failed that may be worth reporting; the message names no rows or people. */
   onProblem?: (object: string, message: string) => void;
-  /** A copy reached a step on its way to current, at `at` ms since the epoch (`step` messages). */
+  /** A replica reached a step on its way to current, at `at` ms since the epoch (`step` messages). */
   onStep?: (object: string, step: string, at: number) => void;
   /**
-   * A copy was compared with the object's rows at the same version, where the
+   * A replica was compared with the object's rows at the same version, where the
    * object's host turned that on (`checks`). A mismatch names the table and
-   * how many rows each side holds; the copy is fetched again.
+   * how many rows each side holds; the replica is fetched again.
    */
   onChecked?: (object: string, check: CheckResult) => void;
   /** Tests and the harness: the workers to start; `sharedWorker: null` takes the path for browsers without one. */
@@ -109,11 +109,11 @@ export type DeviceSyncOptions = {
 export type DeviceSyncStatus =
   /** Connecting to the hub. */
   | "starting"
-  /** A holder is attached: copies open and sync. */
+  /** A holder is attached: replicas open and sync. */
   | "ready"
-  /** No tab of this build holds the copies: one is starting its SQLite worker, or a tab of another build holds them. Ask the server meanwhile. */
+  /** No tab of this build holds the replicas: one is starting its SQLite worker, or a tab of another build holds them. Ask the server meanwhile. */
   | "waiting"
-  /** No `SharedWorker`, and another tab holds the copies: read as today. */
+  /** No `SharedWorker`, and another tab holds the replicas: read as today. */
   | "elsewhere"
   | "unsupported"
   /** The session ended (`ended` says why); start again for the person signed in now. */
@@ -124,14 +124,14 @@ export type DeviceSyncStatus =
 
 export type DeviceSyncState = {
   status: DeviceSyncStatus;
-  /** This tab holds the copies. */
+  /** This tab holds the replicas. */
   holding: boolean;
   saved: boolean;
   fallback: string | null;
   ended: HubState["ended"];
-  /** This person's instant writes waiting for the object, on the copies this tab has open (the leave warning). */
+  /** This person's instant writes waiting for the object, on the replicas this tab has open (the leave warning). */
   pendingWrites: number;
-  /** A copy this tab has open is past the drop limits (the lost-connection state). */
+  /** A replica this tab has open is past the drop limits (the lost-connection state). */
   lost: boolean;
   /**
    * No other tab of this person talks to the hub: closing this one would
@@ -143,34 +143,34 @@ export type DeviceSyncState = {
 
 /** An instant write's outcome in this tab. */
 export type InstantWrite =
-  /** Ran in the copy and was sent (or waits for the socket). `settled` resolves once a delta's `applied` confirmed it, or the object refused it (the copy has then undone it). */
+  /** Ran in the replica and was sent (or waits for the socket). `settled` resolves once a delta's `applied` confirmed it, or the object refused it (the replica has then undone it). */
   | { local: true; value: Json; settled: Promise<{ ok: true } | { ok: false; error: WireError }> }
-  /** Refused in the copy: nothing was written or sent. */
+  /** Refused in the replica: nothing was written or sent. */
   | { local: true; error: WireError }
   /** Not run here: the tab sends it as a confirmed write instead. `lost`: past the drop limits (`WriteNotLocalReason`), the screen says the connection is lost. */
   | { local: false; reason: WriteNotLocalReason };
 
 /**
- * A commit the copy applied: its tables whose rows changed, and what the
+ * A commit the replica applied: its tables whose rows changed, and what the
  * object's commits wrote (`notice`, the deltas' `changed`; undefined when
  * anything may have changed), for reads that went to the object.
  */
-export type CopyChange = { tables: string[]; version: number | null; notice?: string[] };
+export type ReplicaChange = { tables: string[]; version: number | null; notice?: string[] };
 
-export type DeviceCopyHandle = {
+export type ReplicaHandle = {
   readonly key: string;
-  readonly status: CopyStatus;
-  subscribe(listener: (status: CopyStatus) => void): () => void;
-  onChange(listener: (change: CopyChange) => void): () => void;
+  readonly status: ReplicaStatus;
+  subscribe(listener: (status: ReplicaStatus) => void): () => void;
+  onChange(listener: (change: ReplicaChange) => void): () => void;
   /** Rows per table and the hub's state for the object (diagnostics and tests). */
-  inspect(): Promise<CopyInspection>;
-  /** Runs a client query over the copy; never rejects: trouble answers not local. */
-  query(method: string, args: Json): Promise<CopyAnswer>;
+  inspect(): Promise<ReplicaInspection>;
+  /** Runs a client query over the replica; never rejects: trouble answers not local. */
+  query(method: string, args: Json): Promise<ReplicaAnswer>;
   /** Runs the query, then again when a table it read changes; stops when the returned function is called. */
-  watch(method: string, args: Json, listener: (answer: CopyAnswer) => void): () => void;
-  /** Runs an instant write in the copy and sends it to the object; never rejects. */
+  watch(method: string, args: Json, listener: (answer: ReplicaAnswer) => void): () => void;
+  /** Runs an instant write in the replica and sends it to the object; never rejects. */
   write(method: string, args: Json): Promise<InstantWrite>;
-  /** The copy's instant methods (the device code's `CopyRunner.instant`). */
+  /** The replica's instant methods (the device code's `ReplicaRunner.instant`). */
   readonly instant: readonly string[];
   /**
    * Writes that ended without being applied while no tab waited for them: a
@@ -180,7 +180,7 @@ export type DeviceCopyHandle = {
    */
   readonly lateOutcomes: readonly LateOutcome[];
   onLateOutcomes(listener: (outcomes: readonly LateOutcome[]) => void): () => void;
-  /** The person has seen them: the copy forgets these, or all when `ids` is left out. */
+  /** The person has seen them: the replica forgets these, or all when `ids` is left out. */
   clearLateOutcomes(ids?: readonly string[]): void;
   close(): void;
 };
@@ -188,8 +188,8 @@ export type DeviceCopyHandle = {
 export type DeviceSync = {
   readonly state: DeviceSyncState;
   subscribe(listener: (state: DeviceSyncState) => void): () => void;
-  open(object: DeviceObjectSpec): DeviceCopyHandle;
-  /** Deletes the person's copies on this device, then stops. */
+  open(object: DeviceObjectSpec): ReplicaHandle;
+  /** Deletes the person's replicas on this device, then stops. */
   signOut(): Promise<"holder" | "folder" | "later">;
   stop(): Promise<void>;
   /**
@@ -199,7 +199,7 @@ export type DeviceSync = {
    * from this tab, the object isn't open or its link stopped): the client
    * opens its own socket then.
    */
-  liveSocket(object: CopyObject, handlers: SocketHandlers): Promise<LinkSocket | null>;
+  liveSocket(object: ReplicaObject, handlers: SocketHandlers): Promise<LinkSocket | null>;
 };
 
 export function startDeviceSync(options: DeviceSyncOptions, app: TabApp): DeviceSync {
@@ -213,10 +213,10 @@ const MAX_UNANSWERED = 50;
 type Entry = {
   spec: DeviceObjectSpec;
   refs: number;
-  status: CopyStatus;
-  statusListeners: Set<(status: CopyStatus) => void>;
-  changeListeners: Set<(change: CopyChange) => void>;
-  /** Queries waiting on the hub, ended as `unavailable` once the copy is marked stalled. */
+  status: ReplicaStatus;
+  statusListeners: Set<(status: ReplicaStatus) => void>;
+  changeListeners: Set<(change: ReplicaChange) => void>;
+  /** Queries waiting on the hub, ended as `unavailable` once the replica is marked stalled. */
   stallWaiters: Set<() => void>;
   /** The hub's count of writes waiting for this object, and whether they are past the drop limits. */
   writes: { pending: number; lost: boolean };
@@ -232,9 +232,9 @@ type MadeWrite = { key: string; write: TabWrite & { now: number }; resolve(outco
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-const WAITING: CopyStatus = { phase: "waiting", version: null };
-/** What a read of a stalled copy answers: the object's turn. */
-const STALLED: CopyAnswer = { local: false, reason: "unavailable" };
+const WAITING: ReplicaStatus = { phase: "waiting", version: null };
+/** What a read of a stalled replica answers: the object's turn. */
+const STALLED: ReplicaAnswer = { local: false, reason: "unavailable" };
 const NO_INSTANT: readonly string[] = [];
 const RELEASE_ANSWER_MS = 2_000;
 /** Without a shared worker, how long a live socket waits to see whether this tab becomes the one running the hub. */
@@ -279,7 +279,7 @@ class TabSync implements DeviceSync {
   /** The last hold letting go after a hand-over, for `stop` to wait on. */
   #lettingGo: Promise<unknown> = Promise.resolve();
   #handOver: HandOver | null = null;
-  /** This tab's SQLite worker didn't start: it neither waits for the holder lock nor asks for the copies. */
+  /** This tab's SQLite worker didn't start: it neither waits for the holder lock nor asks for the replicas. */
   #cantHold = false;
   #hub: TabHub | null = null;
   #fallbackChannel: BroadcastChannel | null = null;
@@ -305,7 +305,7 @@ class TabSync implements DeviceSync {
     return () => this.#stateListeners.delete(listener);
   }
 
-  open(spec: DeviceObjectSpec): DeviceCopyHandle {
+  open(spec: DeviceObjectSpec): ReplicaHandle {
     const key = objectKeyOf(spec);
     let entry = this.#entries.get(key);
     if (!entry) {
@@ -350,19 +350,19 @@ class TabSync implements DeviceSync {
         const gone = ids ?? held.late.map((outcome) => outcome.id);
         if (gone.length) this.#send({ t: "late-clear", object: { kind: spec.kind, name: spec.name }, ids: [...gone] });
       },
-      inspect: () => this.#call<CopyInspection>({ op: "inspect", object: { kind: spec.kind, name: spec.name } }),
+      inspect: () => this.#call<ReplicaInspection>({ op: "inspect", object: { kind: spec.kind, name: spec.name } }),
       query: (method, args) => this.#query(held, method, args),
       watch: (method, args, listener) =>
-        watchCopy(
+        watchReplica(
           {
             run: () => this.#query(held, method, args),
             onChange: (onTables) => {
-              const changed = (change: CopyChange) => onTables(change.tables);
+              const changed = (change: ReplicaChange) => onTables(change.tables);
               held.changeListeners.add(changed);
               return () => held.changeListeners.delete(changed);
             },
             onStatus: (onStatus) => {
-              const statusChanged = (status: CopyStatus) => onStatus(status.phase === "stalled");
+              const statusChanged = (status: ReplicaStatus) => onStatus(status.phase === "stalled");
               const stateChanged = () => onStatus(false);
               held.statusListeners.add(statusChanged);
               this.#stateListeners.add(stateChanged);
@@ -388,7 +388,7 @@ class TabSync implements DeviceSync {
   }
 
   async signOut(): Promise<"holder" | "folder" | "later"> {
-    const result = await this.#app.signOuts.signOutDeviceCopies(this.#options.person, this.#port);
+    const result = await this.#app.signOuts.signOutReplicas(this.#options.person, this.#port);
     await this.stop();
     return result;
   }
@@ -417,7 +417,7 @@ class TabSync implements DeviceSync {
 
   // ---- Live sockets ---------------------------------------------------------------
 
-  async liveSocket(object: CopyObject, handlers: SocketHandlers): Promise<LinkSocket | null> {
+  async liveSocket(object: ReplicaObject, handlers: SocketHandlers): Promise<LinkSocket | null> {
     if (!(await this.#carries()) || !this.#entries.has(objectKeyOf(object))) return null;
     const channel = this.#nextChannel++;
     return new Promise((resolve) => {
@@ -513,9 +513,9 @@ class TabSync implements DeviceSync {
     }
     this.#update();
     await (this.#options.afterFirstPaint ?? afterFirstPaint)();
-    // A tab the hub can't talk to mustn't hold the copies the hub's own tabs wait for.
+    // A tab the hub can't talk to mustn't hold the replicas the hub's own tabs wait for.
     if (this.#stopped || this.#state.status === "other-build") return;
-    this.#hold = this.#holdCopies(locks);
+    this.#hold = this.#holdReplicas(locks);
     // Without a shared worker each tab has a hub of its own, whatever its build.
     if (!this.#shared) return;
     this.#handOver = new HandOver({
@@ -528,8 +528,8 @@ class TabSync implements DeviceSync {
     this.#watchHandOver();
   }
 
-  #holdCopies(locks: LockManager): Hold {
-    const hold = holdCopies({
+  #holdReplicas(locks: LockManager): Hold {
+    const hold = holdReplicas({
       lock: this.#app.holderLock,
       locks,
       createWorker: this.#options.workers?.sqliteWorker ?? this.#app.createSqliteWorker,
@@ -549,7 +549,7 @@ class TabSync implements DeviceSync {
     return hold;
   }
 
-  /** This tab asks other builds for the copies while its hub has no holder and it waits for the lock. */
+  /** This tab asks other builds for the replicas while its hub has no holder and it waits for the lock. */
   #watchHandOver() {
     if (this.#handOver) this.#handOver.waiting = this.#state.status === "waiting" && !this.#holding && this.#hold !== null && !this.#cantHold;
   }
@@ -572,7 +572,7 @@ class TabSync implements DeviceSync {
   #queueAgain() {
     if (!this.#hold || !this.#locks || this.#stopped || this.#cantHold) return;
     const before = this.#hold;
-    this.#hold = this.#holdCopies(this.#locks);
+    this.#hold = this.#holdReplicas(this.#locks);
     this.#lettingGo = Promise.all([this.#lettingGo, before.stop()]);
   }
 
@@ -621,7 +621,7 @@ class TabSync implements DeviceSync {
     this.#closeChannels(1006, "hub restarted");
   }
 
-  /** Tells the hub which writes this tab got no answer to. Told again to each new hub, since the one that hears may not be the one that opens the copy. */
+  /** Tells the hub which writes this tab got no answer to. Told again to each new hub, since the one that hears may not be the one that opens the replica. */
   #forgetUnanswered() {
     const byObject = new Map<string, string[]>();
     for (const [id, key] of this.#unanswered) byObject.set(key, [...(byObject.get(key) ?? []), id]);
@@ -633,7 +633,7 @@ class TabSync implements DeviceSync {
     for (const id of [...this.#unanswered.keys()].slice(0, Math.max(0, this.#unanswered.size - MAX_UNANSWERED))) this.#unanswered.delete(id);
   }
 
-  /** A new hub doesn't know this tab's waiting writes: they go again under their first IDs and `now`, and the copies if this tab holds them. */
+  /** A new hub doesn't know this tab's waiting writes: they go again under their first IDs and `now`, and the replicas if this tab holds them. */
   #handBack() {
     this.#forgetUnanswered();
     for (const made of this.#made.values()) {
@@ -687,7 +687,7 @@ class TabSync implements DeviceSync {
     });
   }
 
-  /** Other tabs ask the holding tab's hub to delete a person's copies over a broadcast channel. */
+  /** Other tabs ask the holding tab's hub to delete a person's replicas over a broadcast channel. */
   #listenForSignOuts(hub: TabHub) {
     if (typeof BroadcastChannel === "undefined") return;
     const channel = new BroadcastChannel(this.#app.fallbackChannel);
@@ -742,7 +742,7 @@ class TabSync implements DeviceSync {
       }
       case "changed": {
         const entry = this.#entries.get(message.object);
-        const change: CopyChange = message.notice
+        const change: ReplicaChange = message.notice
           ? { tables: message.tables, version: message.version, notice: message.notice }
           : { tables: message.tables, version: message.version };
         for (const listener of [...(entry?.changeListeners ?? [])]) listener(change);
@@ -822,19 +822,19 @@ class TabSync implements DeviceSync {
     }
   }
 
-  /** A query over the entry's copy; not ready without a holder or a snapshot, unavailable when the hub fails. */
-  async #query(entry: Entry, method: string, args: Json): Promise<CopyAnswer> {
+  /** A query over the entry's replica; not ready without a holder or a snapshot, unavailable when the hub fails. */
+  async #query(entry: Entry, method: string, args: Json): Promise<ReplicaAnswer> {
     if (this.#state.status !== "ready" || entry.status.version === null || this.#entries.get(objectKeyOf(entry.spec)) !== entry)
       return { local: false, reason: "not-ready" };
     if (entry.status.phase === "stalled") return STALLED;
-    // A query the frozen holder never answers ends when the copy is marked stalled, so the read can go to the object.
+    // A query the frozen holder never answers ends when the replica is marked stalled, so the read can go to the object.
     let stalled = () => {};
-    const whenStalled = new Promise<CopyAnswer>((resolve) => {
+    const whenStalled = new Promise<ReplicaAnswer>((resolve) => {
       stalled = () => resolve(STALLED);
       entry.stallWaiters.add(stalled);
     });
     try {
-      return await Promise.race([this.#call<CopyAnswer>({ op: "query", object: { kind: entry.spec.kind, name: entry.spec.name }, method, args }), whenStalled]);
+      return await Promise.race([this.#call<ReplicaAnswer>({ op: "query", object: { kind: entry.spec.kind, name: entry.spec.name }, method, args }), whenStalled]);
     } catch {
       return { local: false, reason: "unavailable" };
     } finally {
@@ -842,7 +842,7 @@ class TabSync implements DeviceSync {
     }
   }
 
-  /** An instant write over the entry's copy; trouble answers not local, so the caller sends it as a confirmed write. */
+  /** An instant write over the entry's replica; trouble answers not local, so the caller sends it as a confirmed write. */
   async #write(entry: Entry, method: string, args: Json): Promise<InstantWrite> {
     const key = objectKeyOf(entry.spec);
     if (!(entry.spec.instant ?? NO_INSTANT).includes(method)) return { local: false, reason: "no-method" };
@@ -853,7 +853,7 @@ class TabSync implements DeviceSync {
     try {
       answer = await this.#call<WriteAnswer>({ op: "write", object: { kind: entry.spec.kind, name: entry.spec.name }, write });
     } catch {
-      // The hub went before it answered. The copy may have saved the write: the caller sends it another way, so no hub may send it too.
+      // The hub went before it answered. The replica may have saved the write: the caller sends it another way, so no hub may send it too.
       this.#unanswered.set(write.id, key);
       this.#forgetUnanswered();
       return { local: false, reason: "unavailable" };

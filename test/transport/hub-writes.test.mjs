@@ -4,7 +4,7 @@ import { runner, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
 import { boardSpec, OTHER, PERSON, tabSync, until } from "../support/transport/test-hub.mjs";
 
-// Instant writes through the hub: a tab's write runs in the holder's copy,
+// Instant writes through the hub: a tab's write runs in the holder's replica,
 // waits in the object's link, goes out as `mut` and settles from the
 // object's deltas, answers and refusals, across lost replies, drops,
 // hand-overs and the drop limits. Real holders on real SQLite WebAssembly
@@ -24,7 +24,7 @@ const objectBodies = () => [...f.board.cards.values()].map((row) => [row[0], row
 const fakeClock = () => vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1 });
 
 describe("an instant write", () => {
-  it("runs in the copy, goes out with the device's clock, and a delta confirms it in place", async () => {
+  it("runs in the replica, goes out with the device's clock, and a delta confirms it in place", async () => {
     f.board.clockAhead = 60_000;
     const on = await f.ready();
     const answer = await on.write("cards.setBody", { id: "a", body: "house!" }, "w1");
@@ -46,7 +46,7 @@ describe("an instant write", () => {
     expect(on.changes().filter((change) => change.version === 2)).toEqual([{ t: "changed", object: "board/home", tables: [], version: 2, notice: ["cards"] }]);
   });
 
-  it("refused in the copy, or not runnable there, is never sent", async () => {
+  it("refused in the replica, or not runnable there, is never sent", async () => {
     const on = await f.ready();
     expect(await on.write("cards.setBody", { id: "c", body: "cat!" })).toMatchObject({ local: true, error: { code: "forbidden" } });
     expect(await on.write("cards.add", { id: "x", body: "new" })).toEqual({ local: false, reason: "no-method" });
@@ -55,7 +55,7 @@ describe("an instant write", () => {
     expect(f.muts()).toEqual([]);
   });
 
-  it("isn't ready before the copy has rows", async () => {
+  it("isn't ready before the replica has rows", async () => {
     const on = f.tab();
     on.open();
     expect(await on.write("cards.setBody", { id: "a", body: "house!" })).toEqual({ local: false, reason: "not-ready" });
@@ -74,7 +74,7 @@ describe("the object's answers", () => {
     expect(on.late() ?? []).toEqual([]);
   });
 
-  it("doesn't send a refused write again on a new socket while the copy still has to undo it", async () => {
+  it("doesn't send a refused write again on a new socket while the replica still has to undo it", async () => {
     const holder = f.holder();
     const on = f.tab();
     f.hold(on, holder);
@@ -144,7 +144,7 @@ describe("the object's answers", () => {
 });
 
 describe("a drop", () => {
-  it("keeps writes in the copy and sends them on reconnect, in order, under their first IDs", async () => {
+  it("keeps writes in the replica and sends them on reconnect, in order, under their first IDs", async () => {
     const on = await f.ready();
     const back = f.drop();
     await until(() => expect(on.status()?.phase).toBe("retrying"));
@@ -188,7 +188,7 @@ describe("a drop", () => {
 });
 
 describe("a hand-over", () => {
-  it("runs the pending writes again in the next holder's copy, before it reads", async () => {
+  it("runs the pending writes again in the next holder's replica, before it reads", async () => {
     const first = f.tab();
     const second = f.tab();
     f.hold(first);
@@ -213,7 +213,7 @@ describe("a hand-over", () => {
 });
 
 describe("writes that outlive their tab", () => {
-  /** One tab holds the copies with nothing open; another opens the board and writes. */
+  /** One tab holds the replicas with nothing open; another opens the board and writes. */
   async function writer() {
     f.hold(f.tab());
     const on = f.tab();
@@ -288,7 +288,7 @@ describe("writes that outlive their tab", () => {
     return { on, back };
   }
 
-  it("wait as long as the device is offline in a saved copy, and go when the object is back", async () => {
+  it("wait as long as the device is offline in a saved replica, and go when the object is back", async () => {
     const { on, back } = await offlineWriter();
     on.close();
     await vi.advanceTimersByTimeAsync(20 * 60_000);
@@ -302,7 +302,7 @@ describe("writes that outlive their tab", () => {
     await until(() => expect(f.server.openSockets(f.board)).toHaveLength(0));
   });
 
-  it("wait in a saved copy past the host's count too: only new ones are refused", async () => {
+  it("wait in a saved replica past the host's count too: only new ones are refused", async () => {
     const { on, back } = await offlineWriter({ savedWrites: { maxWaiting: 1 } });
     expect(await on.write("cards.setBody", { id: "b", body: "car!" }, "w2")).toEqual({ local: false, reason: "lost" });
     on.close();
@@ -327,7 +327,7 @@ describe("writes that outlive their tab", () => {
 });
 
 describe("a hub that restarted while the device was offline", () => {
-  it("doesn't give the connection up after two minutes once a saved copy is open", async () => {
+  it("doesn't give the connection up after two minutes once a saved replica is open", async () => {
     const first = f.tab();
     const holder = f.hold(first);
     first.open();
@@ -339,7 +339,7 @@ describe("a hub that restarted while the device was offline", () => {
     f.restart({ online: () => false });
     const on = f.tab();
     on.open();
-    // The tab hands its write over before any tab holds the copies.
+    // The tab hands its write over before any tab holds the replicas.
     on.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "house!" }, now: Date.now() } });
     await until(() => expect(on.writes()).toMatchObject({ pending: 1 }));
     await vi.advanceTimersByTimeAsync(30_000);
@@ -350,7 +350,7 @@ describe("a hub that restarted while the device was offline", () => {
     expect(await on.write("cards.setBody", { id: "b", body: "car!" }, "w2")).toMatchObject({ local: true });
   });
 
-  it("takes the connection as lost again only while no saved copy is open", async () => {
+  it("takes the connection as lost again only while no saved replica is open", async () => {
     f.server.objects.delete(f.board.path);
     fakeClock();
     f.restart({ online: () => false });
@@ -366,30 +366,30 @@ describe("a hub that restarted while the device was offline", () => {
 });
 
 describe("the tab API", () => {
-  it("writes in the copy, counts waiting writes for the leave warning, and settles", async () => {
+  it("writes in the replica, counts waiting writes for the leave warning, and settles", async () => {
     f.hold(f.tab());
     const sync = tabSync(f.hub, f.ports);
-    const copy = sync.open({ ...boardSpec(), instant: runner.instant });
-    expect(copy.instant).toEqual(["cards.create", "cards.setBody", "comments.write"]);
-    await until(() => expect(copy.status).toEqual({ phase: "current", version: 1 }));
+    const replica = sync.open({ ...boardSpec(), instant: runner.instant });
+    expect(replica.instant).toEqual(["cards.create", "cards.setBody", "comments.write"]);
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: 1 }));
 
     f.board.holdMutations = true;
-    const written = await copy.write("cards.setBody", { id: "a", body: "house!" });
+    const written = await replica.write("cards.setBody", { id: "a", body: "house!" });
     if (!written.local || !("value" in written)) throw new Error(`Not written: ${JSON.stringify(written)}`);
     expect(written.value).toMatchObject({ id: "a", body: "house!" });
-    expect(await copy.query("cards.get", { id: "a" })).toMatchObject({ local: true, value: { body: "house!" } });
+    expect(await replica.query("cards.get", { id: "a" })).toMatchObject({ local: true, value: { body: "house!" } });
     await until(() => expect(sync.state).toMatchObject({ pendingWrites: 1, lost: false }));
     f.board.release();
     expect(await written.settled).toEqual({ ok: true });
     await until(() => expect(sync.state.pendingWrites).toBe(0));
 
     f.board.refuse.add("cards.setBody");
-    const refused = await copy.write("cards.setBody", { id: "b", body: "car!" });
+    const refused = await replica.write("cards.setBody", { id: "b", body: "car!" });
     if (!refused.local || !("value" in refused)) throw new Error("Not written");
     expect(await refused.settled).toEqual({ ok: false, error: { code: "forbidden" } });
-    expect(await copy.query("cards.get", { id: "b" })).toMatchObject({ local: true, value: { body: "car" } });
+    expect(await replica.query("cards.get", { id: "b" })).toMatchObject({ local: true, value: { body: "car" } });
     // The tab heard of it: it isn't listed as late.
-    expect(copy.lateOutcomes).toEqual([]);
+    expect(replica.lateOutcomes).toEqual([]);
     await sync.stop();
   });
 });

@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { diskFiles, label, migrations, READER_CARD_COLUMNS, rowsOf, SCHEMA } from "../support/copies.mjs";
+import { diskFiles, label, migrations, READER_CARD_COLUMNS, rowsOf, SCHEMA } from "../support/replicas.mjs";
 import { cardsRunner as runner, loadSqlite, MIA, storeConfig } from "../support/replica/cards.mjs";
 
 // The replica file format and a scripted session, recorded: this fails when
@@ -28,7 +28,7 @@ import { cardsRunner as runner, loadSqlite, MIA, storeConfig } from "../support/
 const RECORD = process.env.ROWTIDE_RECORD;
 const OLD_SRC = process.env.ROWTIDE_SRC;
 const engine = OLD_SRC ? await import(pathToFileURL(`${OLD_SRC}/browser/index.ts`).href) : await import("../../src/browser/index.ts");
-const { COPY_FORMAT, CopyStore, CopyWrites } = engine;
+const { REPLICA_FORMAT, ReplicaStore, ReplicaWrites } = engine;
 
 const here = new URL(".", import.meta.url);
 const recorded = (name) => readFileSync(new URL(name, here));
@@ -69,9 +69,9 @@ const messages = {
 };
 
 async function open(disk) {
-  const store = await CopyStore.open({ mode: "saved", files: disk.files, sqlite3: await loadSqlite(), now: () => now }, storeConfig);
+  const store = await ReplicaStore.open({ mode: "saved", files: disk.files, sqlite3: await loadSqlite(), now: () => now }, storeConfig);
   try {
-    return { store, copy: await store.openCopy(input) };
+    return { store, replica: await store.openReplica(input) };
   } catch (error) {
     store.close();
     throw error;
@@ -80,10 +80,10 @@ async function open(disk) {
 
 /** A replica holding the snapshot, closed: the file the session starts from. */
 async function seed(disk) {
-  const { store, copy } = await open(disk);
+  const { store, replica } = await open(disk);
   try {
-    expect(copy.syncMessage()).toEqual({ t: "sync", protocol: 1, schema: SCHEMA, version: null });
-    expect(copy.applySnapshot(messages.snapshot).status).toBe("applied");
+    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 1, schema: SCHEMA, version: null });
+    expect(replica.applySnapshot(messages.snapshot).status).toBe("applied");
   } finally {
     store.close();
   }
@@ -100,29 +100,29 @@ async function replay(disk, interrupt) {
   const reconnect = async () => {
     session.store.close();
     session = await open(disk);
-    expect(session.copy.syncMessage()).toEqual(resume);
+    expect(session.replica.syncMessage()).toEqual(resume);
   };
   try {
-    expect(session.copy.syncMessage()).toEqual(resume);
-    expect(rowsOf(session.copy.db, "cards")).toEqual([["a", person, "house", null, 0, ""]]);
+    expect(session.replica.syncMessage()).toEqual(resume);
+    expect(rowsOf(session.replica.db, "cards")).toEqual([["a", person, "house", null, 0, ""]]);
     if (interrupt) {
-      expect(session.copy.applyDelta(messages.first).status).toBe("applied");
-      expect(session.copy.savedVersion).toBe(1);
+      expect(session.replica.applyDelta(messages.first).status).toBe("applied");
+      expect(session.replica.savedVersion).toBe(1);
       await reconnect();
     }
     for (let attempt = 0; attempt <= (interrupt ? 1 : 0); attempt++) {
-      const { copy } = session;
-      expect(copy.applyDelta(messages.first).status).toBe("applied");
-      expect(copy.applyDelta(messages.tail).status).toBe("applied");
-      expect(copy.applyVisible(messages.visible)).toMatchObject({ rows: [{ t: "rows", table: "cards", ids: ["d"] }] });
-      expect([copy.pending, copy.savedVersion]).toEqual([1, 1]);
+      const { replica } = session;
+      expect(replica.applyDelta(messages.first).status).toBe("applied");
+      expect(replica.applyDelta(messages.tail).status).toBe("applied");
+      expect(replica.applyVisible(messages.visible)).toMatchObject({ rows: [{ t: "rows", table: "cards", ids: ["d"] }] });
+      expect([replica.pending, replica.savedVersion]).toEqual([1, 1]);
       if (interrupt && attempt === 0) await reconnect();
     }
-    const { copy } = session;
-    expect(copy.applyDelta(messages.answer).status).toBe("applied");
-    expect(copy.pending).toBe(0);
-    const writes = new CopyWrites(copy);
-    const state = () => ({ rows: rowsOf(copy.db, "cards"), version: copy.version, saved: copy.savedVersion, pending: writes.ids, undo: copy.undo.writes() });
+    const { replica } = session;
+    expect(replica.applyDelta(messages.answer).status).toBe("applied");
+    expect(replica.pending).toBe(0);
+    const writes = new ReplicaWrites(replica);
+    const state = () => ({ rows: rowsOf(replica.db, "cards"), version: replica.version, saved: replica.savedVersion, pending: writes.ids, undo: replica.undo.writes() });
     expect(writes.write(runner, messages.edit)).toMatchObject({ local: true, value: { id: "a", body: "house!", changedAt: now } });
     const local = state();
     const remote = writes.drain(runner, [messages.remote]);
@@ -132,7 +132,7 @@ async function replay(disk, interrupt) {
     expect(writes.write(runner, messages.wrong)).toMatchObject({ local: true });
     const refusal = writes.drain(runner, [messages.refused]);
     const final = state();
-    return { local, remote, rebased, confirmation, refusal, final, resume: copy.syncMessage(), format: copy.db.selectValue("PRAGMA user_version") };
+    return { local, remote, rebased, confirmation, refusal, final, resume: replica.syncMessage(), format: replica.db.selectValue("PRAGMA user_version") };
   } finally {
     session.store.close();
   }
@@ -147,7 +147,7 @@ function record(sqlite) {
     // Another release's source only writes its file: the trace is today's.
     if (OLD_SRC) return;
     const trace = await replay(disk, false);
-    writeFileSync(`${RECORD}.json`, JSON.stringify({ format: COPY_FORMAT, path, messages, trace }, null, 2) + "\n", { flag: "wx" });
+    writeFileSync(`${RECORD}.json`, JSON.stringify({ format: REPLICA_FORMAT, path, messages, trace }, null, 2) + "\n", { flag: "wx" });
   };
 }
 
@@ -157,7 +157,7 @@ if (RECORD) {
   const baseline = JSON.parse(recorded("baseline-format3.json"));
 
   it("keeps the recorded format, session and trace", async () => {
-    expect(COPY_FORMAT).toBe(baseline.format);
+    expect(REPLICA_FORMAT).toBe(baseline.format);
     expect(JSON.parse(JSON.stringify(messages))).toEqual(baseline.messages);
     const fresh = diskFiles(await loadSqlite());
     const [path] = await seed(fresh);

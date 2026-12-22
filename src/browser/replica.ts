@@ -5,22 +5,22 @@ import {
   SYNC_PROTOCOL,
   type CheckMessage,
   type Clock,
-  type CopyMigrations,
-  type CopyObject,
+  type ReplicaMigrations,
+  type ReplicaObject,
   type DeltaMessage,
   type RowsMessage,
   type SyncMessage,
-  type SyncSnapshot as CopySnapshot,
+  type SyncSnapshot as ReplicaSnapshot,
   type SyncTableChanges,
   type VisibleMessage,
 } from "../core/index.js";
-import { quote, readShape, TableWriter, userTables, type TableShape } from "./copy-tables.js";
+import { quote, readShape, TableWriter, userTables, type TableShape } from "./replica-tables.js";
 import { addClockOffset, installSavedWrites, SavedWrites } from "./saved-writes.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
 import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
 
 /**
- * One person's copy of one object:
+ * One person's replica of one object:
  * the object's tables, made by its migrations, and a header row in `_copy`.
  * It applies the object's sync messages, each in one transaction that also
  * saves the version a later `sync` resumes from. Messages come from the
@@ -31,7 +31,7 @@ import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
  *   compare it with a loader's first result.
  * - `savedVersion`: what the next `sync` sends, saved in `_copy`. It trails
  *   `version`: an object sends a commit's `delta` and then `visible` for
- *   tables depending on what it wrote, and a copy that saved the delta's
+ *   tables depending on what it wrote, and a replica that saved the delta's
  *   version and closed before the `visible` would never be sent it again.
  *   So the saved version is the `from` of the last delta that moved the
  *   version (all of that commit's messages came before it), and it stays
@@ -42,15 +42,15 @@ import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
  *   they are now, removals of rows not held are ignored.
  */
 
-export type { CopyMigrations, CopyObject, CopySnapshot, DeltaMessage, RowsMessage, SyncMessage, VisibleMessage };
+export type { ReplicaMigrations, ReplicaObject, ReplicaSnapshot, DeltaMessage, RowsMessage, SyncMessage, VisibleMessage };
 
-export type CopyHeader = {
+export type ReplicaHeader = {
   person: string;
   /** `<kind>/<name>`. */
   object: string;
   /** The schema version of the code that built the tables (`syncSchemaVersion`). */
   schemaVersion: string;
-  /** The rows' label, `<schema version>:<role>` (`syncCopySchema`), or null before the first snapshot. */
+  /** The rows' label, `<schema version>:<role>` (`syncReplicaSchema`), or null before the first snapshot. */
   label: string | null;
   /** The saved version; null before the first snapshot. */
   version: number | null;
@@ -60,13 +60,13 @@ export type CopyHeader = {
 
 export type SnapshotResult =
   | { status: "applied"; version: number; tables: string[] }
-  /** The snapshot was built for other code: the copy is emptied and needs a reload or a newer object. */
+  /** The snapshot was built for other code: the replica is emptied and needs a reload or a newer object. */
   | { status: "schema-mismatch"; schema: string; expected: string };
 
 export type DeltaResult =
   /** `applied`: the person's mutation IDs the delta contains; `tables`: tables whose rows changed. */
   | { status: "applied"; applied: string[]; version: number; tables: string[] }
-  /** Not applied: the delta doesn't start at the copy's version. Send `syncMessage()` again. */
+  /** Not applied: the delta doesn't start at the replica's version. Send `syncMessage()` again. */
   | { status: "out-of-step"; from: number; expected: number | null };
 
 /** A table whose rows aren't the object's, and how many each holds: never which. */
@@ -74,17 +74,17 @@ export type CheckMismatch = { table: string; server: number; replica: number };
 export type CheckResult = { version: number; mismatches: CheckMismatch[] };
 
 export type VisibleResult =
-  /** `rows`: the `rows` messages to send for rows the copy lacks or holds older. */
+  /** `rows`: the `rows` messages to send for rows the replica lacks or holds older. */
   { status: "applied"; version: number; tables: string[]; rows: RowsMessage[] } | { status: "out-of-step"; version: number; expected: number | null };
 
 /**
- * The copy's own layout (`_copy`, `_undo`, `_undo_state`, the undo triggers,
- * and since 3 `_pending` and `_pending_ended`, `saved-writes.ts`). A copy of
- * layout 2 is upgraded in place when it opens (`upgradeCopy`); one of any
+ * The replica's own layout (`_copy`, `_undo`, `_undo_state`, the undo triggers,
+ * and since 3 `_pending` and `_pending_ended`, `saved-writes.ts`). A replica of
+ * layout 2 is upgraded in place when it opens (`upgradeReplica`); one of any
  * other layout is rebuilt. A column that code of the same layout can do
  * without (`_pending.clock_offset`) is added without a new number.
  */
-export const COPY_FORMAT = 3;
+export const REPLICA_FORMAT = 3;
 /** The layout before saved writes: the same tables without them. */
 const UPGRADABLE_FORMAT = 2;
 
@@ -99,29 +99,29 @@ const HEADER_TABLE = `CREATE TABLE _copy (
   used_at INTEGER NOT NULL
 )`;
 
-export const objectKey = (object: CopyObject) => `${object.kind}/${object.name}`;
+export const objectKey = (object: ReplicaObject) => `${object.kind}/${object.name}`;
 
-/** The schema version in a label (`syncCopySchema`: the role, after the last colon, has none). */
+/** The schema version in a label (`syncReplicaSchema`: the role, after the last colon, has none). */
 export function labelSchemaVersion(label: string): string {
   const at = label.lastIndexOf(":");
   return at < 0 ? label : label.slice(0, at);
 }
 
-/** Brings a copy of the layout before saved writes up to this one, in one transaction, and adds what this layout gained since; other layouts are left as they are. */
-export function upgradeCopy(db: Database) {
+/** Brings a replica of the layout before saved writes up to this one, in one transaction, and adds what this layout gained since; other layouts are left as they are. */
+export function upgradeReplica(db: Database) {
   const format = Number(db.selectValue("PRAGMA user_version"));
-  if (format === COPY_FORMAT) return addClockOffset(db);
+  if (format === REPLICA_FORMAT) return addClockOffset(db);
   if (format !== UPGRADABLE_FORMAT) return;
   db.transaction(() => {
     installSavedWrites(db);
-    db.exec(`PRAGMA user_version = ${COPY_FORMAT}`);
+    db.exec(`PRAGMA user_version = ${REPLICA_FORMAT}`);
   });
 }
 
-/** The copy's header, or null when the database isn't a copy of this layout or of the one it upgrades from. */
-export function readHeader(db: Database): CopyHeader | null {
+/** The replica's header, or null when the database isn't a replica of this layout or of the one it upgrades from. */
+export function readHeader(db: Database): ReplicaHeader | null {
   const format = Number(db.selectValue("PRAGMA user_version"));
-  if (format !== COPY_FORMAT && format !== UPGRADABLE_FORMAT) return null;
+  if (format !== REPLICA_FORMAT && format !== UPGRADABLE_FORMAT) return null;
   const row = db.selectObject("SELECT person, object, schema_version, label, version, created_at, used_at FROM _copy WHERE id = 1") as
     | { person: string; object: string; schema_version: string; label: string | null; version: number | null; created_at: number; used_at: number }
     | undefined;
@@ -140,36 +140,36 @@ export function readHeader(db: Database): CopyHeader | null {
 /** The comment that marks a migration statement for objects alone. */
 export const OBJECT_ONLY = "-- objects only";
 
-export class CopyMigrationError extends Error {
+export class ReplicaMigrationError extends Error {
   constructor(
     readonly tag: string,
     cause: unknown,
   ) {
-    super(`Migration ${tag} failed on a device copy: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
-    this.name = "CopyMigrationError";
+    super(`Migration ${tag} failed on a replica: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = "ReplicaMigrationError";
   }
 }
 
 /**
- * Builds a copy in an empty database, in one transaction: the object's
+ * Builds a replica in an empty database, in one transaction: the object's
  * migrations make its tables, then the undo log with a trigger set per table
- * (`undo-log.ts`), then the header. Migrations run only here: a copy built
+ * (`undo-log.ts`), then the header. Migrations run only here: a replica built
  * by other code is deleted and built again, never migrated.
  *
  * A statement marked `OBJECT_ONLY` writes to a table only objects have (a
  * job in `_jobs`, say) and is left out here.
  */
-export function createCopy(db: Database, header: Omit<CopyHeader, "label" | "version" | "usedAt">, migrations: CopyMigrations) {
+export function createReplica(db: Database, header: Omit<ReplicaHeader, "label" | "version" | "usedAt">, migrations: ReplicaMigrations) {
   db.transaction(() => {
     for (const entry of migrations.journal.entries) {
       const text = migrations.migrations[`m${String(entry.idx).padStart(4, "0")}`];
-      if (text === undefined) throw new CopyMigrationError(entry.tag, new Error("missing from the bundle"));
+      if (text === undefined) throw new ReplicaMigrationError(entry.tag, new Error("missing from the bundle"));
       try {
         for (const statement of text.split("--> statement-breakpoint")) {
           if (statement.trim() && !statement.includes(OBJECT_ONLY)) db.exec(statement);
         }
       } catch (error) {
-        throw new CopyMigrationError(entry.tag, error);
+        throw new ReplicaMigrationError(entry.tag, error);
       }
     }
     installUndoLog(db, (table) => readShape(db, table));
@@ -179,26 +179,26 @@ export function createCopy(db: Database, header: Omit<CopyHeader, "label" | "ver
       sql: "INSERT INTO _copy (id, person, object, schema_version, label, version, created_at, used_at) VALUES (1, ?, ?, ?, NULL, NULL, ?, ?)",
       bind: [header.person, header.object, header.schemaVersion, header.createdAt, header.createdAt],
     });
-    db.exec(`PRAGMA user_version = ${COPY_FORMAT}`);
+    db.exec(`PRAGMA user_version = ${REPLICA_FORMAT}`);
   });
 }
 
-export type DeviceCopyOptions = {
+export type ReplicaOptions = {
   path: string;
-  header: CopyHeader;
+  header: ReplicaHeader;
   now: Clock;
-  /** Called once when the copy closes (the store forgets it and closes the file). */
-  onClose: (copy: DeviceCopy) => void;
+  /** Called once when the replica closes (the store forgets it and closes the file). */
+  onClose: (replica: Replica) => void;
 };
 
-export class CopyClosedError extends Error {
+export class ReplicaClosedError extends Error {
   constructor() {
-    super("The device copy is closed");
-    this.name = "CopyClosedError";
+    super("The replica is closed");
+    this.name = "ReplicaClosedError";
   }
 }
 
-export class DeviceCopy {
+export class Replica {
   readonly db: Database;
   readonly path: string;
   readonly person: string;
@@ -207,7 +207,7 @@ export class DeviceCopy {
   readonly createdAt: number;
   readonly #sqlite3: Sqlite3Static;
   readonly #now: Clock;
-  readonly #onClose: (copy: DeviceCopy) => void;
+  readonly #onClose: (replica: Replica) => void;
   #label: string | null;
   #saved: number | null;
   /** The last version received: what the rows show. */
@@ -224,7 +224,7 @@ export class DeviceCopy {
   #savedWrites: SavedWrites | null = null;
   #closed = false;
 
-  constructor(sqlite3: Sqlite3Static, db: Database, options: DeviceCopyOptions) {
+  constructor(sqlite3: Sqlite3Static, db: Database, options: ReplicaOptions) {
     const { header } = options;
     this.#sqlite3 = sqlite3;
     this.db = db;
@@ -274,7 +274,7 @@ export class DeviceCopy {
     return this.#undo;
   }
 
-  /** The waiting writes as the copy saves them (`saved-writes.ts`). */
+  /** The waiting writes as the replica saves them (`saved-writes.ts`). */
   get savedWrites(): SavedWrites {
     this.#assertOpen();
     this.#savedWrites ??= new SavedWrites(this.db);
@@ -284,7 +284,7 @@ export class DeviceCopy {
   /**
    * Runs `run` in one transaction, for a rebase (undo, deltas,
    * writes run again, then one commit). If it throws, the transaction rolls
-   * back and so does what the copy remembers about versions and asked rows.
+   * back and so does what the replica remembers about versions and asked rows.
    */
   inTransaction<T>(run: () => T): T {
     this.#assertOpen();
@@ -334,9 +334,9 @@ export class DeviceCopy {
    * A snapshot fetched over HTTP after the object's `snapshot` message: every
    * listed table's rows are replaced, and the label and version saved. A
    * label for another role first empties every table; one for another
-   * schema empties the copy and isn't applied.
+   * schema empties the replica and isn't applied.
    */
-  applySnapshot(snapshot: CopySnapshot): SnapshotResult {
+  applySnapshot(snapshot: ReplicaSnapshot): SnapshotResult {
     this.#assertOpen();
     const schema = labelSchemaVersion(snapshot.schema);
     if (schema !== this.schemaVersion) {
@@ -370,9 +370,9 @@ export class DeviceCopy {
 
   /**
    * A `delta`: removals (of rows held; others are ignored), then upserts,
-   * per table. It applies when it starts at the copy's version; a delta with
+   * per table. It applies when it starts at the replica's version; a delta with
    * `from` equal to `to` (the rest of a split change, or a `rows` answer)
-   * applies whatever the version. `rowsHeld`: the copy already holds every
+   * applies whatever the version. `rowsHeld`: the replica already holds every
    * row as the delta carries it (an instant write confirmed in place),
    * so only the version moves.
    */
@@ -407,7 +407,7 @@ export class DeviceCopy {
 
   /**
    * A `visible`: held rows of the table that aren't listed are dropped, and
-   * rows the copy lacks or holds older than listed are asked for. A row
+   * rows the replica lacks or holds older than listed are asked for. A row
    * asked for before and not here yet stays asked for: a commit in between
    * makes the version look newer than the row held. The saved version stays
    * put until every asked row has come.
@@ -452,8 +452,8 @@ export class DeviceCopy {
 
   /**
    * Compares the rows with what the object says they are at its version, with
-   * no write of the copy's own among them (`CopyWrites` undoes those first).
-   * Null when the copy isn't whole at that version.
+   * no write of the replica's own among them (`ReplicaWrites` undoes those first).
+   * Null when the replica isn't whole at that version.
    */
   check(message: CheckMessage): CheckResult | null {
     this.#assertOpen();
@@ -491,7 +491,7 @@ export class DeviceCopy {
     this.#jump = null;
   }
 
-  /** Closes the copy; the store closes its file. Further calls throw `CopyClosedError`. */
+  /** Closes the replica; the store closes its file. Further calls throw `ReplicaClosedError`. */
   close() {
     if (this.#closed) return;
     this.#closed = true;
@@ -501,7 +501,7 @@ export class DeviceCopy {
   // ---- Internals ------------------------------------------------------------
 
   #assertOpen() {
-    if (this.#closed) throw new CopyClosedError();
+    if (this.#closed) throw new ReplicaClosedError();
   }
 
   /** A table's columns and key (`pragma_table_info`), read once. */
@@ -521,7 +521,7 @@ export class DeviceCopy {
   /**
    * One transaction, or a savepoint inside one the caller opened
    * (`inTransaction`: a rebase applies deltas between undoing and redoing
-   * writes). The copy's version fields change after it is
+   * writes). The replica's version fields change after it is
    * released; `inTransaction` puts them back if the whole rolls back.
    */
   #write(run: () => void) {

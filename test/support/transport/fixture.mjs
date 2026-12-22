@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
-import { diskFiles } from "../copies.mjs";
+import { diskFiles } from "../replicas.mjs";
 import { runner } from "./app.mjs";
 import { FakeObject } from "./fake-object.mjs";
 import { BOARD, FakeLocks, FakeServer, loadSqlite, PERSON, testHolder, testHub, TestTab, until } from "./test-hub.mjs";
@@ -41,7 +41,7 @@ export function hubFixture(cards = [
       return given;
     },
     current: (on, version = f.board.version) => until(() => expect(on.status()).toEqual({ phase: "current", version })),
-    /** A tab holding a current copy of the board. */
+    /** A tab holding a current replica of the board. */
     async ready() {
       const on = f.tab();
       f.hold(on);

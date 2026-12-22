@@ -1,5 +1,5 @@
 import type { DeviceSync } from "@rowtide/sync/browser";
-import { useCopyStatus, useSyncState } from "@rowtide/sync/react";
+import { useReplicaStatus, useSyncState } from "@rowtide/sync/react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { USER_ID } from "../tokens";
 import type { Replica } from "./react";
@@ -56,7 +56,7 @@ const PHASES: Record<string, string> = {
 /** One line: the replica's phase, its version, waiting writes, and whether this tab holds the replicas. */
 export function SyncStatus({ sync, replica }: { sync: DeviceSync | null; replica: Replica | null }) {
   const state = useSyncState(sync);
-  const status = useCopyStatus(replica?.reader ?? null);
+  const status = useReplicaStatus(replica?.reader ?? null);
   const phase = status?.phase ?? "waiting";
   return (
     <p

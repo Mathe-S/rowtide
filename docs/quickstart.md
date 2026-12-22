@@ -168,15 +168,15 @@ server then refuses and the replica undoes the write. The
 ## 4. How the methods run over a replica
 
 [`shared/device.ts`](../examples/shared/device.ts) turns the definition
-into a `CopyRunner` with `createCopyRunner`. A replica's storage has the
+into a `ReplicaRunner` with `createReplicaRunner`. A replica's storage has the
 shape of a Durable Object's (`sql.exec` and `transactionSync`), so
 Drizzle's `durable-sqlite` driver runs the handlers unchanged.
 [`shared/tracking.ts`](../examples/shared/tracking.ts) records which
 tables a handler read and wrote.
 
-<!-- excerpt: examples/shared/device.ts#quickstart-copy-runner -->
+<!-- excerpt: examples/shared/device.ts#quickstart-replica-runner -->
 ```ts
-return createCopyRunner<Caller>({
+return createReplicaRunner<Caller>({
   kind: definition.kind,
   schemaVersion: schemaVersionOf(definition),
   migrations: definition.migrations,
@@ -327,7 +327,7 @@ import { appNames } from "../../shared/browser/names";
 serveHub(self, appNames("rowtide-notes"));
 ```
 
-[`serveHolder`](../examples/shared/browser/holder.ts) wraps `CopyHolder`
+[`serveHolder`](../examples/shared/browser/holder.ts) wraps `ReplicaHolder`
 and `serveRpc`. [`serveHub`](../examples/shared/browser/hub.ts) wraps
 `SyncHub` with the host's `HubApp`: its names, socket protocol
 ([`wire.ts`](../examples/shared/browser/wire.ts)), URLs and what a token
@@ -395,7 +395,7 @@ The board, which reads the list and adds to it:
 ```tsx
 function Board({ person }: { person: string }) {
   const sync = useSync(app, person); // starts sync in an effect, by dynamic import
-  const replica = useReplica(app, sync, BOARD.kind, BOARD.name); // sync.open(spec), copyReader(handle)
+  const replica = useReplica(app, sync, BOARD.kind, BOARD.name); // sync.open(spec), replicaReader(handle)
   const notes = useLiveQuery<Note[]>(app.session, BOARD, replica, "list", {});
   const late = useLateOutcomes(replica?.handle ?? null); // writes from an earlier visit that weren't applied
   const [body, setBody] = useState("");
@@ -465,7 +465,7 @@ createRoot(document.getElementById("root")!).render(
 
 The hooks and `write` are in
 [`shared/browser/react.tsx`](../examples/shared/browser/react.tsx).
-`useLiveQuery` reads the replica with `useCopyQuery` and asks the server
+`useLiveQuery` reads the replica with `useReplicaQuery` and asks the server
 while the answer isn't local. `write` calls `reader.write`. An answer that
 isn't local becomes a confirmed write over HTTP, followed by
 `reader.reached(version)`, unless its reason is `lost` (past the limits for

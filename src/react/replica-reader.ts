@@ -1,20 +1,20 @@
 import type { Json } from "../core/index.js";
-import type { CopyAnswer, CopyStatus, DeviceCopyHandle, InstantWrite } from "../browser/index.js";
+import type { ReplicaAnswer, ReplicaStatus, ReplicaHandle, InstantWrite } from "../browser/index.js";
 
 /**
  * One object's replica as components and hooks read it: the tab's handle
- * (`DeviceCopyHandle`) with what a read needs to stay in step with answers
+ * (`ReplicaHandle`) with what a read needs to stay in step with answers
  * that came from the server.
  */
-export type CopyReader = {
+export type ReplicaReader = {
   /** The replica's instant mutations: a write of one runs in the replica first. */
   instant: readonly string[];
   /** Runs an instant mutation in the replica and sends it to the server; never rejects. */
   write(method: string, args: Json): Promise<InstantWrite>;
   /** Runs the query over the replica once; never rejects (trouble answers not local). */
-  query(method: string, args: Json): Promise<CopyAnswer>;
+  query(method: string, args: Json): Promise<ReplicaAnswer>;
   /** Runs the query, then again whenever a table it read changes, until stopped. */
-  watch(method: string, args: Json, listener: (answer: CopyAnswer) => void): () => void;
+  watch(method: string, args: Json, listener: (answer: ReplicaAnswer) => void): () => void;
   /**
    * Calls `listener` after each change the replica applies, with the tables
    * the server's commits wrote, or undefined when anything may have changed,
@@ -29,18 +29,18 @@ export type CopyReader = {
    * version came.
    */
   heard(): { version: number | null; unversionedAt: number | null };
-  status(): CopyStatus;
-  subscribe(listener: (status: CopyStatus) => void): () => void;
+  status(): ReplicaStatus;
+  subscribe(listener: (status: ReplicaStatus) => void): () => void;
 };
 
 /** How long `reached` waits for a version before resolving anyway. */
 export const REACHED_TIMEOUT_MS = 10_000;
 
-/** What `useLateOutcomes` reads: a `DeviceCopyHandle` has it. */
-export type LateOutcomeSource = Pick<DeviceCopyHandle, "lateOutcomes" | "onLateOutcomes" | "clearLateOutcomes">;
+/** What `useLateOutcomes` reads: a `ReplicaHandle` has it. */
+export type LateOutcomeSource = Pick<ReplicaHandle, "lateOutcomes" | "onLateOutcomes" | "clearLateOutcomes">;
 
 /** The replica behind `handle`, as components read it. */
-export function copyReader(handle: DeviceCopyHandle, options: { reachedTimeoutMs?: number } = {}): CopyReader {
+export function replicaReader(handle: ReplicaHandle, options: { reachedTimeoutMs?: number } = {}): ReplicaReader {
   const reachedTimeoutMs = options.reachedTimeoutMs ?? REACHED_TIMEOUT_MS;
   // What the replica has heard of, kept from the start: a change comes before the status it moves.
   let heardVersion: number | null = null;
@@ -74,7 +74,7 @@ export function copyReader(handle: DeviceCopyHandle, options: { reachedTimeoutMs
           resolve();
         };
         const timer = setTimeout(finish, timeoutMs);
-        const check = (status: CopyStatus) => {
+        const check = (status: ReplicaStatus) => {
           const syncing = status.phase === "current" || status.phase === "catching-up" || status.phase === "connecting" || status.phase === "retrying";
           if (!syncing || (status.version !== null && status.version >= version)) finish();
         };

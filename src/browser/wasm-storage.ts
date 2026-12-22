@@ -1,8 +1,8 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
-import { bindAll } from "./copy-tables.js";
+import { bindAll } from "./replica-tables.js";
 
 /**
- * A device copy's database with the shape of a Durable Object's storage
+ * A replica's database with the shape of a Durable Object's storage
  * (`ctx.storage.sql.exec` and `transactionSync`), so Drizzle's
  * `durable-sqlite` driver, and through it an object's query handlers, run
  * on the device unchanged. A statement without result columns (an UPDATE
@@ -16,7 +16,7 @@ import { bindAll } from "./copy-tables.js";
  *   the cursor is the last one's, as on the object; bindings with several
  *   statements are refused.
  * - `transactionSync` is a savepoint, so it nests and also works inside a
- *   transaction the copy opened (a rebase).
+ *   transaction the replica opened (a rebase).
  *
  * The types are this module's own: the browser build has no Workers types.
  * The host hands `deviceStorage(sqlite3, db)` to `drizzle()` as the
@@ -79,7 +79,7 @@ function cursor<T extends Row>(columns: string[], rows: DeviceSqlValue[][], rows
   });
 }
 
-/** BLOBs come out of sqlite-wasm as Uint8Array views into a copy; the object gives ArrayBuffer. */
+/** BLOBs come out of sqlite-wasm as Uint8Array views into a replica; the object gives ArrayBuffer. */
 function value(raw: unknown): DeviceSqlValue {
   if (raw instanceof Uint8Array) return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
   return raw as DeviceSqlValue;

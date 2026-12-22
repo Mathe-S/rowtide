@@ -1,11 +1,11 @@
-import { syncCopySchema } from "../../src/core/index.ts";
+import { syncReplicaSchema } from "../../src/core/index.ts";
 import { SOCKET_PROTOCOL, TOKEN_PROTOCOL_PREFIX } from "../../examples/shared/protocol";
 import { SCHEMA_VERSION } from "./definition.mjs";
 
 /** Speaks to the test Worker: its key's calls, and sockets as a device holds them, without a replica. */
 
 export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-export const label = (role) => syncCopySchema(SCHEMA_VERSION, role);
+export const label = (role) => syncReplicaSchema(SCHEMA_VERSION, role);
 
 export function client(url, key) {
   const origin = url.replace(/\/$/, "");

@@ -34,7 +34,7 @@ function storage(): Storage | null {
   }
 }
 
-/** Asks a hub over a port to delete the person's copies; resolves whether its holder did. */
+/** Asks a hub over a port to delete the person's replicas; resolves whether its holder did. */
 export function askHubToSignOut(
   port: {
     postMessage(message: TabMessage): void;
@@ -64,7 +64,7 @@ export type SignOuts = ReturnType<typeof signOuts>;
 
 /** The sign-out record and wipes under the application's names. */
 export function signOuts(config: SignOutConfig) {
-  /** People whose copies are still owed a wipe. */
+  /** People whose replicas are still owed a wipe. */
   function signOutRecord(store: Storage | null = storage()): string[] {
     try {
       const value: unknown = JSON.parse(store?.getItem(config.recordKey) ?? "[]");
@@ -89,7 +89,7 @@ export function signOuts(config: SignOutConfig) {
 
   /**
    * Notes who syncs on this device now. Another person before means that one
-   * signed out, or the browser's session changed hands: their copies are owed a
+   * signed out, or the browser's session changed hands: their replicas are owed a
    * wipe, whether or not a hub saw the change (a hub forgets when its last tab
    * closes).
    */
@@ -111,8 +111,8 @@ export function signOuts(config: SignOutConfig) {
     );
   }
 
-  /** Deletes every copy on the device by removing the pool's folder; fails while a holder's worker holds it. */
-  async function removeCopyFolder(): Promise<boolean> {
+  /** Deletes every replica on the device by removing the pool's folder; fails while a holder's worker holds it. */
+  async function removeReplicaFolder(): Promise<boolean> {
     try {
       const root = await navigator.storage.getDirectory();
       await root.removeEntry(config.poolDirectory, { recursive: true });
@@ -124,12 +124,12 @@ export function signOuts(config: SignOutConfig) {
   }
 
   /**
-   * Deletes the person's copies on this device: through the hub (`port`, or
+   * Deletes the person's replicas on this device: through the hub (`port`, or
    * the holding tab's channel where there is no shared worker) when a holder
-   * is alive, else by removing the copies' folder. Resolves how: `holder`,
+   * is alive, else by removing the replicas' folder. Resolves how: `holder`,
    * `folder`, or `later` (the record stays for the next hub with a holder).
    */
-  async function signOutDeviceCopies(person: string, port: Parameters<typeof askHubToSignOut>[0] | null): Promise<"holder" | "folder" | "later"> {
+  async function signOutReplicas(person: string, port: Parameters<typeof askHubToSignOut>[0] | null): Promise<"holder" | "folder" | "later"> {
     recordSignOut(person);
     // What the application saved outside the pool, in files no worker holds.
     await config.beforeWipe?.();
@@ -138,8 +138,8 @@ export function signOuts(config: SignOutConfig) {
       forgetSignOuts([person]);
       return "holder";
     }
-    if (await removeCopyFolder()) {
-      // Everyone's copies went with the folder.
+    if (await removeReplicaFolder()) {
+      // Everyone's replicas went with the folder.
       writeRecord([], storage());
       return "folder";
     }
@@ -162,5 +162,5 @@ export function signOuts(config: SignOutConfig) {
     }
   }
 
-  return { signOutRecord, recordSignOut, notePerson, forgetSignOuts, removeCopyFolder, signOutDeviceCopies };
+  return { signOutRecord, recordSignOut, notePerson, forgetSignOuts, removeReplicaFolder, signOutReplicas };
 }

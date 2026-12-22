@@ -1,11 +1,11 @@
-import type { CopyInboxItem, CopyMethods, CopyRunner, CopyWrite } from "@rowtide/sync/core";
-import type { DeviceCopy, DeviceObjectSpec, DeviceSync } from "@rowtide/sync/browser";
+import type { ReplicaInboxItem, ReplicaMethods, ReplicaRunner, ReplicaWrite } from "@rowtide/sync/core";
+import type { Replica, DeviceObjectSpec, DeviceSync } from "@rowtide/sync/browser";
 import type { Caller } from "../../shared/tokens";
 
 /** The README's browser and React code. Each region is shown in README.md; run `pnpm excerpts` after a change. */
 
 // #region readme-store
-import { CopyStore, createSqliteLoader } from "@rowtide/sync/browser";
+import { ReplicaStore, createSqliteLoader } from "@rowtide/sync/browser";
 // #endregion
 
 export async function openStore() {
@@ -13,9 +13,9 @@ export async function openStore() {
   const loadSqlite = createSqliteLoader(() =>
     import("@sqlite.org/sqlite-wasm").then((module) => module.default()),
   );
-  const store = await CopyStore.open({ mode: "saved" }, {
+  const store = await ReplicaStore.open({ mode: "saved" }, {
     loadSqlite,
-    location: { poolName: "example-copies", root: "/copies/", suffix: ".sqlite3" },
+    location: { poolName: "example-replicas", root: "/replicas/", suffix: ".sqlite3" },
     unusedMs: 30 * 24 * 60 * 60_000,
   });
   // #endregion
@@ -23,19 +23,19 @@ export async function openStore() {
 }
 
 // #region readme-writes
-import { CopyWrites, LinkWrites } from "@rowtide/sync/browser";
-import { createCopyRunner } from "@rowtide/sync/core";
+import { ReplicaWrites, LinkWrites } from "@rowtide/sync/browser";
+import { createReplicaRunner } from "@rowtide/sync/core";
 // #endregion
 
 export function writeOptimistically(
-  copy: DeviceCopy,
-  { kind, schemaVersion, migrations, verdict, query, instant, mutation, refusal }: CopyMethods<Caller>,
-  { id, method, args, now, caller }: CopyWrite<Caller>,
-  messagesFromTheServer: CopyInboxItem[],
+  replica: Replica,
+  { kind, schemaVersion, migrations, verdict, query, instant, mutation, refusal }: ReplicaMethods<Caller>,
+  { id, method, args, now, caller }: ReplicaWrite<Caller>,
+  messagesFromTheServer: ReplicaInboxItem[],
 ) {
   // #region readme-writes
-  const runner = createCopyRunner<Caller>({ kind, schemaVersion, migrations, verdict, query, instant, mutation, refusal });
-  const writes = new CopyWrites<Caller>(copy);
+  const runner = createReplicaRunner<Caller>({ kind, schemaVersion, migrations, verdict, query, instant, mutation, refusal });
+  const writes = new ReplicaWrites<Caller>(replica);
   const result = writes.write(runner, { id, method, args, now, caller });
   const drained = writes.drain(runner, messagesFromTheServer);
   // #endregion
@@ -47,11 +47,11 @@ import { Backoff, objectPath, sameOriginUrl, socketUrl, TokenRefresh, TokenSourc
 // #endregion
 
 // #region readme-workers
-import { CopyHolder, deviceCode, HOLDER_IMMEDIATE_OPS, holdCopies, openStoreRetrying, RpcClient, serveRpc, watchCopy } from "@rowtide/sync/browser";
+import { ReplicaHolder, deviceCode, HOLDER_IMMEDIATE_OPS, holdReplicas, openStoreRetrying, RpcClient, serveRpc, watchReplica } from "@rowtide/sync/browser";
 // #endregion
 
 /** The registry the README names in a sentence: a loader resolves to the kind's runner, not to its module. */
-export const registry = (listCode: () => Promise<{ runner: CopyRunner<Caller> }>) =>
+export const registry = (listCode: () => Promise<{ runner: ReplicaRunner<Caller> }>) =>
   deviceCode<"list", Caller>({ list: () => listCode().then((module) => module.runner) });
 
 // #region readme-hub
@@ -73,12 +73,12 @@ const List = ({ items }: { items: string[] }) => (
 const ItemsFromServer = ({ list }: { list: string }) => <p>{list}</p>;
 
 // #region readme-react
-import { copyReader, useCopyQuery, useCopyStatus, useCopyWrite, useSyncState } from "@rowtide/sync/react";
+import { replicaReader, useReplicaQuery, useReplicaStatus, useReplicaWrite, useSyncState } from "@rowtide/sync/react";
 
-const reader = copyReader(sync.open(spec)); // once per replica, outside render
+const reader = replicaReader(sync.open(spec)); // once per replica, outside render
 
 function Items({ list }: { list: string }) {
-  const answer = useCopyQuery<string[]>(reader, "items", { list });
+  const answer = useReplicaQuery<string[]>(reader, "items", { list });
   if (!answer) return <p>Loading</p>;
   if (!answer.local) return <ItemsFromServer list={list} />; // not ready, unruled, unavailable
   return "error" in answer ? <p>{answer.error.code}</p> : <List items={answer.value} />;

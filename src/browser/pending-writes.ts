@@ -1,34 +1,34 @@
-import type { CopyWrite } from "../core/index.js";
+import type { ReplicaWrite } from "../core/index.js";
 
 /**
  * Instant writes waiting for the object, kept
  * per object in the hub, not in the holder, so they outlive a hand-over and a
- * dropped socket. Each was run in the copy once; it waits here until a delta
- * confirms it (`applied`, or the object's answer at a version the copy
+ * dropped socket. Each was run in the replica once; it waits here until a delta
+ * confirms it (`applied`, or the object's answer at a version the replica
  * reached) or the object refuses it.
  *
- * - **Hand-over.** A new holder opens the copy, undoes leftover undo entries
+ * - **Hand-over.** A new holder opens the replica, undoes leftover undo entries
  *   and runs these again there, in order, before anything reads it
- *   (`CopyWrites.replace`).
+ *   (`ReplicaWrites.replace`).
  * - **Reconnect.** A new socket gets them again under their first IDs, in
  *   order; the object answers a repeat from `_mutations`, so it writes once.
  * - **Order** is the order they were made (a `Map` keeps insertion order).
- * - **A closed browser.** The copy saves the list too (`saved-writes.ts`);
+ * - **A closed browser.** The replica saves the list too (`saved-writes.ts`);
  *   a link's first opening of it takes up what was saved (`adopt`), with no
  *   tab waiting for those.
  */
 
-export type PendingWrite<Caller> = CopyWrite<Caller> & {
+export type PendingWrite<Caller> = ReplicaWrite<Caller> & {
   /** The tab that made it, told when it settles; null for one no tab waits for. */
   tab: string | null;
 };
 
-/** A pending write as the copy runs it. */
-export const copyWrite = <Caller>({ tab: _tab, ...write }: PendingWrite<Caller>): CopyWrite<Caller> => write;
+/** A pending write as the replica runs it. */
+export const replicaWrite = <Caller>({ tab: _tab, ...write }: PendingWrite<Caller>): ReplicaWrite<Caller> => write;
 
 export class PendingWrites<Caller> {
   readonly #writes = new Map<string, PendingWrite<Caller>>();
-  /** Those the object refused, until the copy has taken them out. */
+  /** Those the object refused, until the replica has taken them out. */
   readonly #refused = new Set<string>();
 
   add(write: PendingWrite<Caller>) {
@@ -39,13 +39,13 @@ export class PendingWrites<Caller> {
     return this.#writes.has(id);
   }
 
-  /** The object answered the write at `version` (`mutResult`): the copy confirms it once it reaches that version. */
+  /** The object answered the write at `version` (`mutResult`): the replica confirms it once it reaches that version. */
   answered(id: string, version: number | null) {
     const write = this.#writes.get(id);
     if (write && version !== null) this.#writes.set(id, { ...write, answeredAt: version });
   }
 
-  /** The object refused the write: it isn't sent again while the copy still has to undo it, since by then it might run. */
+  /** The object refused the write: it isn't sent again while the replica still has to undo it, since by then it might run. */
   refused(id: string) {
     if (this.#writes.has(id)) this.#refused.add(id);
   }
@@ -69,11 +69,11 @@ export class PendingWrites<Caller> {
   }
 
   /**
-   * Takes up the copy's list (`OpenedCopy.writes`): the writes it holds that
-   * this lacks join with no tab, and the order becomes the copy's, with
+   * Takes up the replica's list (`OpenedReplica.writes`): the writes it holds that
+   * this lacks join with no tab, and the order becomes the replica's, with
    * anything made since at the end. Returns the ones that joined.
    */
-  adopt(listed: readonly CopyWrite<Caller>[]): PendingWrite<Caller>[] {
+  adopt(listed: readonly ReplicaWrite<Caller>[]): PendingWrite<Caller>[] {
     const joined: PendingWrite<Caller>[] = [];
     const next = new Map<string, PendingWrite<Caller>>();
     for (const write of listed) {
@@ -102,9 +102,9 @@ export class PendingWrites<Caller> {
     return [...this.#writes.values()];
   }
 
-  /** As the copy runs them: without the tab. */
-  forCopy(): CopyWrite<Caller>[] {
-    return this.all().map(copyWrite);
+  /** As the replica runs them: without the tab. */
+  forReplica(): ReplicaWrite<Caller>[] {
+    return this.all().map(replicaWrite);
   }
 
   ids(): string[] {

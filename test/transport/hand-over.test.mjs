@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { CopyHolder, CopyStore, HOLDER_IMMEDIATE_OPS, serveRpc, startDeviceSync } from "../../src/browser/index.ts";
+import { ReplicaHolder, ReplicaStore, HOLDER_IMMEDIATE_OPS, serveRpc, startDeviceSync } from "../../src/browser/index.ts";
 import { HOLDER_LOCK, LOCATION, runner, tabApp } from "../support/transport/app.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
 import { boardSpec, PERSON, testHub, TestTab, tokenFor, until } from "../support/transport/test-hub.mjs";
 
 // After a deploy, tabs of two builds are open, each build with its own hub,
-// and one tab holds the copies for its own build alone. The build whose page
+// and one tab holds the replicas for its own build alone. The build whose page
 // was opened last gets them, once no write waits in the other's hub.
 // test/browser/two-builds.mjs has the same in real browsers.
 
@@ -14,7 +14,7 @@ const f = hubFixture();
 const add = (tab, body) => tab.write("cards.create", { id: randomUUID(), body });
 const yielded = (tab) => tab.messages.filter((message) => message.t === "holder-yielded").map((message) => message.generation);
 
-/** A tab whose copy is current and which holds as `label`. */
+/** A tab whose replica is current and which holds as `label`. */
 async function holding(label, holder = f.holder()) {
   const tab = f.tab();
   const channel = tab.hold(holder, label);
@@ -87,7 +87,7 @@ describe("a hub asked to let its holder go", () => {
   }
 
   for (const how of ["holder-yield", "holder-release"])
-    it(`takes up what another build's hub saved when it gets the copies back (${how})`, async () => {
+    it(`takes up what another build's hub saved when it gets the replicas back (${how})`, async () => {
       const before = f.holder();
       const tab = await holding("one", before);
       tab.send({ t: how, generation: "one" });
@@ -169,7 +169,7 @@ describe("a hub asked to let its holder go", () => {
     expect(tab.status().phase).toBe("waiting");
   });
 
-  it("restarted, sends nothing before it has opened the copy, whose saved writes are older", async () => {
+  it("restarted, sends nothing before it has opened the replica, whose saved writes are older", async () => {
     const holder = f.holder();
     const tab = await holding("one", holder);
     const back = f.drop();
@@ -193,8 +193,8 @@ describe("a hub asked to let its holder go", () => {
 
   describe("with a holder in memory between two that save (the files were busy)", () => {
     const memoryHolder = () =>
-      new CopyHolder({
-        openStore: () => CopyStore.open({ mode: "memory", sqlite3: f.sqlite3 }, { location: LOCATION, loadSqlite: async () => f.sqlite3, unusedMs: 1e12 }),
+      new ReplicaHolder({
+        openStore: () => ReplicaStore.open({ mode: "memory", sqlite3: f.sqlite3 }, { location: LOCATION, loadSqlite: async () => f.sqlite3, unusedMs: 1e12 }),
         fetch: f.server.fetch,
         loadRunner: async () => runner,
       });
@@ -322,7 +322,7 @@ describe("a hub asked to let its holder go", () => {
     expect(f.muts()).toEqual([]);
   });
 
-  it("restarted, opens the copy to forget what its tabs send another way before it lets go", async () => {
+  it("restarted, opens the replica to forget what its tabs send another way before it lets go", async () => {
     const holder = f.holder();
     const tab = await holding("one", holder);
     const back = f.drop();
@@ -440,7 +440,7 @@ describe("tabs of two builds", () => {
         tabApp(() => null),
       );
       syncs.push(sync);
-      return { sync, copy: sync.open({ ...boardSpec(), instant: ["cards.create"] }) };
+      return { sync, replica: sync.open({ ...boardSpec(), instant: ["cards.create"] }) };
     };
     const close = async () => {
       await Promise.all(syncs.map((sync) => sync.stop()));
@@ -450,18 +450,18 @@ describe("tabs of two builds", () => {
   }
   const ready = (...tabs) =>
     until(() => {
-      for (const { sync, copy } of tabs) expect([sync.state.status, copy.status.phase]).toEqual(["ready", "current"]);
+      for (const { sync, replica } of tabs) expect([sync.state.status, replica.status.phase]).toEqual(["ready", "current"]);
     });
   const waiting = (...tabs) => until(() => tabs.forEach(({ sync }) => expect([sync.state.status, sync.state.holding]).toEqual(["waiting", false])));
 
-  it("gives the copies to the page opened last, past the other build's waiting tabs, and never back to an earlier page", async () => {
+  it("gives the replicas to the page opened last, past the other build's waiting tabs, and never back to an earlier page", async () => {
     const { build, open, close } = scene();
     const older = build();
     const a1 = open(older, 1_000);
     await ready(a1);
     const a2 = open(older, 2_000);
     await ready(a1, a2);
-    // The lock's queue has a2 before b1: a2 steps behind rather than take the copies in between.
+    // The lock's queue has a2 before b1: a2 steps behind rather than take the replicas in between.
     let passedThrough = false;
     a2.sync.subscribe((state) => (passedThrough ||= state.holding));
     const newer = build();
@@ -470,7 +470,7 @@ describe("tabs of two builds", () => {
     expect(b1.sync.state.holding).toBe(true);
     await waiting(a1, a2);
     expect(passedThrough).toBe(false);
-    expect(await a1.copy.query("cards.mine", {})).toEqual({ local: false, reason: "not-ready" });
+    expect(await a1.replica.query("cards.mine", {})).toEqual({ local: false, reason: "not-ready" });
 
     // A page opened before b1 that only now gets to wait: it asks, and b1 keeps them.
     const a0 = open(older, 500);
@@ -485,7 +485,7 @@ describe("tabs of two builds", () => {
     await close();
   });
 
-  it("passes the copies among the newer build's tabs, also to one opened after the older tab stepped behind", async () => {
+  it("passes the replicas among the newer build's tabs, also to one opened after the older tab stepped behind", async () => {
     const { build, open, close } = scene();
     const a = open(build(), 1_000);
     await ready(a);
@@ -504,7 +504,7 @@ describe("tabs of two builds", () => {
     await close();
   });
 
-  it("keeps the copies in the older build while one of its tabs has a write waiting, though the holding tab closes", async () => {
+  it("keeps the replicas in the older build while one of its tabs has a write waiting, though the holding tab closes", async () => {
     const { build, open, close } = scene();
     const older = build();
     const a1 = open(older, 1_000);
@@ -513,7 +513,7 @@ describe("tabs of two builds", () => {
     await ready(a2);
     f.board.holdMutations = true;
     const id = randomUUID();
-    const write = await a2.copy.write("cards.create", { id, body: "unanswered" });
+    const write = await a2.replica.write("cards.create", { id, body: "unanswered" });
     const b = open(build(), 3_000);
     await waiting(b);
     await a1.sync.stop();
@@ -527,7 +527,7 @@ describe("tabs of two builds", () => {
     await close();
   });
 
-  it("keeps the copies with a tab whose worker is starting while a write of its own waits offline", async () => {
+  it("keeps the replicas with a tab whose worker is starting while a write of its own waits offline", async () => {
     const { build, open, close } = scene();
     const older = build();
     const a1 = open(older, 1_000);
@@ -536,7 +536,7 @@ describe("tabs of two builds", () => {
     await ready(a2);
     const back = f.drop();
     const id = randomUUID();
-    const write = await a2.copy.write("cards.create", { id, body: "offline" });
+    const write = await a2.replica.write("cards.create", { id, body: "offline" });
     await a1.sync.stop();
     // a2 has the lock and its hub no holder yet: b announces itself, then asks.
     const b = open(build(), 3_000);
@@ -570,7 +570,7 @@ describe("tabs of two builds", () => {
     await close();
   });
 
-  it("returns the copies when the newer build's tab closes", async () => {
+  it("returns the replicas when the newer build's tab closes", async () => {
     const { build, open, close } = scene();
     const a = open(build(), 1_000);
     await ready(a);
@@ -594,7 +594,7 @@ describe("tabs of two builds", () => {
     await until(() => expect(asked.length).toBeGreaterThan(1));
     expect(asked[0]).toEqual({ t: "hand-over", hub: expect.any(String), openedAt: 2_000 });
     await waiting(b);
-    expect(await b.copy.query("cards.mine", {})).toEqual({ local: false, reason: "not-ready" });
+    expect(await b.replica.query("cards.mine", {})).toEqual({ local: false, reason: "not-ready" });
     closeOld();
     await ready(b);
     channel.close();

@@ -15,11 +15,11 @@ replica refuses, that the server refuses, and that are made offline.
 - **Confirmed.** The host sends the write to the server, for example over
   HTTP with a client-chosen mutation ID, as the examples' `callServer` does
   ([react.tsx](../examples/shared/browser/react.tsx)). The replica changes
-  only when the commit's delta arrives. `CopyReader.reached(version)` waits
+  only when the commit's delta arrives. `ReplicaReader.reached(version)` waits
   for the replica to show the version the server answered with. It gives up
   after ten seconds (`REACHED_TIMEOUT_MS`), or when the replica stops
   syncing.
-- **Instant.** `DeviceCopyHandle.write` (or `useCopyWrite`) runs the method in
+- **Instant.** `ReplicaHandle.write` (or `useReplicaWrite`) runs the method in
   the replica at once, then the hub sends it to the server as `mut` and keeps
   it until the server settles it. Screens show the result immediately.
 
@@ -52,7 +52,7 @@ sends a confirmed write.
 
 ## Running a write in the replica
 
-`CopyWrites.write` runs each write in its own transaction, inside a
+`ReplicaWrites.write` runs each write in its own transaction, inside a
 savepoint. While it runs, triggers on every table with a primary key record
 how to take it back in the replica's `_undo` table: one entry per change to
 a row, with the row as it was. A write that is refused or can't run is
@@ -240,7 +240,7 @@ keeps a record until the person has seen it:
 ```tsx
 import { useLateOutcomes } from "@rowtide/sync/react";
 
-export function LateWrites({ handle }: { handle: DeviceCopyHandle | null }) {
+export function LateWrites({ handle }: { handle: ReplicaHandle | null }) {
   const { outcomes, clear } = useLateOutcomes(handle);
   if (outcomes.length === 0) return null;
   return (
@@ -359,7 +359,7 @@ snapshot.
   it, raises the version (`raiseVersion`, or `writesRuledTable` then
   `raiseVersion`), runs the method, records the receipt inside it, and calls
   `afterCommit` after it commits and before it answers the writer.
-- In the replica, `CopyRunner.write` runs in whatever transaction the caller
+- In the replica, `ReplicaRunner.write` runs in whatever transaction the caller
   opened and never commits or rolls back itself.
 
 ## Writing methods that replay safely

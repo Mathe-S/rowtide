@@ -30,7 +30,7 @@ const isRequest = (data: unknown): data is Request =>
 
 /**
  * Serves `handlers` on `port`, one call at a time in arrival order, so a
- * copy sees its messages in the order the hub sent them. Operations named in
+ * replica sees its messages in the order the hub sent them. Operations named in
  * `immediate` start as they arrive instead, beside the queue (the holder's
  * reads, which must not wait behind a snapshot download). Messages that
  * aren't calls go to `other`.

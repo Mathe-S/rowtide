@@ -1,4 +1,4 @@
-import type { VerifiedCaller } from "./copy-runner.js";
+import type { VerifiedCaller } from "./replica-runner.js";
 import type { SyncErrorCode } from "./protocol.js";
 
 /**

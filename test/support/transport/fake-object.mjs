@@ -1,6 +1,6 @@
 /**
  * An object that speaks Rowtide's sync protocol over the `cards` table of
- * the cards fixture (test/support/copies.mjs), for the transport tests.
+ * the cards fixture (test/support/replicas.mjs), for the transport tests.
  *
  * As the real object does, a catch-up carries only what changed after the
  * device's version, and what it sends carries the number of the socket's

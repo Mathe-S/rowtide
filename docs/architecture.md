@@ -16,7 +16,7 @@ Rowtide owns and what the host application owns.
 The package's check enforces the import rules on source and emitted
 declarations, including type references and dynamic imports. It doesn't
 check that the React entry's browser imports are types only. Core holds
-the protocol, visibility compiler, schema version and `createCopyRunner`,
+the protocol, visibility compiler, schema version and `createReplicaRunner`,
 so the server and the device read the same rules. The browser entry never
 imports SQLite itself: the host's SQLite worker does, through
 `createSqliteLoader`.
@@ -34,12 +34,12 @@ tab ──┘   session, tokens, links,     └─ catch-up HTTP               r
 
 Browser ([`src/browser`](../src/browser/index.ts)):
 
-- **Replica store** (`CopyStore`): opens, builds and deletes each person's
-  replicas in the private file system or memory. A replica (`DeviceCopy`)
+- **Replica store** (`ReplicaStore`): opens, builds and deletes each person's
+  replicas in the private file system or memory. A replica (`Replica`)
   holds the object's tables, a header, an undo log and the waiting writes,
   and applies each snapshot, delta and `visible` list in a transaction.
-- **Holder** (`CopyHolder`): runs in the SQLite worker of the one tab that
-  holds the Web Lock (`holdCopies`). It runs queries and instant writes
+- **Holder** (`ReplicaHolder`): runs in the SQLite worker of the one tab that
+  holds the Web Lock (`holdReplicas`). It runs queries and instant writes
   over replicas and fetches snapshots. It never opens a socket.
 - **Hub** (`SyncHub`): one per origin and build, in a shared worker or in
   the holding tab. It keeps the session (person, saved or memory), asks tabs
@@ -48,8 +48,8 @@ Browser ([`src/browser`](../src/browser/index.ts)):
   its waiting writes (`LinkWrites`). It decides when to send `sync`, fetch
   a snapshot or retry.
 - **Tab client** (`startDeviceSync`): the main-thread API. `open` returns a
-  `DeviceCopyHandle` with `query`, `watch`, `write` and status.
-- **Device code** (`deviceCode`, `createCopyRunner`): the host's queries and
+  `ReplicaHandle` with `query`, `watch`, `write` and status.
+- **Device code** (`deviceCode`, `createReplicaRunner`): the host's queries and
   instant mutations by object kind, loaded on first use.
 
 Cloudflare ([`src/cloudflare`](../src/cloudflare/index.ts)):
@@ -67,7 +67,7 @@ Cloudflare ([`src/cloudflare`](../src/cloudflare/index.ts)):
 
 ## Life of a read
 
-1. A component calls `useCopyQuery(reader, "list", {})`, which calls
+1. A component calls `useReplicaQuery(reader, "list", {})`, which calls
    `reader.watch`.
 2. The tab sends the query to the hub, which passes it to the link and on
    to the holder. Queries skip the holder's call queue: each runs in one
@@ -80,8 +80,8 @@ Cloudflare ([`src/cloudflare`](../src/cloudflare/index.ts)):
    the value whole without it), the answer is local, with the replica's
    version and the tables read. Otherwise it is `{ local: false, reason }`
    and the host asks its server.
-5. When a later change touches a table the answer read, `watchCopy` runs
-   the query again. `useCopyQuery` never shows an older local answer than
+5. When a later change touches a table the answer read, `watchReplica` runs
+   the query again. `useReplicaQuery` never shows an older local answer than
    the one shown.
 
 Nothing is local until the tab is `ready` and the replica has its first

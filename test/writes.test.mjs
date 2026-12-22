@@ -1,40 +1,40 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CopyStore, CopyWrites, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "../src/browser/index.ts";
+import { ReplicaStore, ReplicaWrites, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "../src/browser/index.ts";
 import { ANN, NOW, delta, loadSqlite, migrations, runner, snapshot } from "./support/todo-list.mjs";
 
 let store;
-let copy;
+let replica;
 let writes;
 let counter;
 
 beforeEach(async () => {
-  store = await CopyStore.open({ mode: "memory" }, { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 1000, loadSqlite });
-  copy = await store.openCopy({ person: "ann", object: { kind: "list", name: "home" }, schemaVersion: "v1", migrations });
-  copy.applySnapshot(snapshot(1));
-  writes = new CopyWrites(copy);
+  store = await ReplicaStore.open({ mode: "memory" }, { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 1000, loadSqlite });
+  replica = await store.openReplica({ person: "ann", object: { kind: "list", name: "home" }, schemaVersion: "v1", migrations });
+  replica.applySnapshot(snapshot(1));
+  writes = new ReplicaWrites(replica);
   counter = 0;
 });
 afterEach(() => store.close());
 
 const write = (method, args) => ({ id: `w${++counter}`, method, args, now: NOW + counter, caller: ANN });
 const rename = (id, title) => write("items.rename", { id, title });
-const titles = () => Object.fromEntries(copy.db.selectArrays("SELECT id, title FROM items ORDER BY id"));
+const titles = () => Object.fromEntries(replica.db.selectArrays("SELECT id, title FROM items ORDER BY id"));
 const drain = (...items) => writes.drain(runner, items);
 
 describe("an independent runner", () => {
-  it("answers queries from the copy and sends unknown ones to the server", () => {
+  it("answers queries from the replica and sends unknown ones to the server", () => {
     const input = { objectName: "home", role: "member", args: null, caller: ANN };
-    expect(runner.run(copy.storage(), { ...input, method: "items.titles" })).toEqual({ local: true, value: ["milk", "eggs"], tables: ["items"] });
-    expect(runner.run(copy.storage(), { ...input, method: "items.titles", role: "guest" })).toEqual({ local: false, reason: "unruled" });
-    expect(runner.run(copy.storage(), { ...input, method: "items.secrets" })).toEqual({ local: false, reason: "no-method" });
+    expect(runner.run(replica.storage(), { ...input, method: "items.titles" })).toEqual({ local: true, value: ["milk", "eggs"], tables: ["items"] });
+    expect(runner.run(replica.storage(), { ...input, method: "items.titles", role: "guest" })).toEqual({ local: false, reason: "unruled" });
+    expect(runner.run(replica.storage(), { ...input, method: "items.secrets" })).toEqual({ local: false, reason: "no-method" });
   });
 
   it("runs a write with its arguments, ID, caller and time, and returns the method's value", () => {
     const add = write("items.add", { title: "tea" });
     expect(writes.write(runner, add)).toEqual({ local: true, value: { id: add.id, at: add.now }, tables: ["items"] });
-    expect(copy.db.selectArrays("SELECT id, owner, title, at FROM items WHERE id = ?", [add.id])).toEqual([[add.id, "ann", "tea", add.now]]);
+    expect(replica.db.selectArrays("SELECT id, owner, title, at FROM items WHERE id = ?", [add.id])).toEqual([[add.id, "ann", "tea", add.now]]);
     expect(writes.ids).toEqual([add.id]);
-    expect(copy.undo.writes()).toEqual([add.id]);
+    expect(replica.undo.writes()).toEqual([add.id]);
   });
 
   it("leaves nothing behind for a write that is refused, confirmed-only, unruled or broken", () => {
@@ -44,9 +44,9 @@ describe("an independent runner", () => {
     expect(writes.write(runner, write("items.log", { note: "x" }))).toEqual({ local: false, reason: "unruled" });
     expect(writes.write(runner, write("items.crash", null))).toEqual({ local: false, reason: "unavailable" });
     expect(titles()).toEqual(before);
-    expect(copy.db.selectValue("SELECT count(*) FROM audit")).toBe(0);
+    expect(replica.db.selectValue("SELECT count(*) FROM audit")).toBe(0);
     expect(writes.ids).toEqual([]);
-    expect(copy.undo.writes()).toEqual([]);
+    expect(replica.undo.writes()).toEqual([]);
   });
 });
 
@@ -54,11 +54,11 @@ describe("a row that holds a BLOB", () => {
   // Any bytes, and bytes SQLite would take for its binary JSON (0x00 is JSONB's null).
   for (const bytes of ["ff00ff", "00"]) {
     it(`is left to the server when a write changes or deletes it (x'${bytes}')`, () => {
-      copy.db.exec(`UPDATE items SET title = x'${bytes}' WHERE id = 'a'`);
+      replica.db.exec(`UPDATE items SET title = x'${bytes}' WHERE id = 'a'`);
       expect(writes.write(runner, rename("a", "oat milk"))).toEqual({ local: false, reason: "unavailable" });
       expect(writes.write(runner, write("items.remove", { id: "a" }))).toEqual({ local: false, reason: "unavailable" });
-      expect(copy.db.selectValue("SELECT hex(title) FROM items WHERE id = 'a'")).toBe(bytes.toUpperCase());
-      expect(copy.undo.writes()).toEqual([]);
+      expect(replica.db.selectValue("SELECT hex(title) FROM items WHERE id = 'a'")).toBe(bytes.toUpperCase());
+      expect(replica.undo.writes()).toEqual([]);
       // Other rows of the table are written as ever.
       expect(writes.write(runner, write("items.add", { title: "tea" }))).toMatchObject({ local: true });
     });
@@ -66,12 +66,12 @@ describe("a row that holds a BLOB", () => {
 });
 
 describe("settling", () => {
-  it("confirms in place when the server's rows equal the copy's", () => {
+  it("confirms in place when the server's rows equal the replica's", () => {
     const first = rename("a", "oat milk");
     writes.write(runner, first);
     const result = drain(delta(1, 2, [["a", "ann", "oat milk", 0, 1]], [first.id]));
     expect(result).toEqual({ status: "applied", version: 2, tables: [], rows: [], deltas: true, settled: [{ id: first.id, ok: true }], inPlace: true, ended: [] });
-    expect(copy.undo.writes()).toEqual([]);
+    expect(replica.undo.writes()).toEqual([]);
   });
 
   it("keeps the later of two overlapping edits while the first is confirmed", () => {
@@ -90,7 +90,7 @@ describe("settling", () => {
     writes.write(runner, first);
     expect(drain(delta(1, 2, [["a", "ann", "Oat milk", 0, 1]], [first.id]))).toMatchObject({ inPlace: false, settled: [{ id: first.id, ok: true }] });
     expect(titles().a).toBe("Oat milk");
-    expect(copy.undo.writes()).toEqual([]);
+    expect(replica.undo.writes()).toEqual([]);
   });
 
   it("undoes a refused write and reports the refusal", () => {
@@ -102,7 +102,7 @@ describe("settling", () => {
     expect(writes.ids).toEqual([]);
   });
 
-  it("waits for the copy to reach a late answer's version, and ignores answers to writes it no longer holds", () => {
+  it("waits for the replica to reach a late answer's version, and ignores answers to writes it no longer holds", () => {
     const first = rename("a", "oat milk");
     writes.write(runner, first);
     expect(drain({ t: "answered", id: first.id, version: 3 }, { t: "answered", id: "gone", version: 3 }).settled).toEqual([]);
@@ -112,7 +112,7 @@ describe("settling", () => {
     expect(drain(delta(2, 3, [["a", "ann", "oat milk", 0, 1]])).settled).toEqual([{ id: first.id, ok: true }]);
     expect(titles().a).toBe("oat milk");
     expect(writes.ids).toEqual([]);
-    expect(copy.undo.writes()).toEqual([]);
+    expect(replica.undo.writes()).toEqual([]);
   });
 
   it("keeps a write whose row was deleted, with no effect, until the server answers", () => {
@@ -121,7 +121,7 @@ describe("settling", () => {
     expect(drain(delta(1, 2, [], [], ["a"])).settled).toEqual([]);
     expect(titles()).toEqual({ b: "eggs" });
     expect(writes.ids).toEqual([first.id]);
-    expect(copy.undo.writes()).toEqual([]);
+    expect(replica.undo.writes()).toEqual([]);
     expect(drain({ t: "refused", id: first.id, error: { code: "not_found" } }).settled).toHaveLength(1);
   });
 
@@ -138,7 +138,7 @@ describe("settling", () => {
       tables: ["items"],
     });
     expect(titles()).toEqual({ a: "oat milk", b: "six eggs", [add.id]: "tea" });
-    expect(copy.undo.writes()).toEqual([add.id, first.id]);
+    expect(replica.undo.writes()).toEqual([add.id, first.id]);
   });
 
   it("applies a batch entirely or not at all", () => {
@@ -147,20 +147,20 @@ describe("settling", () => {
     const bad = { t: "delta", from: 2, to: 3, tables: [{ table: "missing", upsert: { columns: ["id"], ids: ["x"], rows: [["x"]] }, remove: [] }], applied: [] };
     expect(() => drain(delta(1, 2, [["b", "bob", "six eggs", 0, 2]]), bad)).toThrow();
     expect(titles()).toEqual({ a: "oat milk", b: "eggs" });
-    expect(copy.version).toBe(1);
+    expect(replica.version).toBe(1);
     expect(writes.ids).toEqual([first.id]);
-    expect(copy.undo.writes()).toEqual([first.id]);
+    expect(replica.undo.writes()).toEqual([first.id]);
   });
 
-  it("empties the copy on an undo conflict and runs the writes again over the snapshot", () => {
+  it("empties the replica on an undo conflict and runs the writes again over the snapshot", () => {
     const first = rename("a", "oat milk");
     writes.write(runner, first);
-    copy.db.exec("DELETE FROM items WHERE id = 'a'");
+    replica.db.exec("DELETE FROM items WHERE id = 'a'");
     expect(drain(delta(1, 2, []))).toMatchObject({ status: "reset", version: null });
-    expect([copy.label, copy.version, titles()]).toEqual([null, null, {}]);
+    expect([replica.label, replica.version, titles()]).toEqual([null, null, {}]);
     expect(writes.applySnapshot(runner, snapshot(4)).status).toBe("applied");
     expect(titles().a).toBe("oat milk");
-    expect(copy.undo.writes()).toEqual([first.id]);
+    expect(replica.undo.writes()).toEqual([first.id]);
   });
 });
 
@@ -170,12 +170,12 @@ describe("a holder that died", () => {
     const kept = write("items.add", { title: "tea" });
     writes.write(runner, lost);
     writes.write(runner, kept);
-    // A new worker: the copy still shows both writes, and only the hub's list survives.
-    const next = new CopyWrites(copy);
+    // A new worker: the replica still shows both writes, and only the hub's list survives.
+    const next = new ReplicaWrites(replica);
     expect(next.replace(runner, [kept])).toEqual({ tables: ["items"], writes: [kept], ended: [] });
     expect(titles()).toEqual({ a: "milk", b: "eggs", [kept.id]: "tea" });
-    expect(copy.undo.writes()).toEqual([kept.id]);
-    expect(copy.db.selectValue("SELECT at FROM items WHERE id = ?", [kept.id])).toBe(kept.now);
+    expect(replica.undo.writes()).toEqual([kept.id]);
+    expect(replica.db.selectValue("SELECT at FROM items WHERE id = ?", [kept.id])).toBe(kept.now);
     // A tab resends a write the hub already knows: it runs once.
     expect(next.write(runner, kept, { keep: true })).toEqual({ local: false, reason: "unavailable" });
     expect(next.ids).toEqual([kept.id]);

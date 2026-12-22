@@ -5,7 +5,7 @@ import {
   signOuts,
   socketUrl,
   SyncHub,
-  type CopyLocation,
+  type ReplicaLocation,
   type HubDeps,
   type LinkKeepalive,
   type LinkWire,
@@ -37,7 +37,7 @@ export const names = {
   tabLockPrefix: `${APP}-sync-tab-`,
   hubLockPrefix: `${APP}-sync-hub-`,
   fallbackChannel: `${APP}-sync-fallback`,
-  location: { poolName: POOL, root: "/replicas/", suffix: ".sqlite3" } satisfies CopyLocation,
+  location: { poolName: POOL, root: "/replicas/", suffix: ".sqlite3" } satisfies ReplicaLocation,
   /** The SAH pool keeps its files in a folder named `.` and the pool's name. */
   poolDirectory: `.${POOL}`,
 };

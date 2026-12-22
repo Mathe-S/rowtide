@@ -1,61 +1,61 @@
-import { CATCH_UP_WINDOW_MS, type CopyWriteResult, type Json } from "../core/index.js";
+import { CATCH_UP_WINDOW_MS, type ReplicaWriteResult, type Json } from "../core/index.js";
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
-import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./device-copy.js";
-import type { CopyState, DrainArgs, ForgetArgs, OpenArgs, OpenedCopy, SnapshotOutcome, WriteArgs } from "./holder.js";
-import type { CopyInboxItem, DrainResult, WriteSettled } from "./instant-writes.js";
+import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./replica.js";
+import type { ReplicaState, DrainArgs, ForgetArgs, OpenArgs, OpenedReplica, SnapshotOutcome, WriteArgs } from "./holder.js";
+import type { ReplicaInboxItem, DrainResult, WriteSettled } from "./instant-writes.js";
 import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
 import type {
-  CopyAnswer,
-  CopyInspection,
-  CopyMode,
-  CopyPhase,
-  CopyQueryArgs,
-  CopyStep,
-  CopyStatus,
+  ReplicaAnswer,
+  ReplicaInspection,
+  ReplicaMode,
+  ReplicaPhase,
+  ReplicaQueryArgs,
+  ReplicaStep,
+  ReplicaStatus,
   DeviceObjectSpec,
   HubMessage,
   LinkCounters,
   TabWrite,
   WriteAnswer,
 } from "./messages.js";
-import { copyWrite, type PendingWrite, type PendingWrites } from "./pending-writes.js";
+import { replicaWrite, type PendingWrite, type PendingWrites } from "./pending-writes.js";
 import { HOLDER_GONE } from "./rpc.js";
 import { sizeOfWrite, type LateOutcome } from "./saved-writes.js";
 import { TokenRefresh } from "./session-tokens.js";
 
 /**
- * One object's socket and copy in the hub:
- * the message flow of `copy-store.ts`'s header, driven over one socket per
- * object for every tab, with the copy in the holder.
+ * One object's socket and replica in the hub:
+ * the message flow of `replica-store.ts`'s header, driven over one socket per
+ * object for every tab, with the replica in the holder.
  *
  * ```text
- * holder opens the copy ┐
+ * holder opens the replica ┐
  *                       ├─ sync ─┬─ snapshot → holder fetches and applies → sync
  *          socket opens ┘        ├─ delta / visible → holder applies → rows, or sync when out of step
- *                                ├─ reload → every copy stops; the app asks to reload
- *                                ├─ checks → check, once the copy is whole → compared; fetched again when it differs
- *                                └─ error without ID: forbidden → copy deleted · too_large → stopped · other → sync later
+ *                                ├─ reload → every replica stops; the app asks to reload
+ *                                ├─ checks → check, once the replica is whole → compared; fetched again when it differs
+ *                                └─ error without ID: forbidden → replica deleted · too_large → stopped · other → sync later
  * ```
  *
- * - **Start.** The copy opens and the socket connects side by side (a
+ * - **Start.** The replica opens and the socket connects side by side (a
  *   returning visit's catch-up waits for the slower of the two, not both);
  *   `sync` goes once, when both are there.
  *
  * - **Order.** Socket messages wait in an inbox, and holder calls run one at
- *   a time in a queue, so the copy sees messages in socket order (the
+ *   a time in a queue, so the replica sees messages in socket order (the
  *   object's order guarantee). Each turn takes everything waiting into one
  *   holder call (`drain`, one transaction with the instant writes' rebase,
  *   the instant writes' rebase), up to a snapshot, which goes on its own. A delta that
- *   arrives with no holder is dropped: the next holder's copy resumes from
+ *   arrives with no holder is dropped: the next holder's replica resumes from
  *   its saved version with a new `sync`. The object's answers to writes are
  *   never dropped.
- * - **Asked again.** Sending `sync` takes the copy back to its saved version,
+ * - **Asked again.** Sending `sync` takes the replica back to its saved version,
  *   as opening it in another tab does, so rows sent before the object read
  *   that `sync` no longer fit it: taken
  *   as they come, a `visible` list among them would carry the version past
- *   changes the copy never got. Each `sync` has a number, the object puts it
+ *   changes the replica never got. Each `sync` has a number, the object puts it
  *   on what it sends, and what carries an older one is dropped here, all but
  *   its notice. An object of an older build numbers nothing: a second
  *   `sync` goes to it on a new socket, unless the first ended in a
@@ -69,15 +69,15 @@ import { TokenRefresh } from "./session-tokens.js";
  *   10 s after the last tab lets go, or, with instant writes still waiting,
  *   once they settle, pass the drop limits, or two minutes more have passed
  *   : the writes outlive the tab that made them.
- * - **Hand-over.** A new holder reopens the copy from its file, runs the
+ * - **Hand-over.** A new holder reopens the replica from its file, runs the
  *   pending writes again there, and the link sends `sync` on the socket it
  *   already has. The pending writes live in the link (`link-writes.ts`), not
  *   in the holder, so they survive it.
- * - **Instant writes**. A tab's write runs in the copy (the
+ * - **Instant writes**. A tab's write runs in the replica (the
  *   holder's `write`) and then waits in `link-writes.ts`, which sends it as
  *   `mut` (again on each new socket, before newer ones), tells its tab once
  *   the object settled it (the answers go through `drain`), and keeps the
- *   drop limits. While the socket is down, writes run in the copy and wait.
+ *   drop limits. While the socket is down, writes run in the replica and wait.
  */
 
 export const IDLE_CLOSE_MS = 10_000;
@@ -85,40 +85,40 @@ export const IDLE_CLOSE_MS = 10_000;
 export const STEADY_SOCKET_MS = 5_000;
 /** An expired token reconnects the socket at once at most this often; sooner, a `token_expired` answer is passed on and a close waits its turn. */
 const RENEW_AGAIN_AFTER_MS = 10_000;
-/** A copy whose schema the object doesn't share, or that a message can't reach, tries again this much later (a deploy may have caught up, a row may have shrunk). */
+/** A replica whose schema the object doesn't share, or that a message can't reach, tries again this much later (a deploy may have caught up, a row may have shrunk). */
 export const SCHEMA_RETRY_MS = 10 * 60_000;
-/** Failed applies in a row after which the copy is emptied for a snapshot. */
+/** Failed applies in a row after which the replica is emptied for a snapshot. */
 const FAILURES_BEFORE_RESET = 3;
 
 /**
- * A turn of the link's queue unanswered this long marks the copy stalled: a
+ * A turn of the link's queue unanswered this long marks the replica stalled: a
  * holder tab the browser froze in the background answers nothing, so the
- * copy stops moving while it still reads as current. Reads then go to the
+ * replica stops moving while it still reads as current. Reads then go to the
  * object until the holder answers again.
  */
 export const HOLDER_STALL_MS = 5_000;
 
 /**
- * A copy whose socket is down or whose catch-up was refused this long, while
+ * A replica whose socket is down or whose catch-up was refused this long, while
  * the device is online, reads as `stalled` too: it can't hear the object's
  * commits, and a socket that keeps failing to open (or hangs while opening)
- * would otherwise leave every screen on the copy's old rows until a reload.
- * Offline, the copy keeps answering: that is what it is for.
+ * would otherwise leave every screen on the replica's old rows until a reload.
+ * Offline, the replica keeps answering: that is what it is for.
  */
 export const BEHIND_READS_MS = 5_000;
 
-/** The phases in which the copy hears nothing from the object. */
-const BEHIND_PHASES: ReadonlySet<CopyPhase> = new Set(["connecting", "retrying"]);
+/** The phases in which the replica hears nothing from the object. */
+const BEHIND_PHASES: ReadonlySet<ReplicaPhase> = new Set(["connecting", "retrying"]);
 
-/** How long a returning copy's catch-up over HTTP may take before the socket's is waited for alone. */
+/** How long a returning replica's catch-up over HTTP may take before the socket's is waited for alone. */
 export const CATCH_UP_WAIT_MS = 3_000;
 
-export type StopReason = Extract<CopyPhase, "forbidden" | "schema-mismatch" | "too-large" | "reload" | "signed-out">;
+export type StopReason = Extract<ReplicaPhase, "forbidden" | "schema-mismatch" | "too-large" | "reload" | "signed-out">;
 
 /** A holder as a link calls it. */
 export type HolderHandle = {
   generation: number;
-  /** Whether its copies are saved to the device; false for a holder that fell back to memory. */
+  /** Whether its replicas are saved to the device; false for a holder that fell back to memory. */
   saved?: boolean;
   call<T>(op: string, args: unknown): Promise<T>;
 };
@@ -129,8 +129,8 @@ export type LinkHost = {
   wire: LinkWire;
   /** The application's own channels on this link's socket; `noChannels` for none. */
   channels(): SocketChannels;
-  /** The session's person and copy mode, or null when no session runs. */
-  session(): { person: string; mode: CopyMode } | null;
+  /** The session's person and replica mode, or null when no session runs. */
+  session(): { person: string; mode: ReplicaMode } | null;
   holder(): HolderHandle | null;
   token(options: { force?: boolean; newerThan?: string }): Promise<string | null>;
   socketUrl(spec: DeviceObjectSpec): string;
@@ -139,24 +139,24 @@ export type LinkHost = {
   /** The absolute URL of the object's catch-up over HTTP, or null for none; without it, only the socket catches up. */
   catchUpUrl?(spec: DeviceObjectSpec): string | null;
   openSocket?: OpenSocket;
-  /** For a returning copy's catch-up over HTTP before its socket opens; without it, only the socket catches up. */
+  /** For a returning replica's catch-up over HTTP before its socket opens; without it, only the socket catches up. */
   fetch?: typeof fetch;
   /** Sends to every tab that has this object open. */
   notify(message: HubMessage): void;
-  /** Deletes the person's copy of this object, now or when a holder attaches. */
-  wipeCopy(spec: DeviceObjectSpec): Promise<void>;
+  /** Deletes the person's replica of this object, now or when a holder attaches. */
+  wipeReplica(spec: DeviceObjectSpec): Promise<void>;
   signedOut(): void;
   otherPerson(): void;
   reload(): void;
-  /** The object's copies are of another schema; `objectSchema` is the one it sent. */
+  /** The object's replicas are of another schema; `objectSchema` is the one it sent. */
   schemaMismatch(objectSchema: string, deviceSchema: string): void;
   /** Sends to one tab (a write's `settled`); false when it is no longer there. */
   tell(tab: string, message: HubMessage): boolean;
   /** Whether a tab is still there. */
   hasTab(tab: string): boolean;
-  /** The caller the session's token names: writes a copy saved run as it. */
+  /** The caller the session's token names: writes a replica saved run as it. */
   caller?(): Promise<unknown>;
-  /** The host's limits for a copy that saves its writes: how old one may be and still be sent (`CATCH_UP_WINDOW_MS`), and how many may wait (`DEFAULT_SAVED_WAITING_WRITES`). */
+  /** The host's limits for a replica that saves its writes: how old one may be and still be sent (`CATCH_UP_WINDOW_MS`), and how many may wait (`DEFAULT_SAVED_WAITING_WRITES`). */
   savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
   maxWriteBytes?: number;
   /** Tests: the drop limits instead of 200 writes and two minutes. */
@@ -172,10 +172,10 @@ export type LinkHost = {
   random?: () => number;
 };
 
-type CopyRef = { id: number; generation: number };
+type ReplicaRef = { id: number; generation: number };
 type SnapshotMessage = Extract<LinkServerMessage, { t: "snapshot" }>;
 /** `asked`: the number of the `sync` a sync message answers; absent on the object's answers to writes. */
-type InboxEntry = { item: CopyInboxItem | SnapshotMessage; asked?: number };
+type InboxEntry = { item: ReplicaInboxItem | SnapshotMessage; asked?: number };
 type Holder = HolderHandle;
 
 export class ObjectLink<Caller> {
@@ -185,11 +185,11 @@ export class ObjectLink<Caller> {
   /** Instant writes waiting for the object (`link-writes.ts`). */
   readonly #writes: LinkWrites<Caller>;
   readonly #counters: LinkCounters = { syncs: 0, outOfStep: 0, snapshots: 0, resets: 0, failures: 0, checks: 0, mismatches: 0 };
-  /** The number of the `sync` after which the object offered to compare the copy, or null. */
+  /** The number of the `sync` after which the object offered to compare the replica, or null. */
   #checkOffered: number | null = null;
-  /** Every row the copy asked for had come after the last messages. */
+  /** Every row the replica asked for had come after the last messages. */
   #whole = false;
-  /** The copy differed from the object's rows, was fetched again and hasn't been found the same since. */
+  /** The replica differed from the object's rows, was fetched again and hasn't been found the same since. */
   #refetched = false;
   readonly #backoff: Backoff;
   /** Starts the reconnect delays over once a socket has stayed open. */
@@ -197,12 +197,12 @@ export class ObjectLink<Caller> {
   /** Delays between `sync`s the object answered with trouble, or that failed to apply. */
   readonly #syncBackoff: Backoff;
   #wanted = 0;
-  #status: CopyStatus = { phase: "waiting", version: null };
+  #status: ReplicaStatus = { phase: "waiting", version: null };
   #stopped: StopReason | null = null;
   #closed = false;
-  #copy: CopyRef | null = null;
+  #replica: ReplicaRef | null = null;
   #opening = false;
-  /** A new socket's first `sync` waits in the queue behind the copy's opening: the opening leaves it to that. */
+  /** A new socket's first `sync` waits in the queue behind the replica's opening: the opening leaves it to that. */
   #syncQueued = false;
   #socket: LinkSocket | null = null;
   #sockets = 0;
@@ -213,19 +213,19 @@ export class ObjectLink<Caller> {
   #failures = 0;
   #queue: Promise<void> = Promise.resolve();
   /** The steps told since the last socket opened. */
-  readonly #stepped = new Set<CopyStep>();
+  readonly #stepped = new Set<ReplicaStep>();
   #retryTimer: ReturnType<typeof setTimeout> | null = null;
   #resyncTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #refresh: TokenRefresh;
   #keepalive: LinkKeepalive | null = null;
   /** A queued holder call has gone unanswered past `HOLDER_STALL_MS` (`status` then reads `stalled`). */
   #stalled = false;
-  /** The holder calls unanswered that long now: the copy reads as stalled until the last of them ends. */
+  /** The holder calls unanswered that long now: the replica reads as stalled until the last of them ends. */
   #overdue = 0;
-  /** The copy has heard nothing from the object for `BEHIND_READS_MS` while online (`status` then reads `stalled`). */
+  /** The replica has heard nothing from the object for `BEHIND_READS_MS` while online (`status` then reads `stalled`). */
   #behind = false;
   #behindTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The last message failed to apply (a full disk, a broken file) and none has applied since: the copy is missing rows (`status` then reads `stalled`). */
+  /** The last message failed to apply (a full disk, a broken file) and none has applied since: the replica is missing rows (`status` then reads `stalled`). */
   #broken = false;
   /** Instant writes the holder is running, let go as `unavailable` when it stalls. */
   readonly #stallWaiters = new Set<() => void>();
@@ -238,7 +238,7 @@ export class ObjectLink<Caller> {
   #downloading = false;
   /** The current socket has sent `sync`, so the object answers `rows` on it. */
   #socketSynced = false;
-  /** Rises each time the copy goes back to its saved version, and is the number of the `sync` sent for that: rows sent for an earlier one no longer fit it. */
+  /** Rises each time the replica goes back to its saved version, and is the number of the `sync` sent for that: rows sent for an earlier one no longer fit it. */
   #asked = 0;
   /** The number of the last `sync` sent on the current socket. */
   #socketAsked = 0;
@@ -255,30 +255,30 @@ export class ObjectLink<Caller> {
   #missedNotices = false;
   /**
    * The last tab let go and `IDLE_CLOSE_MS` passed with instant writes still
-   * waiting: the link stays, sending them, until they settle. In a copy that
+   * waiting: the link stays, sending them, until they settle. In a replica that
    * doesn't save them, only until they pass the drop limits, or
    * `MAX_WAITING_MS` more pass.
    */
   #idleWithWrites = false;
-  /** The last copy opened saves its writes. */
+  /** The last replica opened saves its writes. */
   #saves = false;
-  /** A copy has opened under this link, so its list has every write the copy saved before: a hub that restarted lacks the older ones until then. */
+  /** A replica has opened under this link, so its list has every write the replica saved before: a hub that restarted lacks the older ones until then. */
   #opened = false;
   /** Writes that ended without being applied and that no tab heard of (`late`). */
   #late: LateOutcome[] = [];
-  /** Refusals of writes no tab waits for, received with no copy open: recorded once one opens. */
-  #heldRefusals: CopyInboxItem[] = [];
+  /** Refusals of writes no tab waits for, received with no replica open: recorded once one opens. */
+  #heldRefusals: ReplicaInboxItem[] = [];
   /**
-   * Writes that ended here, or that a tab sends another way, while no copy
-   * was open to forget them: every opening takes up what the copy saved
-   * (another hub may have used it meanwhile), but for these. A copy opened
+   * Writes that ended here, or that a tab sends another way, while no replica
+   * was open to forget them: every opening takes up what the replica saved
+   * (another hub may have used it meanwhile), but for these. A replica opened
    * in memory because the files were busy can't forget them either: they
    * stay here for the next saved one.
    */
   #leaveOut = new Set<string>();
   /** Writes let go when the holder stalled, that it may still run and that are then undone. */
   #undoing = 0;
-  /** Ended writes to clear from the copy once one is open. */
+  /** Ended writes to clear from the replica once one is open. */
   #clearLater = new Set<string>();
   /** Called once the link closes itself for being idle. */
   onIdle: (() => void) | null = null;
@@ -304,7 +304,7 @@ export class ObjectLink<Caller> {
         },
         tell: (tab, message) => host.tell(tab, message),
       },
-      // A copy that saves its writes keeps them however long the socket is down.
+      // A replica that saves its writes keeps them however long the socket is down.
       () =>
         host.writeLimits ??
         (this.#savesWrites
@@ -325,11 +325,11 @@ export class ObjectLink<Caller> {
     this.#syncBackoff = new Backoff({ random: host.random });
   }
 
-  get status(): CopyStatus {
+  get status(): ReplicaStatus {
     return this.#handedOff ? { ...this.#status, phase: "stalled" } : this.#status;
   }
 
-  /** Reads and writes go to the object: the holder is frozen, or the copy hears nothing from the object or can't apply it. */
+  /** Reads and writes go to the object: the holder is frozen, or the replica hears nothing from the object or can't apply it. */
   get #handedOff(): boolean {
     return this.#stalled || this.#behind || this.#broken;
   }
@@ -359,8 +359,8 @@ export class ObjectLink<Caller> {
   }
 
   /**
-   * The person has seen these ended writes: the copy forgets them, now or
-   * when it next opens. An open copy forgets them first and the tabs hear
+   * The person has seen these ended writes: the replica forgets them, now or
+   * when it next opens. An open replica forgets them first and the tabs hear
    * after, so a notice that has gone stays gone though the browser closes.
    */
   async clearLate(ids: readonly string[]) {
@@ -371,12 +371,12 @@ export class ObjectLink<Caller> {
     if (!this.#closed) this.#setLate(this.#late.filter((outcome) => !gone.has(outcome.id)));
   }
 
-  /** A tab got no answer to these writes and sends them another way: a copy that saved one must not send it too. */
+  /** A tab got no answer to these writes and sends them another way: a replica that saved one must not send it too. */
   forgetUnanswered(ids: readonly string[]) {
     for (const id of ids) if (!this.pending.has(id)) this.#leaveOut.add(id);
   }
 
-  /** The copy keeps its writes on the device, however long the socket is down. With no holder, as the last copy opened did. */
+  /** The replica keeps its writes on the device, however long the socket is down. With no holder, as the last replica opened did. */
   get #savesWrites(): boolean {
     if (this.#host.writeLimits) return false;
     const holder = this.#host.holder();
@@ -410,7 +410,7 @@ export class ObjectLink<Caller> {
     }, IDLE_CLOSE_MS);
   }
 
-  /** Closes an idle link after the drop limits' two minutes, unless its copy saves its writes: closing would drop them there too. */
+  /** Closes an idle link after the drop limits' two minutes, unless its replica saves its writes: closing would drop them there too. */
   #waitForWrites() {
     this.#idleTimer = setTimeout(() => {
       this.#idleTimer = null;
@@ -419,7 +419,7 @@ export class ObjectLink<Caller> {
     }, this.#host.writeLimits?.ms ?? MAX_WAITING_MS);
   }
 
-  /** Instant writes wait for the object, and aren't past the drop limits unless the copy saves them. */
+  /** Instant writes wait for the object, and aren't past the drop limits unless the replica saves them. */
   get #writesWaiting(): boolean {
     return this.pending.size > 0 && (this.#savesWrites || !this.#writes.lost);
   }
@@ -452,18 +452,18 @@ export class ObjectLink<Caller> {
   }
 
   /**
-   * Another build's hub mustn't get the copy yet: a write waits for the
-   * object or may still run in the copy, or the copy may hold one that only
+   * Another build's hub mustn't get the replica yet: a write waits for the
+   * object or may still run in the replica, or the replica may hold one that only
    * this link knows to leave out.
    */
   get busy(): boolean {
     if (this.pending.size > 0 || this.#undoing > 0) return true;
-    return this.#leaveOut.size > 0 && !this.#copy && this.#needed && !this.#stopped && !this.#closed;
+    return this.#leaveOut.size > 0 && !this.#replica && this.#needed && !this.#stopped && !this.#closed;
   }
 
-  /** A holder attached or went away: the copy opens again from its file under the new one. */
+  /** A holder attached or went away: the replica opens again from its file under the new one. */
   holderChanged() {
-    this.#copy = null;
+    this.#replica = null;
     this.#opening = false;
     this.#broken = false;
     if (this.#stopped || this.#closed) return;
@@ -477,8 +477,8 @@ export class ObjectLink<Caller> {
 
   /**
    * With no holder, reads go to the object, which has the writes it
-   * answered: their tabs hear now, since another build may have the copies
-   * for long. The copy still lists them; whoever opens it next sends them
+   * answered: their tabs hear now, since another build may have the replicas
+   * for long. The replica still lists them; whoever opens it next sends them
    * again and gets the object's record of the first run.
    */
   #settleAnswered() {
@@ -502,7 +502,7 @@ export class ObjectLink<Caller> {
         if (this.#stopped !== reason) return;
         this.#stopped = null;
         // Opened again: it lists the writes the stop let go of here, which no tab heard the end of.
-        this.#copy = null;
+        this.#replica = null;
         this.#drive();
       }, SCHEMA_RETRY_MS);
     }
@@ -551,41 +551,41 @@ export class ObjectLink<Caller> {
     }
   }
 
-  /** The copy's rows per table and the link's own state. */
-  async inspect(): Promise<CopyInspection> {
+  /** The replica's rows per table and the link's own state. */
+  async inspect(): Promise<ReplicaInspection> {
     const link = {
       sockets: this.#sockets,
       socketOpen: this.#socket !== null,
-      holderGeneration: this.#copy?.generation ?? null,
+      holderGeneration: this.#replica?.generation ?? null,
       pending: this.pending.ids(),
       lost: this.#writes.lost,
       counters: { ...this.#counters },
     };
     const holder = this.#host.holder();
-    const copy = this.#copy;
-    if (!holder || !copy || copy.generation !== holder.generation) return { label: null, version: null, savedVersion: null, tables: {}, writes: [], link };
-    const state = await holder.call<CopyState & { tables: Record<string, number>; writes: string[] }>("inspect", { id: copy.id });
+    const replica = this.#replica;
+    if (!holder || !replica || replica.generation !== holder.generation) return { label: null, version: null, savedVersion: null, tables: {}, writes: [], link };
+    const state = await holder.call<ReplicaState & { tables: Record<string, number>; writes: string[] }>("inspect", { id: replica.id });
     return { ...state, link };
   }
 
   /**
-   * Runs a client query over the copy as `caller`. Not ready
-   * without a holder, an open copy or a caller, or once the link stopped
-   * (the copy was deleted, emptied, or this code is too old). It doesn't
+   * Runs a client query over the replica as `caller`. Not ready
+   * without a holder, an open replica or a caller, or once the link stopped
+   * (the replica was deleted, emptied, or this code is too old). It doesn't
    * wait in the link's queue: the holder runs it at once, over the rows as
    * they are, and says which version they show.
    */
-  async query(method: string, args: Json, caller: Caller | null): Promise<CopyAnswer> {
+  async query(method: string, args: Json, caller: Caller | null): Promise<ReplicaAnswer> {
     const holder = this.#host.holder();
-    const copy = this.#copy;
-    if (!caller || !holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) return { local: false, reason: "not-ready" };
+    const replica = this.#replica;
+    if (!caller || !holder || !replica || replica.generation !== holder.generation || this.#stopped || this.#closed) return { local: false, reason: "not-ready" };
     // The holder isn't answering: the object answers rather than a read that may never come back.
     if (this.#handedOff) return { local: false, reason: "unavailable" };
     try {
-      // Watched as the queue's turns are: an idle copy's holder may have frozen with no turn to tell.
-      return await this.#watched(() => holder.call<CopyAnswer>("query", { id: copy.id, method, args, caller } satisfies CopyQueryArgs<Caller>));
+      // Watched as the queue's turns are: an idle replica's holder may have frozen with no turn to tell.
+      return await this.#watched(() => holder.call<ReplicaAnswer>("query", { id: replica.id, method, args, caller } satisfies ReplicaQueryArgs<Caller>));
     } catch (error) {
-      if (this.#host.holder() !== holder || isHolderGone(error) || (error instanceof Error && error.name === "CopyGoneError"))
+      if (this.#host.holder() !== holder || isHolderGone(error) || (error instanceof Error && error.name === "ReplicaGoneError"))
         return { local: false, reason: "not-ready" };
       this.#problem(error);
       return { local: false, reason: "unavailable" };
@@ -593,21 +593,21 @@ export class ObjectLink<Caller> {
   }
 
   /**
-   * An instant write from tab `tab`: run in the copy as
+   * An instant write from tab `tab`: run in the replica as
    * `caller`, then kept and sent to the object, or not run (the tab sends it
-   * as a confirmed write). Not ready without a copy with rows, or while a
+   * as a confirmed write). Not ready without a replica with rows, or while a
    * snapshot downloads; `lost` past the drop limits. A holder that doesn't
    * answer in time leaves the write to the object too, and undoes it if it
    * runs it after all.
    */
   async write(write: TabWrite, caller: Caller | null, tab: string | null): Promise<WriteAnswer> {
     const holder = this.#host.holder();
-    const copy = this.#copy;
+    const replica = this.#replica;
     if (
       !caller ||
       !holder ||
-      !copy ||
-      copy.generation !== holder.generation ||
+      !replica ||
+      replica.generation !== holder.generation ||
       this.#stopped ||
       this.#closed ||
       this.#downloading ||
@@ -620,15 +620,15 @@ export class ObjectLink<Caller> {
     if (refusal) return { local: false, reason: refusal };
     const pending = this.#writes.stamp(write, caller, tab);
     if (sizeOfWrite(pending) > this.#maxWriteBytes) return { local: false, reason: "too-large" };
-    let result: CopyWriteResult | "stalled";
+    let result: ReplicaWriteResult | "stalled";
     try {
-      const run = this.#watched(() => holder.call<CopyWriteResult>("write", { id: copy.id, write: copyWrite(pending) } satisfies WriteArgs<Caller>));
+      const run = this.#watched(() => holder.call<ReplicaWriteResult>("write", { id: replica.id, write: replicaWrite(pending) } satisfies WriteArgs<Caller>));
       result = await this.#unlessStalled(run);
       if (result === "stalled") {
         this.#undoing++;
         void run
           .then(
-            (late) => (late.local ? this.#undoLate(holder, copy.id, write.id) : undefined),
+            (late) => (late.local ? this.#undoLate(holder, replica.id, write.id) : undefined),
             () => void this.#leaveOut.add(write.id),
           )
           .finally(() => {
@@ -641,13 +641,13 @@ export class ObjectLink<Caller> {
       const gone = this.#host.holder() !== holder || isHolderGone(error);
       // It may have run and been saved before the holder went: the tab sends it another way.
       if (gone) this.#leaveOut.add(write.id);
-      if (gone || (error instanceof Error && error.name === "CopyGoneError")) return { local: false, reason: "not-ready" };
+      if (gone || (error instanceof Error && error.name === "ReplicaGoneError")) return { local: false, reason: "not-ready" };
       this.#problem(error);
       return { local: false, reason: "unavailable" };
     }
     if (!result.local) return { local: false, reason: result.reason };
     if ("error" in result) return { local: true, error: result.error };
-    // The link closed or the holder changed while it ran: the copy's next opening undoes it.
+    // The link closed or the holder changed while it ran: the replica's next opening undoes it.
     if (this.#closed || this.#stopped || this.#host.holder() !== holder) {
       this.#leaveOut.add(write.id);
       return { local: false, reason: "unavailable" };
@@ -659,24 +659,24 @@ export class ObjectLink<Caller> {
 
   /**
    * A write a tab made through a hub that restarted (WebKit, `hub.ts`):
-   * kept under its first ID and `now`, run in the copy if one is open (and
+   * kept under its first ID and `now`, run in the replica if one is open (and
    * kept even if it doesn't run there), and sent.
    */
   async resend(write: TabWrite & { now: number }, caller: Caller | null, tab: string | null) {
-    // One the copy saved and this link took up: the tab that made it hears how it ends.
+    // One the replica saved and this link took up: the tab that made it hears how it ends.
     if (this.pending.has(write.id)) return this.pending.claim(write.id, tab);
     if (this.#stopped || this.#closed) return;
     const pending: PendingWrite<Caller> = { ...write, caller, tab };
     const holder = this.#host.holder();
-    const copy = this.#copy;
+    const replica = this.#replica;
     this.#writes.keep(pending);
-    if (!holder || !copy || copy.generation !== holder.generation || this.#status.version === null) return;
+    if (!holder || !replica || replica.generation !== holder.generation || this.#status.version === null) return;
     try {
-      const result = await holder.call<CopyWriteResult>("write", { id: copy.id, write: copyWrite(pending), keep: true } satisfies WriteArgs<Caller>);
+      const result = await holder.call<ReplicaWriteResult>("write", { id: replica.id, write: replicaWrite(pending), keep: true } satisfies WriteArgs<Caller>);
       if (result.local && "value" in result && result.tables.length)
         this.#host.notify({ t: "changed", object: this.key, tables: result.tables, version: this.#status.version, notice: [] });
     } catch {
-      // The next holder runs it when it opens the copy.
+      // The next holder runs it when it opens the replica.
     }
   }
 
@@ -691,22 +691,22 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     if (!holder) {
       this.#setPhase("waiting");
-      // Writes this link keeps go out all the same, since another build may have the copies for long; but never ahead of older ones it doesn't know of.
+      // Writes this link keeps go out all the same, since another build may have the replicas for long; but never ahead of older ones it doesn't know of.
       if (this.#opened && this.pending.size && !this.#socket && !this.#connecting && !this.#retryTimer) void this.#connect();
       return;
     }
-    // The copy opens and the socket connects side by side; `sync` goes once both are there.
-    if ((!this.#copy || this.#copy.generation !== holder.generation) && !this.#opening) {
+    // The replica opens and the socket connects side by side; `sync` goes once both are there.
+    if ((!this.#replica || this.#replica.generation !== holder.generation) && !this.#opening) {
       this.#opening = true;
-      this.#enqueue(() => this.#openCopy());
+      this.#enqueue(() => this.#openReplica());
     }
     if (!this.#socket && !this.#connecting && !this.#retryTimer) void this.#connect();
   }
 
-  async #openCopy() {
-    // The token's claims come first (cached after the first ask): a "view as" token moves the session to memory copies before any file opens.
+  async #openReplica() {
+    // The token's claims come first (cached after the first ask): a "view as" token moves the session to memory replicas before any file opens.
     const token = await this.#host.token({}).catch(() => undefined);
-    // The writes the copy saved are taken up as the session's caller.
+    // The writes the replica saved are taken up as the session's caller.
     const caller = token ? ((await this.#host.caller?.().catch(() => null)) ?? null) : null;
     this.#opening = false;
     if (this.#closed || this.#stopped) return;
@@ -714,43 +714,43 @@ export class ObjectLink<Caller> {
     const session = this.#host.session();
     const holder = this.#host.holder();
     if (!session || !holder || this.#closed || this.#stopped) return;
-    if (this.#copy?.generation === holder.generation) return;
+    if (this.#replica?.generation === holder.generation) return;
     this.#setPhase("connecting");
     try {
-      // The holder undoes what the copy's undo log holds and runs the pending writes again before answering, so nothing reads the copy in between.
-      const opened = await holder.call<OpenedCopy<Caller>>("open", {
+      // The holder undoes what the replica's undo log holds and runs the pending writes again before answering, so nothing reads the replica in between.
+      const opened = await holder.call<OpenedReplica<Caller>>("open", {
         person: session.person,
         object: this.spec,
         mode: session.mode,
-        writes: this.pending.forCopy(),
+        writes: this.pending.forReplica(),
         adopt: true,
         maxBytes: this.#maxWriteBytes,
         oldest: Date.now() - (this.#host.savedWrites?.maxAgeMs ?? CATCH_UP_WINDOW_MS),
         caller: caller as Caller | null,
       } satisfies OpenArgs<Caller>);
       if (this.#host.holder() !== holder) return;
-      this.#copy = { id: opened.id, generation: holder.generation };
-      // It opens at its saved version: what waits here for the copy before it no longer fits.
+      this.#replica = { id: opened.id, generation: holder.generation };
+      // It opens at its saved version: what waits here for the replica before it no longer fits.
       this.#asked++;
       this.#saves = opened.saved !== false;
       this.#opened = true;
       this.#writes.limitsChanged();
       this.#takeUp(opened);
-      this.#step("copy-opened");
-      // A tab reads a copy only once it knows the copy has rows, and while the socket can't open the phase doesn't
+      this.#step("replica-opened");
+      // A tab reads a replica only once it knows the replica has rows, and while the socket can't open the phase doesn't
       // change again. So say the version here, once: after the catch-up request has left, since the tabs' first
       // reads would otherwise run in the holder ahead of it (about 20 ms on a returning visit).
       let said = opened.version === this.#status.version;
       this.#status = { ...this.#status, version: opened.version };
       const sayVersion = () => {
-        if (said || this.#handedOff || this.#copy?.id !== opened.id) return;
+        if (said || this.#handedOff || this.#replica?.id !== opened.id) return;
         said = true;
         this.#host.notify({ t: "status", object: this.key, status: this.#status });
       };
-      if (this.#socket && !this.#syncQueued) await this.#withCopy((now, id) => this.#sendSync(now, id));
+      if (this.#socket && !this.#syncQueued) await this.#withReplica((now, id) => this.#sendSync(now, id));
       else {
         // The socket isn't there yet: catch up over the page's connection meanwhile. Its `sync` waits in the queue behind this.
-        // A copy without a version has nothing to catch up from: its snapshot comes with the socket.
+        // A replica without a version has nothing to catch up from: its snapshot comes with the socket.
         if (!this.#socket && opened.version !== null) await this.#catchUpByRequest(holder, opened.id, sayVersion);
         this.#drive();
       }
@@ -790,7 +790,7 @@ export class ObjectLink<Caller> {
       this.#keepalive = this.#wire.keepalive(
         () => socket.send(this.#wire.ping),
         () => {
-          // Died without closing: reads would trust a copy that no longer hears anything.
+          // Died without closing: reads would trust a replica that no longer hears anything.
           this.#lost(socket, this.#wire.close.noKeepalive);
           try {
             socket.close(1000, "no answer");
@@ -809,7 +809,7 @@ export class ObjectLink<Caller> {
         // could be refused, and run the second time.
         if (this.#socket !== socket) return;
         this.#syncQueued = false;
-        await this.#withCopy((holder, id) => this.#sendSync(holder, id));
+        await this.#withReplica((holder, id) => this.#sendSync(holder, id));
         // Pending writes again under their first IDs, in order (the object runs a repeat once), before any newer one.
         if (this.#socket === socket) this.#writes.flush();
       });
@@ -866,7 +866,7 @@ export class ObjectLink<Caller> {
     } catch {
       return;
     }
-    // Not a message of any kind. One that is, and is wrong inside, fails in the copy, which asks again.
+    // Not a message of any kind. One that is, and is wrong inside, fails in the replica, which asks again.
     if (typeof message !== "object" || message === null) return;
     if (message.t === "error" && typeof message.error?.code !== "string") message = { ...message, error: { code: "internal" } };
     // The socket's token ran out before its refresh: no call or write is
@@ -891,7 +891,7 @@ export class ObjectLink<Caller> {
         if (message.t === "snapshot") this.#quiet = true;
         return this.#take(message, message.n ?? this.#socketAsked);
       case "checks":
-        // After what is waiting for the copy: it is asked for once that leaves the copy whole.
+        // After what is waiting for the replica: it is asked for once that leaves the replica whole.
         this.#checkOffered = message.n ?? this.#socketAsked;
         return this.#enqueue(async () => this.#askCheck());
       case "check":
@@ -908,7 +908,7 @@ export class ObjectLink<Caller> {
         }
         return this.#enqueue(() => this.#syncError(message.error.code));
       case "mutResult":
-        // Settles once the copy reaches its version: a delta carries the write's rows.
+        // Settles once the replica reaches its version: a delta carries the write's rows.
         if (!this.pending.has(message.id)) return;
         this.pending.answered(message.id, message.version ?? null);
         return this.#take({ t: "answered", id: message.id, version: message.version ?? null });
@@ -939,36 +939,36 @@ export class ObjectLink<Caller> {
       if (first.item.t === "snapshot") {
         const { path, schema } = first.item;
         this.#inbox.shift();
-        if (this.#fits(first)) await this.#withCopy((holder, id) => this.#snapshot(holder, id, path, schema));
+        if (this.#fits(first)) await this.#withReplica((holder, id) => this.#snapshot(holder, id, path, schema));
         continue;
       }
       const at = this.#inbox.findIndex((entry) => entry.item.t === "snapshot");
       const batch = this.#inbox.splice(0, at < 0 ? this.#inbox.length : at);
-      const failed = await this.#drain(batch.filter((entry) => this.#fits(entry)).map((entry) => entry.item as CopyInboxItem));
-      // What it gave back waits for the `sync` later: a copy that goes on failing isn't tried without a pause. With the copy or its holder gone, no `sync` waits and the answers settle without it.
+      const failed = await this.#drain(batch.filter((entry) => this.#fits(entry)).map((entry) => entry.item as ReplicaInboxItem));
+      // What it gave back waits for the `sync` later: a replica that goes on failing isn't tried without a pause. With the replica or its holder gone, no `sync` waits and the answers settle without it.
       if (failed && this.#resyncTimer) return;
     }
   }
 
-  /** Whether the copy can take an entry: rows sent before its last `sync` no longer fit it (**Asked again** above). Their notice still counts. */
+  /** Whether the replica can take an entry: rows sent before its last `sync` no longer fit it (**Asked again** above). Their notice still counts. */
   #fits({ item, asked }: InboxEntry): boolean {
     if (asked === undefined || asked === this.#asked) return true;
     if (item.t === "delta" && item.changed && !this.#handedOff) this.#noticeAlone(item);
     return false;
   }
 
-  /** One batch of messages in one holder call: the rebase. True when the copy failed at it. */
-  async #drain(batch: CopyInboxItem[]): Promise<boolean> {
+  /** One batch of messages in one holder call: the rebase. True when the replica failed at it. */
+  async #drain(batch: ReplicaInboxItem[]): Promise<boolean> {
     // Answers to writes no longer waiting change nothing.
     const items = batch.filter((item) => (item.t === "refused" || item.t === "answered" ? this.pending.has(item.id) : true));
     const answers = items.filter((item) => item.t === "refused" || item.t === "answered");
     if (items.length === 0) return false;
     const holder = this.#host.holder();
-    const copy = this.#copy;
-    if (!holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) {
-      // No copy: deltas are dropped (the next holder syncs again); a refusal still settles, and the next opening leaves the write out.
-      // An answer settles too when there is no holder; one that is opening the copy confirms it there.
-      // One no tab waits for, or whose tab has closed, is held until a copy can record it.
+    const replica = this.#replica;
+    if (!holder || !replica || replica.generation !== holder.generation || this.#stopped || this.#closed) {
+      // No replica: deltas are dropped (the next holder syncs again); a refusal still settles, and the next opening leaves the write out.
+      // An answer settles too when there is no holder; one that is opening the replica confirms it there.
+      // One no tab waits for, or whose tab has closed, is held until a replica can record it.
       const refused = answers.filter((item) => item.t === "refused");
       const waited = (id: string) => this.pending.all().some((write) => write.id === id && write.tab !== null && this.#host.hasTab(write.tab));
       this.#heldRefusals.push(...refused.filter((item) => !waited(item.id)));
@@ -983,11 +983,11 @@ export class ObjectLink<Caller> {
     }
     let result: DrainResult & { whole?: boolean };
     try {
-      result = await holder.call<DrainResult & { whole?: boolean }>("drain", { id: copy.id, items } satisfies DrainArgs);
+      result = await holder.call<DrainResult & { whole?: boolean }>("drain", { id: replica.id, items } satisfies DrainArgs);
     } catch (error) {
-      // The copy rolled back: deltas come again after `sync`, the object's answers don't, so they wait for the next turn.
+      // The replica rolled back: deltas come again after `sync`, the object's answers don't, so they wait for the next turn.
       this.#inbox.unshift(...answers.map((item) => ({ item })));
-      await this.#failed(holder, copy.id, error);
+      await this.#failed(holder, replica.id, error);
       return true;
     }
     if (result.status !== "reset") {
@@ -1007,7 +1007,7 @@ export class ObjectLink<Caller> {
     );
     if (result.status === "applied" && result.deltas) this.#mend();
     // The object answers `rows` only on a socket that has sent `sync`. Asked after a catch-up over HTTP, they
-    // go with that `sync`: it names the saved version, which stays before the `visible` lists (device-copy.ts).
+    // go with that `sync`: it names the saved version, which stays before the `visible` lists (replica.ts).
     if (this.#socketSynced) for (const rows of result.rows) this.#send(rows);
     // What the object said settles writes the holder's list lacked too (one that ran as the link reopened).
     const settled = new Map<string, WriteSettled>(result.settled.map((entry) => [entry.id, entry]));
@@ -1021,20 +1021,20 @@ export class ObjectLink<Caller> {
     this.#whole = result.status === "applied" && result.whole === true;
     if (result.checked && this.#checked(result.checked)) return false;
     this.#askCheck();
-    if (result.status !== "applied" && this.#host.holder() === holder) await this.#withCopy((now, id) => this.#sendSync(now, id));
+    if (result.status !== "applied" && this.#host.holder() === holder) await this.#withReplica((now, id) => this.#sendSync(now, id));
     return false;
   }
 
-  /** Takes the object's offer to compare the copy, once per offer, when no row is on its way. */
+  /** Takes the object's offer to compare the replica, once per offer, when no row is on its way. */
   #askCheck() {
     if (this.#checkOffered === null || !this.#whole) return;
-    // Offered before the last `sync`: the copy went back since.
+    // Offered before the last `sync`: the replica went back since.
     const fresh = this.#checkOffered === this.#asked;
     this.#checkOffered = null;
     if (fresh) this.#send({ t: "check" });
   }
 
-  /** Tells the tabs how the copy compared. One that differs is fetched whole: its version can't be trusted for the other tables either. True then. */
+  /** Tells the tabs how the replica compared. One that differs is fetched whole: its version can't be trusted for the other tables either. True then. */
   #checked({ version, mismatches }: CheckResult): boolean {
     this.#counters.checks++;
     this.#counters.mismatches += mismatches.length;
@@ -1046,8 +1046,8 @@ export class ObjectLink<Caller> {
     this.#counters.resets++;
     this.#whole = false;
     this.#enqueue(() =>
-      this.#withCopy(async (holder, id) => {
-        await holder.call<CopyState>("reset", { id });
+      this.#withReplica(async (holder, id) => {
+        await holder.call<ReplicaState>("reset", { id });
         this.#changed([], null, "catching-up", undefined);
         await this.#sendSync(holder, id);
       }),
@@ -1057,8 +1057,8 @@ export class ObjectLink<Caller> {
 
   async #snapshot(holder: Holder, id: number, path: string, schema: string) {
     if (labelSchemaVersion(schema) !== this.spec.schemaVersion) {
-      // The object's copies are built by other code: empty this one rather than download what it can't hold.
-      await holder.call<CopyState>("reset", { id });
+      // The object's replicas are built by other code: empty this one rather than download what it can't hold.
+      await holder.call<ReplicaState>("reset", { id });
       this.#status = { ...this.#status, version: null };
       this.stop("schema-mismatch");
       this.#host.schemaMismatch(labelSchemaVersion(schema), this.spec.schemaVersion);
@@ -1105,16 +1105,16 @@ export class ObjectLink<Caller> {
   }
 
   async #forbidden() {
-    this.#copy = null;
+    this.#replica = null;
     this.#status = { ...this.#status, version: null };
     this.stop("forbidden");
-    await this.#host.wipeCopy(this.spec);
+    await this.#host.wipeReplica(this.spec);
   }
 
   async #sendSync(holder: Holder, id: number) {
     const socket = this.#socket;
     if (!socket) return;
-    // From here on, what the object sent before no longer fits the copy.
+    // From here on, what the object sent before no longer fits the replica.
     const n = ++this.#asked;
     this.#whole = false;
     // An object that numbers nothing may still have rows on their way: ask it on a new socket, where they can't come.
@@ -1131,21 +1131,21 @@ export class ObjectLink<Caller> {
     this.#socketSynced = true;
     this.#counters.syncs++;
     this.#step("sync-sent");
-    // A copy the request caught up stays current: the socket brings what came after.
+    // A replica the request caught up stays current: the socket brings what came after.
     if (this.#status.phase !== "current") this.#setPhase("catching-up");
   }
 
   /**
-   * A returning copy's catch-up over HTTP while its socket opens
+   * A returning replica's catch-up over HTTP while its socket opens
    * (a POST to the host's `catchUpUrl`, for the messages the socket's `sync`
    * would get): Cloudflare takes 0.55–1.2 s for a WebSocket upgrade about
    * half the time, and the browser opens one per IP at a time, while this
    * rides the page's connection. Only deltas
    * and `visible` lists are taken; anything else (a snapshot, an error, no
    * answer in `CATCH_UP_WAIT_MS`) leaves the catch-up to the socket. The
-   * socket's `sync` then goes from the copy's saved version, which stays
+   * socket's `sync` then goes from the replica's saved version, which stays
    * before any `visible` list this brought, so the socket's catch-up asks
-   * for those rows again (device-copy.ts).
+   * for those rows again (replica.ts).
    */
   async #catchUpByRequest(holder: Holder, id: number, asked?: () => void) {
     const fetcher = this.#host.fetch;
@@ -1174,10 +1174,10 @@ export class ObjectLink<Caller> {
     } finally {
       clearTimeout(timer);
     }
-    if (this.#closed || this.#stopped || this.#host.holder() !== holder || this.#copy?.id !== id) return;
+    if (this.#closed || this.#stopped || this.#host.holder() !== holder || this.#replica?.id !== id) return;
     if (!Array.isArray(answer) || answer.length === 0 || !answer.every((item: { t?: unknown } | null) => item?.t === "delta" || item?.t === "visible")) return;
     this.#step("catch-up-answer");
-    await this.#drain(answer as CopyInboxItem[]);
+    await this.#drain(answer as ReplicaInboxItem[]);
   }
 
   /** Sends `sync` again after a delay, on the socket open then. */
@@ -1185,8 +1185,8 @@ export class ObjectLink<Caller> {
     if (this.#resyncTimer || this.#stopped || this.#closed) return;
     this.#resyncTimer = setTimeout(() => {
       this.#resyncTimer = null;
-      this.#enqueue(() => this.#withCopy((holder, id) => this.#sendSync(holder, id)));
-      // The object's answers a failed copy gave back.
+      this.#enqueue(() => this.#withReplica((holder, id) => this.#sendSync(holder, id)));
+      // The object's answers a failed replica gave back.
       if (this.#inbox.length) this.#queuePump();
     }, this.#syncBackoff.next());
   }
@@ -1194,12 +1194,12 @@ export class ObjectLink<Caller> {
   /**
    * After an apply: tabs holding the object hear which tables changed and
    * what the object's commits wrote (`notice`, undefined for anything), then
-   * the new status if it moved. A commit to tables the copy doesn't hold is
+   * the new status if it moved. A commit to tables the replica doesn't hold is
    * still heard, for reads that went to the object. The notice
-   * carries the copy's version only when `heldAtVersion`: a read answered at
+   * carries the replica's version only when `heldAtVersion`: a read answered at
    * that version or later then holds what it names (`askOnNotices`).
    */
-  #changed(tables: string[], version: number | null, phase: CopyPhase, notice: string[] | undefined, heldAtVersion = true) {
+  #changed(tables: string[], version: number | null, phase: ReplicaPhase, notice: string[] | undefined, heldAtVersion = true) {
     const before = this.#status;
     const wasHandedOff = this.#handedOff;
     this.#status = { phase, version };
@@ -1212,9 +1212,9 @@ export class ObjectLink<Caller> {
   }
 
   /**
-   * Tells the tabs of a commit the copy doesn't show yet, without a version,
+   * Tells the tabs of a commit the replica doesn't show yet, without a version,
    * so reads that went to the object ask again. While stalled, as they come:
-   * the copy applies them once the holder answers. And for one the copy
+   * the replica applies them once the holder answers. And for one the replica
    * can't take, whose rows the next catch-up brings.
    */
   #noticeAlone(delta: Extract<LinkServerMessage, { t: "delta" }>) {
@@ -1239,7 +1239,7 @@ export class ObjectLink<Caller> {
     if (!this.#handedOff) this.#host.notify({ t: "status", object: this.key, status: this.#status });
   }
 
-  /** Runs a write on a holder that may be frozen: `stalled` once the copy is marked so, while the call goes on. */
+  /** Runs a write on a holder that may be frozen: `stalled` once the replica is marked so, while the call goes on. */
   async #unlessStalled<T>(run: Promise<T>): Promise<T | "stalled"> {
     let stalled = () => {};
     const whenStalled = new Promise<"stalled">((resolve) => {
@@ -1253,16 +1253,16 @@ export class ObjectLink<Caller> {
     }
   }
 
-  /** What a copy listed when it opened: saved writes to take up, and the ended ones no tab heard of. */
-  #takeUp(opened: OpenedCopy<Caller>) {
+  /** What a replica listed when it opened: saved writes to take up, and the ended ones no tab heard of. */
+  #takeUp(opened: OpenedReplica<Caller>) {
     // Older holders answer without the lists.
     const writes = opened.writes ?? [];
-    // Ended here with no copy open, or sent another way by the tab that got no answer.
+    // Ended here with no replica open, or sent another way by the tab that got no answer.
     const over = writes.filter((write) => this.#leaveOut.has(write.id) && !this.pending.has(write.id)).map((write) => write.id);
     if (this.#saves) this.#leaveOut.clear();
     this.#writes.adopt(over.length ? writes.filter((write) => !over.includes(write.id)) : writes);
     this.#forget(over);
-    // Seen by the person, or heard by a tab, while no copy was open.
+    // Seen by the person, or heard by a tab, while no replica was open.
     const cleared = [...this.#clearLater];
     void this.#clearEnded(cleared);
     this.#setLate((opened.ended ?? []).filter((outcome) => !cleared.includes(outcome.id)));
@@ -1277,20 +1277,20 @@ export class ObjectLink<Caller> {
   }
 
   /**
-   * Takes writes off the copy's list, if one is open: their tabs heard they
-   * ended. Without one, the next opening leaves them out. One the copy fails
+   * Takes writes off the replica's list, if one is open: their tabs heard they
+   * ended. Without one, the next opening leaves them out. One the replica fails
    * at is tried again: nothing else would take its rows out.
    */
   #forget(ids: readonly string[], backoff = new Backoff({ random: this.#host.random })) {
     const holder = this.#host.holder();
-    const copy = this.#copy;
+    const replica = this.#replica;
     const later = () => {
       for (const id of ids) this.#leaveOut.add(id);
     };
     if (ids.length === 0) return;
     if (!this.#saves) later();
-    if (!holder || !copy || copy.generation !== holder.generation) return later();
-    void holder.call<string[]>("forget", { id: copy.id, ids: [...ids] } satisfies ForgetArgs).then(
+    if (!holder || !replica || replica.generation !== holder.generation) return later();
+    void holder.call<string[]>("forget", { id: replica.id, ids: [...ids] } satisfies ForgetArgs).then(
       (tables) => {
         if (this.#saves) for (const id of ids) this.#leaveOut.delete(id);
         if (tables.length && !this.#closed && !this.#stopped) this.#host.notify({ t: "changed", object: this.key, tables, version: this.#status.version, notice: [] });
@@ -1299,23 +1299,23 @@ export class ObjectLink<Caller> {
         later();
         if (isHolderGone(error)) return;
         setTimeout(() => {
-          if (this.#copy === copy && !this.#closed && !this.#stopped) this.#forget(ids, backoff);
+          if (this.#replica === replica && !this.#closed && !this.#stopped) this.#forget(ids, backoff);
         }, backoff.next());
       },
     );
   }
 
-  /** The copy forgets ended writes a tab has heard of, now or once it is open. */
+  /** The replica forgets ended writes a tab has heard of, now or once it is open. */
   async #clearEnded(ids: readonly string[]): Promise<void> {
     if (ids.length === 0) return;
     const holder = this.#host.holder();
-    const copy = this.#copy;
+    const replica = this.#replica;
     const saves = this.#saves;
-    // Listed until the saved copy has forgotten them: another may open meanwhile.
+    // Listed until the saved replica has forgotten them: another may open meanwhile.
     for (const id of ids) this.#clearLater.add(id);
-    if (!holder || !copy || copy.generation !== holder.generation) return;
+    if (!holder || !replica || replica.generation !== holder.generation) return;
     try {
-      await holder.call("clearEnded", { id: copy.id, ids: [...ids] } satisfies ForgetArgs);
+      await holder.call("clearEnded", { id: replica.id, ids: [...ids] } satisfies ForgetArgs);
     } catch {
       return;
     }
@@ -1330,17 +1330,17 @@ export class ObjectLink<Caller> {
     if (unheard.length) this.#setLate([...this.#late, ...unheard]);
   }
 
-  /** A write its tab sent to the object instead ran in the copy after all: it is undone there. */
+  /** A write its tab sent to the object instead ran in the replica after all: it is undone there. */
   async #undoLate(holder: Holder, id: number, write: string) {
-    // Until it is undone, and for good if the copy closes first.
+    // Until it is undone, and for good if the replica closes first.
     this.#leaveOut.add(write);
     const backoff = new Backoff({ random: this.#host.random });
     for (let failed = true; failed; ) {
       failed = false;
       await this.#enqueue(() =>
-        this.#withCopy(async (now, copy) => {
-          if (now !== holder || copy !== id) return;
-          const items: CopyInboxItem[] = [{ t: "refused", id: write, error: { code: "unavailable" } }];
+        this.#withReplica(async (now, replica) => {
+          if (now !== holder || replica !== id) return;
+          const items: ReplicaInboxItem[] = [{ t: "refused", id: write, error: { code: "unavailable" } }];
           failed = true;
           const result = await holder.call<DrainResult>("drain", { id, items } satisfies DrainArgs);
           failed = false;
@@ -1351,12 +1351,12 @@ export class ObjectLink<Caller> {
           if (result.status === "reset") await this.#sendSync(holder, id);
         }),
       );
-      // The object never hears of it, so nothing else would take its rows out of the copy.
+      // The object never hears of it, so nothing else would take its rows out of the replica.
       if (failed) await new Promise((resolve) => setTimeout(resolve, backoff.next()));
     }
   }
 
-  /** A message failed to apply: the copy is missing what it carried until one applies again. */
+  /** A message failed to apply: the replica is missing what it carried until one applies again. */
   #break() {
     const wasHandedOff = this.#handedOff;
     this.#broken = true;
@@ -1369,7 +1369,7 @@ export class ObjectLink<Caller> {
     if (!this.#handedOff) this.#host.notify({ t: "status", object: this.key, status: this.#status });
   }
 
-  /** Tabs hear the copy is `stalled`, and that anything may have changed: what waits for the holder, or what the object wrote unheard. */
+  /** Tabs hear the replica is `stalled`, and that anything may have changed: what waits for the holder, or what the object wrote unheard. */
   #handOff() {
     this.#host.notify({ t: "status", object: this.key, status: this.status });
     this.#host.notify({ t: "changed", object: this.key, tables: [], version: null });
@@ -1377,7 +1377,7 @@ export class ObjectLink<Caller> {
 
   /**
    * After the phase moved: in a phase that hears nothing from the object
-   * (`BEHIND_PHASES`), the copy hands its reads to the object once
+   * (`BEHIND_PHASES`), the replica hands its reads to the object once
    * `BEHIND_READS_MS` pass online; any other phase takes them back. The
    * caller tells the tabs the new status.
    */
@@ -1392,7 +1392,7 @@ export class ObjectLink<Caller> {
     this.#behindTimer = setTimeout(() => {
       this.#behindTimer = null;
       if (this.#behind || this.#closed || this.#stopped || !BEHIND_PHASES.has(this.#status.phase)) return;
-      // Offline the copy is all there is: look again later.
+      // Offline the replica is all there is: look again later.
       if (!(this.#host.online ?? deviceOnline)()) return this.#watchBehind();
       const wasHandedOff = this.#handedOff;
       this.#behind = true;
@@ -1402,24 +1402,24 @@ export class ObjectLink<Caller> {
 
   // ---- Plumbing ---------------------------------------------------------------
 
-  /** Runs `run` with the current holder and copy, or drops the work when there is none (the next holder syncs again). */
-  async #withCopy(run: (holder: Holder, id: number) => Promise<void>) {
+  /** Runs `run` with the current holder and replica, or drops the work when there is none (the next holder syncs again). */
+  async #withReplica(run: (holder: Holder, id: number) => Promise<void>) {
     const holder = this.#host.holder();
-    const copy = this.#copy;
-    if (!holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) return;
+    const replica = this.#replica;
+    if (!holder || !replica || replica.generation !== holder.generation || this.#stopped || this.#closed) return;
     try {
-      await run(holder, copy.id);
+      await run(holder, replica.id);
     } catch (error) {
-      await this.#failed(holder, copy.id, error);
+      await this.#failed(holder, replica.id, error);
     }
   }
 
-  /** A holder call failed: open the copy again if it closed, else count it, empty the copy after three, and sync again later. */
+  /** A holder call failed: open the replica again if it closed, else count it, empty the replica after three, and sync again later. */
   async #failed(holder: Holder, id: number, error: unknown) {
     if (this.#host.holder() !== holder || isHolderGone(error)) return;
-    if (error instanceof Error && error.name === "CopyGoneError") {
+    if (error instanceof Error && error.name === "ReplicaGoneError") {
       // Closed under the link (a wipe elsewhere): open it again.
-      this.#copy = null;
+      this.#replica = null;
       return this.#drive();
     }
     this.#problem(error);
@@ -1436,7 +1436,7 @@ export class ObjectLink<Caller> {
   }
 
   /** Tells the tabs each step once per socket, for traces (`step` messages). */
-  #step(step: CopyStep) {
+  #step(step: ReplicaStep) {
     if (this.#stepped.has(step)) return;
     this.#stepped.add(step);
     this.#host.notify({ t: "step", object: this.key, step, at: performance.timeOrigin + performance.now() });
@@ -1447,7 +1447,7 @@ export class ObjectLink<Caller> {
     return this.#queue;
   }
 
-  /** Runs a holder call or a turn of the queue, marking the copy stalled while it takes longer than `HOLDER_STALL_MS`. */
+  /** Runs a holder call or a turn of the queue, marking the replica stalled while it takes longer than `HOLDER_STALL_MS`. */
   async #watched<T>(run: () => Promise<T>): Promise<T> {
     let overdue = false;
     const timer = setTimeout(() => {
@@ -1479,7 +1479,7 @@ export class ObjectLink<Caller> {
     this.#host.notify({ t: "problem", object: this.key, message });
   }
 
-  #setPhase(phase: CopyPhase) {
+  #setPhase(phase: ReplicaPhase) {
     if (this.#status.phase === phase) return;
     this.#status = { ...this.#status, phase };
     this.#watchBehind();
@@ -1522,14 +1522,14 @@ function isHolderGone(error: unknown): boolean {
 }
 
 /**
- * Whether a read answered at the copy's version holds everything a batch's
+ * Whether a read answered at the replica's version holds everything a batch's
  * notice names. Not when a delta names a change without moving the version
  * (`from` = `to`): a commit that wrote only tables without a visibility rule
  * (a background job's progress, say) leaves the object's
  * version as it was, as presence and relay notices do, so an answer read
  * before it carries the same version.
  */
-function noticeHeldAtVersion(items: readonly CopyInboxItem[]): boolean {
+function noticeHeldAtVersion(items: readonly ReplicaInboxItem[]): boolean {
   return !items.some((item) => item.t === "delta" && Array.isArray(item.changed) && item.changed.length > 0 && item.to === item.from);
 }
 
@@ -1537,12 +1537,12 @@ function noticeHeldAtVersion(items: readonly CopyInboxItem[]): boolean {
  * What the object's commits in a batch wrote, from its deltas' `changed`
  *. A commit's pass names it on its last delta, and a change
  * outside a commit (who is present, a relay source) comes as an empty delta
- * at the copy's version naming it alone. A delta that moves the version
+ * at the replica's version naming it alone. A delta that moves the version
  * without `changed` is a catch-up (after `sync`, a `rows` answer, the HTTP
  * catch-up) or an object of an older build: undefined, for anything. Further
  * rows of a version and a `visible` list add nothing.
  */
-function noticeOf(items: readonly CopyInboxItem[]): string[] | undefined {
+function noticeOf(items: readonly ReplicaInboxItem[]): string[] | undefined {
   const names = new Set<string>();
   for (const item of items) {
     if (item.t !== "delta") continue;

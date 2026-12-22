@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { syncState } from "@rowtide/sync/cloudflare";
-import { syncCopySchema } from "@rowtide/sync/core";
+import { syncReplicaSchema } from "@rowtide/sync/core";
 import { expect } from "vitest";
 import { issueToken } from "../../examples/shared/auth";
 import { schemaVersionOf } from "../../examples/shared/define";
@@ -25,7 +25,7 @@ export const objectOf = (name, kind = "cards") => {
 export const tokenFor = (userId, now = Date.now()) => issueToken(env.TOKEN_SECRET, userId, now);
 
 /** The replica label for a role of the cards definition. */
-export const label = (role, definition = cardsDefinition) => syncCopySchema(schemaVersionOf(definition), role);
+export const label = (role, definition = cardsDefinition) => syncReplicaSchema(schemaVersionOf(definition), role);
 
 export const inObject = (name, run, kind = "cards") => runInDurableObject(objectOf(name, kind), (_instance, state) => run(state));
 export const versionOf = (name, kind = "cards") => inObject(name, (state) => syncState(state.storage.sql).version, kind);

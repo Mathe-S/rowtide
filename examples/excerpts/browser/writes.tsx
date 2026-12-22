@@ -1,4 +1,4 @@
-import type { DeviceCopyHandle, HubApp } from "@rowtide/sync/browser";
+import type { ReplicaHandle, HubApp } from "@rowtide/sync/browser";
 // #region writes-late
 import { useLateOutcomes } from "@rowtide/sync/react";
 // #endregion
@@ -19,7 +19,7 @@ export function limits(rest: Omit<HubApp<Caller>, "savedWrites">): HubApp<Caller
 }
 
 // #region writes-late
-export function LateWrites({ handle }: { handle: DeviceCopyHandle | null }) {
+export function LateWrites({ handle }: { handle: ReplicaHandle | null }) {
   const { outcomes, clear } = useLateOutcomes(handle);
   if (outcomes.length === 0) return null;
   return (

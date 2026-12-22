@@ -195,8 +195,8 @@ export class World {
     const other = end();
     const wire = (from, to, lane) => {
       from.postMessage = (data, transfer = []) => {
-        const copy = structuredClone(data);
-        this.send(lane, () => to.onmessage?.({ data: copy, ports: [...transfer] }));
+        const replica = structuredClone(data);
+        this.send(lane, () => to.onmessage?.({ data: replica, ports: [...transfer] }));
       };
     };
     const lanes = [this.lane(`${name} ->`, owner), this.lane(`${name} <-`, owner)];

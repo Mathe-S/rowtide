@@ -3,7 +3,7 @@ import {
   checksumOf,
   SYNC_PROTOCOL,
   SyncRefusal,
-  syncCopySchema,
+  syncReplicaSchema,
   tablesDependingOn,
   type ErrorMessage,
   type Json,
@@ -22,22 +22,22 @@ import { seesWholeTable, visibleIds, visibleRows, type SyncSource, type VisibleI
  * Replicas over the live socket: `sync` and `rows` from a device, and the
  * deltas sent after every commit.
  *
- * - A socket becomes synced when it sends `sync` for a copy the object can
+ * - A socket becomes synced when it sends `sync` for a replica the object can
  *   catch up. Its attachment then holds `sync: { v, role, n }`: the version
- *   its copy has been sent up to, the role the copy was built for and the
+ *   its replica has been sent up to, the role the replica was built for and the
  *   number the device gave that `sync`, if any. That and SQLite are all a
  *   wake from hibernation needs.
  * - Every `snapshot`, `delta` and `visible` carries that number. A device
  *   that sends `sync` again on an open socket goes back to its saved version,
  *   and what the object sent before it read the new `sync` no longer fits
- *   that copy: the number tells the device which those are.
+ *   that replica: the number tells the device which those are.
  * - Who the person is and their role come from the socket's verified token
  *   and the object's own rows (`callerOf`), checked again at every commit. The
- *   copy's label (`syncCopySchema`, schema version and role) that a device
+ *   replica's label (`syncReplicaSchema`, schema version and role) that a device
  *   sends only chooses between a snapshot and a catch-up; everything sent is
  *   filtered for the verified role, so a false label can only cost its own
  *   device rows it already held.
- * - A role change replaces the copy with a snapshot rather than reconciling
+ * - A role change replaces the replica with a snapshot rather than reconciling
  *   by `visible`: roles hold different columns, and a kept row would keep the
  *   old role's columns. Losing every role answers `forbidden`.
  * - Every message is filtered by the receiving socket's role. A table the
@@ -81,7 +81,7 @@ export type SyncLimits = { deltaRows: number; deltaSize: number; catchUpRows: nu
 
 /**
  * A synced socket's state, in its attachment: the version sent up to, the
- * role its copy was built for, the number of its last `sync` (absent for a
+ * role its replica was built for, the number of its last `sync` (absent for a
  * device that doesn't number them) and whether it was offered a `check`.
  */
 export type SocketSyncState = { v: number; role: string; n?: number; check?: true };
@@ -354,8 +354,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const caller = this.#callerOf(attachment.caller);
     if (!caller) return this.#replace(peer, attachment, null);
     const { version } = syncState(this.#source.sql);
-    // No copy, another schema or role, or a copy from before a wipe.
-    if (message.version === null || message.schema !== this.#copySchema(caller.role) || message.version > version) {
+    // No replica, another schema or role, or a replica from before a wipe.
+    if (message.version === null || message.schema !== this.#replicaSchema(caller.role) || message.version > version) {
       return peer.send(this.#snapshot(attachment, caller.role));
     }
     this.#catchUp(peer, caller, message.version, new Set(this.#unloggedDependencies().keys()), newPass(), true);
@@ -646,17 +646,17 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     return found;
   }
 
-  #copySchema(role: string): string {
+  #replicaSchema(role: string): string {
     this.#schemaVersion ??= this.#host.schemaVersion();
-    return syncCopySchema(this.#schemaVersion, role);
+    return syncReplicaSchema(this.#schemaVersion, role);
   }
 
   #snapshot(attachment: SyncAttachment<C>, role: string): SyncReply {
     const socketPath = attachment.path ?? `/live/${this.#host.kind}/${encodeURIComponent(this.#host.objectName())}`;
-    return { t: "snapshot", path: `${socketPath}/snapshot`, schema: this.#copySchema(role) };
+    return { t: "snapshot", path: `${socketPath}/snapshot`, schema: this.#replicaSchema(role) };
   }
 
-  /** A copy the caller may no longer hold as it is: a snapshot for a new role, `forbidden` for none. */
+  /** A replica the caller may no longer hold as it is: a snapshot for a new role, `forbidden` for none. */
   #replace(peer: Peer<C>, attachment: SyncAttachment<C>, caller: SyncCaller | null) {
     this.#unsync(peer);
     if (caller) peer.send(this.#snapshot(attachment, caller.role));

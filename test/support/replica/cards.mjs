@@ -1,9 +1,9 @@
 import initialize from "@sqlite.org/sqlite-wasm";
 import { createSqliteLoader } from "../../../src/browser/index.ts";
-import { createCopyRunner } from "../../../src/core/index.ts";
-import { migrations, SCHEMA } from "../copies.mjs";
+import { createReplicaRunner } from "../../../src/core/index.ts";
+import { migrations, SCHEMA } from "../replicas.mjs";
 
-// Device code for the cards fixture (../copies.mjs) in plain SQL: what a
+// Device code for the cards fixture (../replicas.mjs) in plain SQL: what a
 // host's runner gives Rowtide. Its rules send `cards` to both roles, the tags
 // with history (so reading them isn't local) and comments to editors only;
 // nothing else has a rule. A card is the caller's when its owner is their
@@ -156,7 +156,7 @@ const mutations = {
   },
 };
 
-export const cardsRunner = createCopyRunner({
+export const cardsRunner = createReplicaRunner({
   kind: "deck",
   schemaVersion: SCHEMA,
   migrations,

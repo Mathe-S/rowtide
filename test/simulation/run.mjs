@@ -160,13 +160,13 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         // A write that failed to run again for the disk's sake shows at the next rebase.
         const [unseen] = setup.faults.includes("disk") ? [] : device.unseen();
         if (unseen) return ["replica", `${device.name} doesn't show ${unseen.method} ${unseen.id}, which waits`];
-        if (!device.quiet || device.copy.version !== object.version) continue;
-        const key = `${object.life} ${object.version} ${device.copy.version} ${counts.checked} ${counts.snapshots}`;
+        if (!device.quiet || device.replica.version !== object.version) continue;
+        const key = `${object.life} ${object.version} ${device.replica.version} ${counts.checked} ${counts.snapshots}`;
         if (compared.get(device) === key) continue;
         compared.set(device, key);
         counts.compared++;
         const found = device.differences();
-        if (found.length) return ["replica", `${device.name} says it is current at ${device.copy.version}: ${found.join("; ")}`];
+        if (found.length) return ["replica", `${device.name} says it is current at ${device.replica.version}: ${found.join("; ")}`];
       }
       return null;
     };
@@ -203,7 +203,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         return false;
       }
       if (!object.callerOf(device.caller())) return !device.tabs[0].status || device.tabs[0].status.phase === "forbidden";
-      return device.quiet && device.copy.version === object.version;
+      return device.quiet && device.replica.version === object.version;
     };
     while (!(devices.every(ended) && !world.ready().length)) {
       const ready = world.ready();
@@ -213,7 +213,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
       if (found) return { problem: found, at: steps.length, counts, done };
       if (world.now > until || ++turns > 20_000) {
         const say = (device) =>
-          `${device.name} ${JSON.stringify(device.tabs[0]?.status)}, at ${device.copy?.version} of ${object.version}, writes ${JSON.stringify(device.copy && !device.copy.closed ? device.copy.undo.writes() : null)}`;
+          `${device.name} ${JSON.stringify(device.tabs[0]?.status)}, at ${device.replica?.version} of ${object.version}, writes ${JSON.stringify(device.replica && !device.replica.closed ? device.replica.undo.writes() : null)}`;
         return { problem: ["stuck", devices.filter((device) => !ended(device)).map(say).join("; ") || "work without end"], at: steps.length, counts, done };
       }
     }

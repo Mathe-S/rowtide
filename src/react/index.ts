@@ -1,2 +1,2 @@
-export * from "./copy-reader.js";
+export * from "./replica-reader.js";
 export * from "./hooks.js";

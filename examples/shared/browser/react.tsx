@@ -1,6 +1,6 @@
-import { deviceCode, type DeviceCodeLoaders, type DeviceCopyHandle, type DeviceSync } from "@rowtide/sync/browser";
+import { deviceCode, type DeviceCodeLoaders, type ReplicaHandle, type DeviceSync } from "@rowtide/sync/browser";
 import type { Json, WireError } from "@rowtide/sync/core";
-import { copyReader, useCopyQuery, type CopyReader } from "@rowtide/sync/react";
+import { replicaReader, useReplicaQuery, type ReplicaReader } from "@rowtide/sync/react";
 import { useEffect, useMemo, useState } from "react";
 import type { Caller } from "../tokens";
 import type { AppNames } from "./names";
@@ -59,7 +59,7 @@ export async function signOut<Kind extends string>(app: SyncApp<Kind>, person: s
   return true;
 }
 
-export type Replica = { reader: CopyReader; handle: DeviceCopyHandle };
+export type Replica = { reader: ReplicaReader; handle: ReplicaHandle };
 
 /** Opens the object's replica while the component is mounted. Null until it is open. A new `attempt` opens it again, after access changed. */
 export function useReplica<Kind extends string>(app: SyncApp<Kind>, sync: DeviceSync | null, kind: Kind, name: string, attempt = 0): Replica | null {
@@ -68,11 +68,11 @@ export function useReplica<Kind extends string>(app: SyncApp<Kind>, sync: Device
   useEffect(() => {
     if (!sync) return;
     let closed = false;
-    let handle: DeviceCopyHandle | null = null;
+    let handle: ReplicaHandle | null = null;
     void code.spec(kind, name).then((spec) => {
       if (closed || !spec) return;
       handle = sync.open(spec);
-      setReplica({ reader: copyReader(handle), handle });
+      setReplica({ reader: replicaReader(handle), handle });
     });
     return () => {
       closed = true;
@@ -112,7 +112,7 @@ export type Live<R> = { value: R | undefined; error: WireError | null; from: "re
  */
 export function useLiveQuery<R>(session: Session, object: ObjectRef, replica: Replica | null, method: string, args: Json): Live<R> {
   const reader = replica?.reader ?? null;
-  const answer = useCopyQuery<R>(reader, method, args);
+  const answer = useReplicaQuery<R>(reader, method, args);
   const argsKey = JSON.stringify(args);
   const key = `${object.kind}/${object.name} ${method} ${argsKey}`;
   const [server, setServer] = useState<{ key: string; answer: CallAnswer } | null>(null);

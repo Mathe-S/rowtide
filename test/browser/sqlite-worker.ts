@@ -1,6 +1,6 @@
 import {
-  CopyHolder,
-  CopyStore,
+  ReplicaHolder,
+  ReplicaStore,
   createSqliteLoader,
   deviceCode,
   HOLDER_IMMEDIATE_OPS,
@@ -19,9 +19,9 @@ import { BUILD, names, type Caller } from "./app.ts";
 
 const loadSqlite = createSqliteLoader(() => import("@sqlite.org/sqlite-wasm").then((module) => module.default()));
 const code = deviceCode<"board", Caller>({ board: () => import("./cards.ts").then((module) => module.default) });
-const holder = new CopyHolder<Caller>({
+const holder = new ReplicaHolder<Caller>({
   openStore: (mode) =>
-    openStoreRetrying(mode, (options) => CopyStore.open(options, { location: names.location, loadSqlite, unusedMs: 30 * 24 * 60 * 60_000 }), SAVED_STORE_RETRIES_MS),
+    openStoreRetrying(mode, (options) => ReplicaStore.open(options, { location: names.location, loadSqlite, unusedMs: 30 * 24 * 60 * 60_000 }), SAVED_STORE_RETRIES_MS),
   fetch: (input, init) => fetch(input, init),
   loadRunner: (kind) => (code.has(kind) ? code.load(kind) : Promise.resolve(null)),
 });

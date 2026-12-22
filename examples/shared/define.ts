@@ -8,7 +8,7 @@ import {
   notSent,
   syncCallerOf,
   syncSchemaVersion,
-  type CopyMigrations,
+  type ReplicaMigrations,
   type Json,
   type NotSent,
   type OwnDependency,
@@ -139,7 +139,7 @@ export type ObjectDefinition<S extends Schema> = {
   kind: string;
   schema: S;
   /** The SQL that builds the object's tables, and a replica's. Add entries; never edit one that shipped. */
-  migrations: CopyMigrations;
+  migrations: ReplicaMigrations;
   sync: SyncRules<S>;
   methods: Readonly<Record<string, Method<S>>>;
 };
@@ -171,7 +171,7 @@ export function flag(args: Json, key: string): boolean {
 }
 
 /** Builds the migrations from statements in order: one entry per shipped change. */
-export function migrations(entries: readonly { tag: string; sql: string }[]): CopyMigrations {
+export function migrations(entries: readonly { tag: string; sql: string }[]): ReplicaMigrations {
   return {
     journal: { entries: entries.map((entry, idx) => ({ idx, tag: entry.tag })) },
     migrations: Object.fromEntries(entries.map((entry, idx) => [`m${String(idx).padStart(4, "0")}`, entry.sql])),

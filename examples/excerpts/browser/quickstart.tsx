@@ -15,7 +15,7 @@ const BOARD = { kind: "notes" as const, name: "board" };
 // #region quickstart-list
 function Board({ person }: { person: string }) {
   const sync = useSync(app, person); // starts sync in an effect, by dynamic import
-  const replica = useReplica(app, sync, BOARD.kind, BOARD.name); // sync.open(spec), copyReader(handle)
+  const replica = useReplica(app, sync, BOARD.kind, BOARD.name); // sync.open(spec), replicaReader(handle)
   const notes = useLiveQuery<Note[]>(app.session, BOARD, replica, "list", {});
   const late = useLateOutcomes(replica?.handle ?? null); // writes from an earlier visit that weren't applied
   const [body, setBody] = useState("");

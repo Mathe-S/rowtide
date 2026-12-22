@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { Backoff, CopyHolder, CopyStore, openStoreRetrying, startDeviceSync, watchCopy } from "../../src/browser/index.ts";
-import { diskFiles, migrations, SCHEMA } from "../support/copies.mjs";
+import { Backoff, ReplicaHolder, ReplicaStore, openStoreRetrying, startDeviceSync, watchReplica } from "../../src/browser/index.ts";
+import { diskFiles, migrations, SCHEMA } from "../support/replicas.mjs";
 import { LOCATION, tabApp } from "../support/transport/app.mjs";
 import { FakeObject } from "../support/transport/fake-object.mjs";
 import { BOARD, FakeServer, loadSqlite, PERSON, testHolder, tokenFor } from "../support/transport/test-hub.mjs";
@@ -42,7 +42,7 @@ describe("the holder", () => {
     const open = async ({ mode }) => {
       opened.push(mode);
       if (mode === "saved" && busy-- > 0) throw new Error("NoModificationAllowedError");
-      return CopyStore.open({ mode, sqlite3, files: mode === "saved" ? diskFiles(sqlite3).files : undefined }, CONFIG());
+      return ReplicaStore.open({ mode, sqlite3, files: mode === "saved" ? diskFiles(sqlite3).files : undefined }, CONFIG());
     };
     expect((await openStoreRetrying("saved", open, [1, 1, 1])).saved).toBe(true);
     expect(opened).toEqual(["saved", "saved", "saved"]);
@@ -57,26 +57,26 @@ describe("the holder", () => {
     const board = server.add(new FakeObject(BOARD.kind, BOARD.name, [["a", PERSON, "house", 0]]));
     const fetched = [];
     const disk = diskFiles(sqlite3);
-    const holder = new CopyHolder({
-      openStore: (mode) => CopyStore.open({ mode, sqlite3, files: disk.files }, CONFIG()),
+    const holder = new ReplicaHolder({
+      openStore: (mode) => ReplicaStore.open({ mode, sqlite3, files: disk.files }, CONFIG()),
       fetch: async (input, init) => {
         fetched.push({ url: String(input), headers: new Headers(init?.headers), credentials: init?.credentials });
         return server.fetch(input, init);
       },
       loadRunner: async () => null,
     });
-    const copy = await holder.open({ person: PERSON, object: OBJECT, mode: "saved" });
+    const replica = await holder.open({ person: PERSON, object: OBJECT, mode: "saved" });
     const token = tokenFor(PERSON);
     const url = `https://app.example${board.snapshotPath}`;
-    expect(await holder.snapshot({ id: copy.id, url, token })).toMatchObject({ status: "applied", version: 1, tables: ["cards"] });
+    expect(await holder.snapshot({ id: replica.id, url, token })).toMatchObject({ status: "applied", version: 1, tables: ["cards"] });
     expect(fetched[0]).toMatchObject({ url, credentials: "omit" });
     expect(fetched[0].headers.get("authorization")).toBe(`Bearer ${token}`);
     expect(fetched[0].url).not.toContain(token);
     board.forbidden.add(PERSON);
-    expect(await holder.snapshot({ id: copy.id, url, token })).toEqual({ status: "refused", code: "forbidden", httpStatus: 403 });
+    expect(await holder.snapshot({ id: replica.id, url, token })).toEqual({ status: "refused", code: "forbidden", httpStatus: 403 });
     server.snapshotAnswers.push(new Response("<html>", { status: 502 }));
-    expect(await holder.snapshot({ id: copy.id, url, token })).toEqual({ status: "refused", code: "http", httpStatus: 502 });
-    expect((await holder.inspect({ id: copy.id })).tables.cards).toBe(1);
+    expect(await holder.snapshot({ id: replica.id, url, token })).toEqual({ status: "refused", code: "http", httpStatus: 502 });
+    expect((await holder.inspect({ id: replica.id })).tables.cards).toBe(1);
     await holder.close();
   });
 
@@ -87,7 +87,7 @@ describe("the holder", () => {
     expect(await holder.wipePerson({ person: PERSON, modes: ["memory"] })).toBe(1);
     expect(disk.opened).toEqual([]);
     await holder.open({ person: PERSON, object: OBJECT, mode: "saved" });
-    expect(await holder.wipeCopy({ person: PERSON, object: OBJECT, modes: ["saved"] })).toBe(true);
+    expect(await holder.wipeReplica({ person: PERSON, object: OBJECT, modes: ["saved"] })).toBe(true);
     expect(disk.disk.size).toBe(0);
     await holder.close();
     await expect(holder.open({ person: PERSON, object: OBJECT, mode: "saved" })).rejects.toThrow(/closed/);
@@ -143,7 +143,7 @@ describe("a watched query", () => {
   it("runs again only when a table it read changes, coalescing changes during a run into one more", async () => {
     const driven = drivenSource();
     const seen = [];
-    const stop = watchCopy(driven.source, (answer) => seen.push(answer));
+    const stop = watchReplica(driven.source, (answer) => seen.push(answer));
     expect(driven.runs).toHaveLength(1);
     await driven.answer(local(1));
     driven.change("scores");
@@ -166,10 +166,10 @@ describe("a watched query", () => {
   it("never gives an answer older than one it gave, and runs again on the next status", async () => {
     const driven = drivenSource();
     const seen = [];
-    watchCopy(driven.source, (answer) => seen.push(answer));
+    watchReplica(driven.source, (answer) => seen.push(answer));
     await driven.answer(local(5));
     driven.change("cards");
-    // A new holder reopened the copy at its saved version.
+    // A new holder reopened the replica at its saved version.
     await driven.answer(local(4));
     expect(seen).toEqual([local(5)]);
     driven.status();
@@ -180,7 +180,7 @@ describe("a watched query", () => {
   it("tries again after not ready on any change or status, and not after the code decided", async () => {
     const driven = drivenSource();
     const seen = [];
-    watchCopy(driven.source, (answer) => seen.push(answer));
+    watchReplica(driven.source, (answer) => seen.push(answer));
     await driven.answer({ local: false, reason: "not-ready" });
     driven.status();
     await driven.answer({ local: false, reason: "unavailable" });
@@ -192,10 +192,10 @@ describe("a watched query", () => {
     expect(seen.map((answer) => !answer.local && answer.reason)).toEqual(["not-ready", "unavailable", "unruled"]);
   });
 
-  it("runs again after a local answer only when the copy is marked stalled", async () => {
+  it("runs again after a local answer only when the replica is marked stalled", async () => {
     const driven = drivenSource();
     const seen = [];
-    watchCopy(driven.source, (answer) => seen.push(answer));
+    watchReplica(driven.source, (answer) => seen.push(answer));
     await driven.answer(local(3));
     driven.status();
     expect(driven.runs).toHaveLength(0);
@@ -203,7 +203,7 @@ describe("a watched query", () => {
     driven.status(true);
     await driven.answer({ local: false, reason: "unavailable" });
     expect(seen).toEqual([local(3), { local: false, reason: "unavailable" }]);
-    // The holder answers again: the copy takes back over.
+    // The holder answers again: the replica takes back over.
     driven.status();
     await driven.answer(local(5));
     expect(seen.at(-1)).toEqual(local(5));
@@ -212,7 +212,7 @@ describe("a watched query", () => {
   it("gives nothing after it stops, even an answer already under way", async () => {
     const driven = drivenSource();
     const seen = [];
-    const stop = watchCopy(driven.source, (answer) => seen.push(answer));
+    const stop = watchReplica(driven.source, (answer) => seen.push(answer));
     stop();
     await driven.answer(local(1));
     driven.change("cards");
@@ -222,13 +222,13 @@ describe("a watched query", () => {
 
   it("treats a failed run as unavailable", async () => {
     const seen = [];
-    watchCopy({ run: () => Promise.reject(new Error("gone")), onChange: () => () => undefined, onStatus: () => () => undefined }, (answer) => seen.push(answer));
+    watchReplica({ run: () => Promise.reject(new Error("gone")), onChange: () => () => undefined, onStatus: () => () => undefined }, (answer) => seen.push(answer));
     await vi.waitFor(() => expect(seen).toEqual([{ local: false, reason: "unavailable" }]));
   });
 });
 
 describe("a tab of another build", () => {
-  it("reads other-build, holds nothing and answers no query from a copy", async () => {
+  it("reads other-build, holds nothing and answers no query from a replica", async () => {
     vi.stubGlobal("Worker", class {});
     const channel = new MessageChannel();
     channel.port1.onmessage = (event) => {
@@ -248,8 +248,8 @@ describe("a tab of another build", () => {
       tabApp(() => null),
     );
     await vi.waitFor(() => expect(sync.state.status).toBe("other-build"));
-    const copy = sync.open(OBJECT);
-    expect(await copy.query("cards.mine", {})).toEqual({ local: false, reason: "not-ready" });
+    const replica = sync.open(OBJECT);
+    expect(await replica.query("cards.mine", {})).toEqual({ local: false, reason: "not-ready" });
     painted();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(createWorker).not.toHaveBeenCalled();

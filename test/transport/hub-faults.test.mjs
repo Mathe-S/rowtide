@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { diskFiles } from "../support/copies.mjs";
+import { diskFiles } from "../support/replicas.mjs";
 import { runner, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
 import { FakeObject } from "../support/transport/fake-object.mjs";
 import { BOARD, FakeLocks, FakeServer, loadSqlite, OTHER, PERSON, testHolder, testHub, TestTab, tokenFor, until } from "../support/transport/test-hub.mjs";
@@ -7,7 +7,7 @@ import { BOARD, FakeLocks, FakeServer, loadSqlite, OTHER, PERSON, testHolder, te
 // Two faults at once: a write interrupted at one of three points, crossed
 // with a second fault while the device is cut off, and another person
 // writing meanwhile from their own browser. Whatever the pair, each
-// person's copy shows their own write at once, both copies end at the
+// person's replica shows their own write at once, both replicas end at the
 // object's rows, and the object runs each write once. Real holders on real
 // SQLite WebAssembly; `FakeObject` stands in for the object, so roles and
 // visibility are not part of this.
@@ -109,11 +109,11 @@ const seconds = {
     server.refusedTokens.add(ada.stale);
     return { tab: ada.first };
   },
-  "the object's history no longer reaches the copy": async (ada) => {
+  "the object's history no longer reaches the replica": async (ada) => {
     board.answerNextSync = { t: "snapshot", path: board.snapshotPath, schema: board.label };
     return { tab: ada.first };
   },
-  "the browser evicted the copy's files": async (ada) => {
+  "the browser evicted the replica's files": async (ada) => {
     await handOver(ada, true);
     return { tab: ada.second };
   },
@@ -149,7 +149,7 @@ describe("a write interrupted, with a second fault before the object is back", (
         // New sockets and requests fail from here; the open ones stay.
         server.objects.delete(board.path);
         await interrupt(ada);
-        // Ada's own copy shows her write at once, sent or not.
+        // Ada's own replica shows her write at once, sent or not.
         expect(await body(ada.first, "a")).toBe("my house");
 
         // Ben writes meanwhile, on his open socket.
@@ -173,7 +173,7 @@ describe("a write interrupted, with a second fault before the object is back", (
           ["a", "my house"],
           ["c", "my cat"],
         ]);
-        // Both copies end at the object's rows, with nothing waiting and nothing late.
+        // Both replicas end at the object's rows, with nothing waiting and nothing late.
         for (const on of [tab, ben]) {
           expect([await body(on, "a"), await body(on, "c")]).toEqual(["my house", "my cat"]);
           expect(await on.inspect()).toMatchObject({ writes: [], link: { pending: [] } });

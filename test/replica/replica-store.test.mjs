@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { CopyClosedError, CopyMigrationError, CopyStore, copyPath, personFolder, readHeader } from "../../src/browser/index.ts";
-import { diskFiles, label, migrations, OTHER_SCHEMA, READER_CARD_COLUMNS, rowsOf, SCHEMA } from "../support/copies.mjs";
+import { ReplicaClosedError, ReplicaMigrationError, ReplicaStore, replicaPath, personFolder, readHeader } from "../../src/browser/index.ts";
+import { diskFiles, label, migrations, OTHER_SCHEMA, READER_CARD_COLUMNS, rowsOf, SCHEMA } from "../support/replicas.mjs";
 import { LOCATION, loadSqlite, storeConfig, UNUSED_MS } from "../support/replica/cards.mjs";
 
 // Opening, building and wiping replicas on real SQLite WebAssembly.
@@ -12,11 +12,11 @@ const START = Date.UTC(2026, 10, 14, 12);
 const DAY = 24 * 60 * 60_000;
 const DECK = { kind: "deck", name: "home-deck" };
 const PROFILE = { kind: "profile", name: "mia" };
-const pathOf = (person, object = DECK) => copyPath(LOCATION, person, object);
+const pathOf = (person, object = DECK) => replicaPath(LOCATION, person, object);
 const folderOf = (person) => personFolder(LOCATION, person);
 
-const storeOn = (files = disk.files) => CopyStore.open({ mode: "saved", sqlite3, files, now: () => clock }, storeConfig);
-const openAs = (store, person, object = DECK, schemaVersion = SCHEMA, afterOpen) => store.openCopy({ person, object, schemaVersion, migrations, afterOpen });
+const storeOn = (files = disk.files) => ReplicaStore.open({ mode: "saved", sqlite3, files, now: () => clock }, storeConfig);
+const openAs = (store, person, object = DECK, schemaVersion = SCHEMA, afterOpen) => store.openReplica({ person, object, schemaVersion, migrations, afterOpen });
 
 const snapshot = {
   schema: label("reader"),
@@ -50,10 +50,10 @@ describe("file names", () => {
     expect(first).not.toMatch(/ivy|example|home/);
     expect(first.startsWith(await folderOf("ivy@example.com"))).toBe(true);
     expect(await pathOf("ivy@example.com", PROFILE)).not.toBe(first);
-    await expect(pathOf("ivy@example.com", { kind: "../x", name: "y" })).rejects.toThrow(/can't name a copy/);
+    await expect(pathOf("ivy@example.com", { kind: "../x", name: "y" })).rejects.toThrow(/can't name a replica/);
   });
 
-  it("keep two people's copies of one object apart on one device", async () => {
+  it("keep two people's replicas of one object apart on one device", async () => {
     const store = await storeOn();
     const ivy = await openAs(store, "ivy");
     ivy.applySnapshot(snapshot);
@@ -64,12 +64,12 @@ describe("file names", () => {
 });
 
 describe("opening", () => {
-  it("builds a copy with the object's migrations and a header, with foreign keys off", async () => {
+  it("builds a replica with the object's migrations and a header, with foreign keys off", async () => {
     const store = await storeOn();
     const opened = vi.fn();
-    const copy = await openAs(store, "mia", DECK, SCHEMA, opened);
-    expect(opened).toHaveBeenCalledWith(copy, { created: true });
-    expect(readHeader(copy.db)).toEqual({
+    const replica = await openAs(store, "mia", DECK, SCHEMA, opened);
+    expect(opened).toHaveBeenCalledWith(replica, { created: true });
+    expect(readHeader(replica.db)).toEqual({
       person: "mia",
       object: "deck/home-deck",
       schemaVersion: SCHEMA,
@@ -78,7 +78,7 @@ describe("opening", () => {
       createdAt: START,
       usedAt: START,
     });
-    expect(copy.db.selectValues("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite%' ORDER BY name")).toEqual([
+    expect(replica.db.selectValues("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite%' ORDER BY name")).toEqual([
       "_copy",
       "_pending",
       "_pending_ended",
@@ -91,53 +91,53 @@ describe("opening", () => {
       "scores",
     ]);
     // Three undo triggers per table.
-    expect(copy.db.selectValue("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND substr(name, 1, 6) = '_undo_'")).toBe(15);
-    expect(copy.db.selectValue("PRAGMA recursive_triggers")).toBe(1);
+    expect(replica.db.selectValue("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND substr(name, 1, 6) = '_undo_'")).toBe(15);
+    expect(replica.db.selectValue("PRAGMA recursive_triggers")).toBe(1);
     // The migration turned them on again; a replica lacks parent rows.
-    expect(copy.db.selectValue("PRAGMA foreign_keys")).toBe(0);
-    copy.db.exec("INSERT INTO card_tags (card_id, tag) VALUES ('no such card', 'x')");
-    expect(copy.syncMessage()).toEqual({ t: "sync", protocol: 1, schema: SCHEMA, version: null });
+    expect(replica.db.selectValue("PRAGMA foreign_keys")).toBe(0);
+    replica.db.exec("INSERT INTO card_tags (card_id, tag) VALUES ('no such card', 'x')");
+    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 1, schema: SCHEMA, version: null });
   });
 
-  it("opens a saved copy as it was, runs no migration and marks it used", async () => {
+  it("opens a saved replica as it was, runs no migration and marks it used", async () => {
     let store = await storeOn();
-    let copy = await openAs(store, "mia");
-    copy.applySnapshot(snapshot);
-    copy.db.exec("DELETE FROM scores");
+    let replica = await openAs(store, "mia");
+    replica.applySnapshot(snapshot);
+    replica.db.exec("DELETE FROM scores");
     store.close();
     expect(disk.openNow()).toEqual([]);
 
     clock = START + 3 * DAY;
     store = await storeOn();
     const opened = vi.fn();
-    copy = await openAs(store, "mia", DECK, SCHEMA, opened);
-    expect(opened).toHaveBeenCalledWith(copy, { created: false });
+    replica = await openAs(store, "mia", DECK, SCHEMA, opened);
+    expect(opened).toHaveBeenCalledWith(replica, { created: false });
     // The migration's seed row would be back had it run again.
-    expect(rowsOf(copy.db, "scores")).toEqual([]);
-    expect(rowsOf(copy.db, "cards")).toHaveLength(1);
-    expect(readHeader(copy.db)).toMatchObject({ label: label("reader"), version: 5, createdAt: START, usedAt: START + 3 * DAY });
-    expect(copy.db.selectValue("PRAGMA foreign_keys")).toBe(0);
+    expect(rowsOf(replica.db, "scores")).toEqual([]);
+    expect(rowsOf(replica.db, "cards")).toHaveLength(1);
+    expect(readHeader(replica.db)).toMatchObject({ label: label("reader"), version: 5, createdAt: START, usedAt: START + 3 * DAY });
+    expect(replica.db.selectValue("PRAGMA foreign_keys")).toBe(0);
   });
 
-  it("returns the copy already open", async () => {
+  it("returns the replica already open", async () => {
     const store = await storeOn();
     const [first, second] = await Promise.all([openAs(store, "mia"), openAs(store, "mia")]);
     expect(second).toBe(first);
     expect(await openAs(store, "mia")).toBe(first);
   });
 
-  it("deletes and rebuilds a copy built by code with another schema version", async () => {
+  it("deletes and rebuilds a replica built by code with another schema version", async () => {
     let store = await storeOn();
     (await openAs(store, "mia")).applySnapshot(snapshot);
     store.close();
     store = await storeOn();
     const opened = vi.fn();
-    const copy = await openAs(store, "mia", DECK, OTHER_SCHEMA, opened);
-    expect(opened).toHaveBeenCalledWith(copy, { created: true });
-    expect([copy.label, copy.schemaVersion, rowsOf(copy.db, "cards")]).toEqual([null, OTHER_SCHEMA, []]);
+    const replica = await openAs(store, "mia", DECK, OTHER_SCHEMA, opened);
+    expect(opened).toHaveBeenCalledWith(replica, { created: true });
+    expect([replica.label, replica.schemaVersion, rowsOf(replica.db, "cards")]).toEqual([null, OTHER_SCHEMA, []]);
   });
 
-  it("never reads another person's copy as this person's, nor a file that isn't a copy", async () => {
+  it("never reads another person's replica as this person's, nor a file that isn't a replica", async () => {
     quietSqlite();
     let store = await storeOn();
     (await openAs(store, "ivy")).applySnapshot(snapshot);
@@ -176,9 +176,9 @@ describe("opening", () => {
 
   async function savedWithWrite() {
     const store = await storeOn();
-    const copy = await openAs(store, "mia");
-    copy.applySnapshot(snapshot);
-    copy.savedWrites.add({ id: "w1", method: "cards.create", args: {}, now: clock, caller: null });
+    const replica = await openAs(store, "mia");
+    replica.applySnapshot(snapshot);
+    replica.savedWrites.add({ id: "w1", method: "cards.create", args: {}, now: clock, caller: null });
     store.close();
   }
 
@@ -191,16 +191,16 @@ describe("opening", () => {
     expect((await openAs(store, "mia")).version).toBe(5);
   });
 
-  it("keeps a copy the disk fails to read, with the writes it saved, and builds it again only when that goes on", async () => {
+  it("keeps a replica the disk fails to read, with the writes it saved, and builds it again only when that goes on", async () => {
     await savedWithWrite();
     let left = failing(/sqlite_schema|_copy/, 2);
-    // Neither the store as it opens nor the copy's own opening takes it for a file that isn't a copy.
+    // Neither the store as it opens nor the replica's own opening takes it for a file that isn't a replica.
     const store = await storeOn();
     expect(left()).toBe(1);
     await expect(openAs(store, "mia")).rejects.toThrow("disk I/O error");
-    const copy = await openAs(store, "mia");
-    expect([copy.version, copy.savedWrites.all().map((write) => write.id)]).toEqual([5, ["w1"]]);
-    copy.close();
+    const replica = await openAs(store, "mia");
+    expect([replica.version, replica.savedWrites.all().map((write) => write.id)]).toEqual([5, ["w1"]]);
+    replica.close();
     left = failing(/sqlite_schema|_copy/, 3);
     for (let turn = 0; turn < 2; turn++) await expect(openAs(store, "mia")).rejects.toThrow("disk I/O error");
     expect((await openAs(store, "mia")).version).toBe(null);
@@ -209,27 +209,27 @@ describe("opening", () => {
   it("leaves no file behind when a migration fails", async () => {
     const store = await storeOn();
     const broken = { journal: { entries: [{ idx: 0, tag: "0000_broken" }] }, migrations: { m0000: "CREATE TABLE x (" } };
-    await expect(store.openCopy({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations: broken })).rejects.toThrow(CopyMigrationError);
+    await expect(store.openReplica({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations: broken })).rejects.toThrow(ReplicaMigrationError);
     expect(disk.disk.size).toBe(0);
   });
 });
 
 describe("wiping", () => {
-  it("deletes one copy, closing it", async () => {
+  it("deletes one replica, closing it", async () => {
     const store = await storeOn();
-    const copy = await openAs(store, "mia");
-    copy.applySnapshot(snapshot);
+    const replica = await openAs(store, "mia");
+    replica.applySnapshot(snapshot);
     const profile = await openAs(store, "mia", PROFILE);
-    expect(await store.wipeCopy("mia", DECK)).toBe(true);
-    expect(copy.closed).toBe(true);
-    expect(() => copy.syncMessage()).toThrow(CopyClosedError);
+    expect(await store.wipeReplica("mia", DECK)).toBe(true);
+    expect(replica.closed).toBe(true);
+    expect(() => replica.syncMessage()).toThrow(ReplicaClosedError);
     expect(disk.files.list()).toEqual([profile.path]);
-    expect(await store.wipeCopy("mia", DECK)).toBe(false);
+    expect(await store.wipeReplica("mia", DECK)).toBe(false);
     const again = await openAs(store, "mia");
     expect([again.label, rowsOf(again.db, "cards")]).toEqual([null, []]);
   });
 
-  it("deletes every copy of one person on sign-out, and only theirs", async () => {
+  it("deletes every replica of one person on sign-out, and only theirs", async () => {
     const store = await storeOn();
     const deck = await openAs(store, "ivy");
     await openAs(store, "ivy", PROFILE);
@@ -243,7 +243,7 @@ describe("wiping", () => {
     expect(disk.files.list()).toEqual([]);
   });
 
-  it("deletes copies unused for the host's period when a store opens, and unreadable files", async () => {
+  it("deletes replicas unused for the host's period when a store opens, and unreadable files", async () => {
     quietSqlite();
     let store = await storeOn();
     await openAs(store, "old");
@@ -255,18 +255,18 @@ describe("wiping", () => {
     clock = START + UNUSED_MS + DAY;
     store = await storeOn();
     expect(disk.files.list()).toEqual([await pathOf("recent")]);
-    // Open copies are in use: never wiped as unused.
+    // Open replicas are in use: never wiped as unused.
     const recent = await openAs(store, "recent");
     clock += UNUSED_MS * 2;
     expect(await store.wipeUnused()).toBe(0);
     expect(recent.closed).toBe(false);
   });
 
-  it("refuses work once the store is closed, which closes its copies and releases the files", async () => {
+  it("refuses work once the store is closed, which closes its replicas and releases the files", async () => {
     const store = await storeOn();
-    const copy = await openAs(store, "mia");
+    const replica = await openAs(store, "mia");
     store.close();
-    expect(copy.closed).toBe(true);
+    expect(replica.closed).toBe(true);
     expect(disk.openNow()).toEqual([]);
     await expect(openAs(store, "mia")).rejects.toThrow(/closed/);
   });
@@ -283,13 +283,13 @@ describe("files", () => {
 
   it("never touch the file system in memory mode", async () => {
     const { engine, install, getDirectory } = watched(async () => ({}));
-    const store = await CopyStore.open({ mode: "memory", sqlite3: engine }, storeConfig);
+    const store = await ReplicaStore.open({ mode: "memory", sqlite3: engine }, storeConfig);
     expect([store.saved, store.fallback]).toEqual([false, null]);
-    const copy = await store.openCopy({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations });
-    copy.applySnapshot(snapshot);
-    copy.close();
+    const replica = await store.openReplica({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations });
+    replica.applySnapshot(snapshot);
+    replica.close();
     // Kept in memory while the store lives.
-    expect(rowsOf((await store.openCopy({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations })).db, "cards")).toHaveLength(1);
+    expect(rowsOf((await store.openReplica({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations })).db, "cards")).toHaveLength(1);
     await store.wipePerson("mia");
     store.close();
     expect(install).not.toHaveBeenCalled();
@@ -298,19 +298,19 @@ describe("files", () => {
 
   it("fall back to memory where getDirectory throws (Safari private browsing), and outside a browser", async () => {
     const { engine, install } = watched(() => Promise.reject(Object.assign(new Error("transient"), { name: "UnknownError" })));
-    const store = await CopyStore.open({ mode: "saved", sqlite3: engine }, storeConfig);
+    const store = await ReplicaStore.open({ mode: "saved", sqlite3: engine }, storeConfig);
     expect([store.saved, store.fallback]).toEqual([false, "private file system refused: UnknownError"]);
     expect(install).not.toHaveBeenCalled();
-    (await store.openCopy({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations })).applySnapshot(snapshot);
+    (await store.openReplica({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations })).applySnapshot(snapshot);
     store.close();
 
     vi.unstubAllGlobals();
     vi.stubGlobal("navigator", {});
-    expect((await CopyStore.open({ mode: "saved", sqlite3: engine }, storeConfig)).fallback).toBe("no private file system");
-    expect((await CopyStore.open({ mode: "saved", sqlite3 }, storeConfig)).fallback).toBe("no SAH pool in this build");
+    expect((await ReplicaStore.open({ mode: "saved", sqlite3: engine }, storeConfig)).fallback).toBe("no private file system");
+    expect((await ReplicaStore.open({ mode: "saved", sqlite3 }, storeConfig)).fallback).toBe("no SAH pool in this build");
   });
 
-  it("open saved copies in the SAH pool with exclusive locking and WAL, and delete their journals with them", async () => {
+  it("open saved replicas in the SAH pool with exclusive locking and WAL, and delete their journals with them", async () => {
     const names = new Set();
     const statements = [];
     const pool = {
@@ -336,17 +336,17 @@ describe("files", () => {
     const { engine, install } = watched(async () => ({}));
     install.mockResolvedValue(pool);
 
-    const store = await CopyStore.open({ mode: "saved", sqlite3: engine }, storeConfig);
+    const store = await ReplicaStore.open({ mode: "saved", sqlite3: engine }, storeConfig);
     expect(store.saved).toBe(true);
     expect(install).toHaveBeenCalledWith({ name: LOCATION.poolName, initialCapacity: 8, preserveOnInitFailure: true, forceReinitIfPreviouslyFailed: true });
     expect(pool.unpauseVfs).toHaveBeenCalled();
-    const copy = await store.openCopy({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations });
+    const replica = await store.openReplica({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations });
     expect(statements.slice(0, 3)).toEqual(["PRAGMA locking_mode = EXCLUSIVE", "PRAGMA journal_mode = WAL", "PRAGMA foreign_keys = OFF"]);
     expect(pool.reserveMinimumCapacity).toHaveBeenCalledWith(3);
-    expect(await store.wipeCopy("mia", DECK)).toBe(true);
-    expect(copy.closed).toBe(true);
-    expect(pool.unlink).toHaveBeenCalledWith(copy.path);
-    expect(pool.unlink).toHaveBeenCalledWith(`${copy.path}-wal`);
+    expect(await store.wipeReplica("mia", DECK)).toBe(true);
+    expect(replica.closed).toBe(true);
+    expect(pool.unlink).toHaveBeenCalledWith(replica.path);
+    expect(pool.unlink).toHaveBeenCalledWith(`${replica.path}-wal`);
     expect(names.size).toBe(0);
     store.close();
     expect(pool.pauseVfs).toHaveBeenCalled();

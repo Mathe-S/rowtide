@@ -1,5 +1,5 @@
 import { changedScopes, createSyncTables, MAX_CATCH_UP_ROWS, MAX_DELTA_ROWS, pruneChanges, raiseVersion, ranges, reconcileTriggers, restartVersions, SocketSync, split, syncState } from "@rowtide/sync/cloudflare";
-import { all, checksumOf, notSent, own, SYNC_PROTOCOL, syncCopySchema } from "@rowtide/sync/core";
+import { all, checksumOf, notSent, own, SYNC_PROTOCOL, syncReplicaSchema } from "@rowtide/sync/core";
 import { eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -812,7 +812,7 @@ describe("rules beyond the definition's", () => {
         report,
       });
       const at = syncState(state.storage.sql).version;
-      sync.receive(ws, { t: "sync", protocol: 1, schema: syncCopySchema(schemaVersionOf(definition), "editor"), version: at });
+      sync.receive(ws, { t: "sync", protocol: 1, schema: syncReplicaSchema(schemaVersionOf(definition), "editor"), version: at });
       run(sync, state);
       return messages;
     });

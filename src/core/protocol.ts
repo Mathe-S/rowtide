@@ -10,11 +10,11 @@ export const SYNC_PROTOCOL = 1;
 
 export type SyncClientMessage =
   /**
-   * Start or resume syncing: the copy's label (`schema`, the schema version
+   * Start or resume syncing: the replica's label (`schema`, the schema version
    * and role the `snapshot` message named) and object version, or null for
-   * no copy. The object answers with `snapshot`, a catch-up, `reload`, or an
-   * error without `id` (`forbidden`: no access, drop the copy). A catch-up
-   * is deltas from the copy's version to the object's (one empty delta when
+   * no replica. The object answers with `snapshot`, a catch-up, `reload`, or an
+   * error without `id` (`forbidden`: no access, drop the replica). A catch-up
+   * is deltas from the replica's version to the object's (one empty delta when
    * nothing changed), then `visible` for tables whose dependencies changed;
    * or, when the log can't serve it, `visible` for every table the role
    * holds. Deltas of every later commit follow until the socket closes.
@@ -34,14 +34,14 @@ export type SyncClientMessage =
 /** One table's rows: SQL column names, then each row's ID and values in that order. */
 export type SyncRows = { columns: string[]; ids: RowId[]; rows: Json[][] };
 
-/** One table's changes in a delta: rows to upsert as they are now, and IDs to remove from the copy. */
+/** One table's changes in a delta: rows to upsert as they are now, and IDs to remove from the replica. */
 export type SyncTableChanges = { table: string; upsert: SyncRows; remove: RowId[] };
 
 export type SyncServerMessage =
   /**
-   * No copy, or one with another label (schema or role, which also comes
+   * No replica, or one with another label (schema or role, which also comes
    * after a role change mid-session): fetch the snapshot over HTTP at `path`
-   * (beside the socket), label the copy with `schema`, then `sync` again.
+   * (beside the socket), label the replica with `schema`, then `sync` again.
    */
   | { t: "snapshot"; path: string; schema: string; n?: number }
   /**
@@ -52,8 +52,8 @@ export type SyncServerMessage =
    * more rows at that version: the rest of a large change, or a `rows`
    * answer, where asked IDs the person may not hold come back in `remove`.
    * `changed`: the table names of what the commit that sent it
-   * changed, including tables the copy doesn't hold, on the last delta of
-   * every commit (an empty delta at the copy's version when the commit
+   * changed, including tables the replica doesn't hold, on the last delta of
+   * every commit (an empty delta at the replica's version when the commit
    * raised no version or held nothing for this person), and alone on an
    * empty delta when who is present or a relay source changed. Absent on a
    * `sync`'s catch-up and on `rows` answers: a device asks its `once`

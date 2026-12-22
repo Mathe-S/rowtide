@@ -6,88 +6,88 @@ export type VerifiedCaller<Scope extends object> = Scope & { role: string };
 /** Milliseconds since the Unix epoch. */
 export type Clock = () => number;
 
-export type CopyObject = { kind: string; name: string };
-export type CopyMigrations = { journal: { entries: readonly { idx: number; tag: string }[] }; migrations: Record<string, string> };
+export type ReplicaObject = { kind: string; name: string };
+export type ReplicaMigrations = { journal: { entries: readonly { idx: number; tag: string }[] }; migrations: Record<string, string> };
 
-/** Why a query's answer can't come from the copy: the tab asks the object instead. */
+/** Why a query's answer can't come from the replica: the tab asks the object instead. */
 export type NotLocalReason =
-  /** The copy has no snapshot yet, rows it asked for are still out, or no holder has it open. */
+  /** The replica has no snapshot yet, rows it asked for are still out, or no holder has it open. */
   | "not-ready"
-  /** It read a table without a rule for the copy's role, or one the copy doesn't have (platform tables, presence). */
+  /** It read a table without a rule for the replica's role, or one the replica doesn't have (platform tables, presence). */
   | "unruled"
   /** The object's device code has no such client query (a mutation, or a query whose module can't load in a browser). */
   | "no-method"
-  /** It read a table whose rule keeps history rows out of copies. */
+  /** It read a table whose rule keeps history rows out of replicas. */
   | "history"
-  /** The copy failed in a way the object wouldn't (a bug, a broken file), or the tab can't reach a holder. */
+  /** The replica failed in a way the object wouldn't (a bug, a broken file), or the tab can't reach a holder. */
   | "unavailable";
 
-/** One query's answer from a copy, before the holder adds the copy's version. */
-export type CopyRunResult =
+/** One query's answer from a replica, before the holder adds the replica's version. */
+export type ReplicaRunResult =
   /** `tables`: the SQL names of the tables it read, its access rule's reads included; rerun it when one changes. */
   | { local: true; value: Json; tables: string[] }
   /** Refused or bad arguments, as the object would answer. */
   | { local: true; error: WireError; tables: string[] }
   | { local: false; reason: Exclude<NotLocalReason, "not-ready"> };
 
-/** A copy's database with the shape of the object's storage. */
-export type CopyStorage = {
+/** A replica's database with the shape of the object's storage. */
+export type ReplicaStorage = {
   sql: { exec(query: string, ...bindings: unknown[]): unknown };
   transactionSync<T>(closure: () => T): T;
 };
 
-export type CopyRunInput<Caller> = {
+export type ReplicaRunInput<Caller> = {
   /** The object's name, as supplied by the application. */
   objectName: string;
-  /** The role the copy's rows were sent for (its label's last part). */
+  /** The role the replica's rows were sent for (its label's last part). */
   role: string;
   method: string;
   args: Json;
-  /** The person, from their token's claims: the copy holds only their rows, and the object checks everything again. */
+  /** The person, from their token's claims: the replica holds only their rows, and the object checks everything again. */
   caller: Caller | null;
 };
 
 /**
- * An instant write as a copy runs it: the input of a query plus
+ * An instant write as a replica runs it: the input of a query plus
  * the write's client-chosen ID and the device's `now` (its clock corrected by
  * the offset the socket taught it), both kept with the pending write so a
  * rebase runs it again unchanged.
  */
-export type CopyWriteInput<Caller> = CopyRunInput<Caller> & { id: string; now: number };
+export type ReplicaWriteInput<Caller> = ReplicaRunInput<Caller> & { id: string; now: number };
 
-/** One instant write's outcome in a copy. The caller (the holder) owns the savepoint and the undo log around it. */
-export type CopyWriteResult =
+/** One instant write's outcome in a replica. The caller (the holder) owns the savepoint and the undo log around it. */
+export type ReplicaWriteResult =
   /** It ran: `tables`, the SQL names of the tables it wrote (for the watchers); `value`, what the object would answer. */
   | { local: true; value: Json; tables: string[] }
   /** Refused before or while writing: the holder rolls back its savepoint, and the object would refuse the same way. */
   | { local: true; error: WireError }
   /**
    * Not run here: `no-method` for a method that isn't an instant mutation of
-   * this object, `unruled` when it read or wrote a table the copy's role has
+   * this object, `unruled` when it read or wrote a table the replica's role has
    * no rule for, `unavailable` for any other throw. The holder rolls back and
    * the tab sends the write to the object as a confirmed write.
    */
   | { local: false; reason: Exclude<NotLocalReason, "not-ready" | "history"> };
 
-/** One object's device code provided to a copy by the application. */
-export type CopyRunner<Caller> = {
+/** One object's device code provided to a replica by the application. */
+export type ReplicaRunner<Caller> = {
   kind: string;
-  /** `syncSchemaVersion` of its migrations and rules, or null while it has no rules (nothing is sent to copies). */
+  /** `syncSchemaVersion` of its migrations and rules, or null while it has no rules (nothing is sent to replicas). */
   schemaVersion: string | null;
-  /** Drizzle-kit's migrations, which build a copy's tables. */
-  migrations: CopyMigrations;
-  /** Whether any table has a rule: without one no copy holds rows, so no answer is local. */
+  /** Drizzle-kit's migrations, which build a replica's tables. */
+  migrations: ReplicaMigrations;
+  /** Whether any table has a rule: without one no replica holds rows, so no answer is local. */
   synced: boolean;
-  /** Runs a client query over the copy; local only when every table it read has a rule for the role and no history. */
-  run(storage: CopyStorage, input: CopyRunInput<Caller>): CopyRunResult;
-  /** The methods marked `instant`: a tab runs these in the copy first. */
+  /** Runs a client query over the replica; local only when every table it read has a rule for the role and no history. */
+  run(storage: ReplicaStorage, input: ReplicaRunInput<Caller>): ReplicaRunResult;
+  /** The methods marked `instant`: a tab runs these in the replica first. */
   instant: readonly string[];
-  /** Runs an instant mutation over the copy, in whatever transaction the caller opened; it never commits or rolls back itself. */
-  write(storage: CopyStorage, input: CopyWriteInput<Caller>): CopyWriteResult;
+  /** Runs an instant mutation over the replica, in whatever transaction the caller opened; it never commits or rolls back itself. */
+  write(storage: ReplicaStorage, input: ReplicaWriteInput<Caller>): ReplicaWriteResult;
 };
 
-/** A write as the copy runs it: the hub's pending write without the tab's bookkeeping. */
-export type CopyWrite<Caller> = {
+/** A write as the replica runs it: the hub's pending write without the tab's bookkeeping. */
+export type ReplicaWrite<Caller> = {
   /** The client-chosen mutation ID, the same on every run and every send. */
   id: string;
   method: string;
@@ -97,15 +97,15 @@ export type CopyWrite<Caller> = {
   /** The offset `now` was corrected by: `now - clockOffset` is the device's own time. Left out before the socket's clock is known. */
   clockOffset?: number;
   caller: Caller | null;
-  /** The object answered it (`mutResult`) at this version: confirmed once the copy reaches it. */
+  /** The object answered it (`mutResult`) at this version: confirmed once the replica reaches it. */
   answeredAt?: number;
 };
 
-/** What waits for a copy, in socket order. */
-export type CopyInboxItem =
+/** What waits for a replica, in socket order. */
+export type ReplicaInboxItem =
   | DeltaMessage
   | VisibleMessage
-  /** What the object says the copy should hold: compared, never applied. */
+  /** What the object says the replica should hold: compared, never applied. */
   | CheckMessage
   /** The object refused a write (`error` with its ID). */
   | { t: "refused"; id: string; error: WireError }

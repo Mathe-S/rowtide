@@ -16,7 +16,7 @@ both import ([`shared/define.ts`](../examples/shared/define.ts)):
 - **A `SqlBuilder`** (cloudflare): `sql`, `raw`, `join` and `and`, which
   build fragments with bound values. The server reads visible rows with it.
   Drizzle's `sql`, `sql.raw`, `sql.join` and `and` fit as they are.
-- **Migrations** (`CopyMigrations`): a journal of `{ idx, tag }` entries and
+- **Migrations** (`ReplicaMigrations`): a journal of `{ idx, tag }` entries and
   the SQL of each, keyed `m0000`, `m0001` and so on. Statements within one
   entry are separated by `--> statement-breakpoint`. This is drizzle-kit's
   layout; the examples build it with their `migrations([...])` helper. The
@@ -74,7 +74,7 @@ The result is `<number of migrations>.<hash>`. The hash covers:
 - each ruled table's name and key;
 - each role, the SQL names of the columns it is sent, and its masked
   columns when it has any;
-- the replica format Rowtide builds (`SYNC_COPY_FORMAT`).
+- the replica format Rowtide builds (`SYNC_REPLICA_FORMAT`).
 
 Row conditions, `scoped`, `scope`, `dependsOn`, `history`, a masked
 column's expression, `notSent` tables and method code are not part of it.
@@ -86,7 +86,7 @@ changing its tag does not change the version either; add a new entry
 instead. The device code and the server must compute the same string, so
 both use the same definition.
 
-A replica's label is `<schema version>:<role>` (`syncCopySchema`). The
+A replica's label is `<schema version>:<role>` (`syncReplicaSchema`). The
 device sends it with `sync`; the server compares it with the one for the
 caller's role now, and answers a different one with a snapshot.
 
@@ -103,7 +103,7 @@ old file move to the new one.
    transaction. A statement containing `-- objects only` (`OBJECT_ONLY`) is
    skipped: use it for tables only the server has. Every other statement
    runs, so it must work on an empty database. A failing statement throws
-   `CopyMigrationError` and the file is removed.
+   `ReplicaMigrationError` and the file is removed.
 2. The fresh replica has no label, so its `sync` gets a snapshot.
 3. If the snapshot's schema version matches the device code's, it is
    applied and the replica catches up as usual.

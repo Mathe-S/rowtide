@@ -1,6 +1,6 @@
 import initialize from "@sqlite.org/sqlite-wasm";
 import { expect, it, vi } from "vitest";
-import { CopyStore, createSqliteLoader } from "../src/browser/index.ts";
+import { ReplicaStore, createSqliteLoader } from "../src/browser/index.ts";
 
 it("shares lazy initialization across callers and retries after failure", async () => {
   const unavailable = new Error("download failed");
@@ -19,7 +19,7 @@ it("shares lazy initialization across callers and retries after failure", async 
 
 it("keeps a host's storage namespace, identity and retention policy separate", async () => {
   let now = 10;
-  const store = await CopyStore.open(
+  const store = await ReplicaStore.open(
     { mode: "memory", now: () => now },
     {
       location: { poolName: "test", root: "/offline/", suffix: ".db" },
@@ -33,8 +33,8 @@ it("keeps a host's storage namespace, identity and retention policy separate", a
     migrations: { journal: { entries: [{ idx: 0, tag: "0000_items" }] }, migrations: { m0000: "CREATE TABLE items(id TEXT PRIMARY KEY, name TEXT)" } },
   };
   try {
-    const a = await store.openCopy({ ...input, person: "alice" });
-    const b = await store.openCopy({ ...input, person: "bob" });
+    const a = await store.openReplica({ ...input, person: "alice" });
+    const b = await store.openReplica({ ...input, person: "bob" });
     expect(a.path).toMatch(/^\/offline\/[a-f0-9]{32}\/list-[a-f0-9]{32}\.db$/);
     expect(b.path).not.toBe(a.path);
     a.close();

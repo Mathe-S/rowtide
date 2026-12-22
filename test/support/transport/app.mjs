@@ -1,12 +1,12 @@
-import { createCopyRunner } from "../../../src/core/index.ts";
+import { createReplicaRunner } from "../../../src/core/index.ts";
 import { objectPath, sameOriginUrl, signOuts, socketUrl, SyncHub } from "../../../src/browser/index.ts";
-import { migrations, SCHEMA } from "../copies.mjs";
+import { migrations, SCHEMA } from "../replicas.mjs";
 
 // A host application for the transport tests, as small as Rowtide lets one
 // be: its names, its socket protocol (ping text, close codes, the token in a
 // subprotocol), unsigned tokens whose payload the hub reads, a stand-in for
 // the application's own channels on a link's socket, and device code over
-// the cards fixture (test/support/copies.mjs).
+// the cards fixture (test/support/replicas.mjs).
 
 export const TRANSPORT_VERSION = 3;
 export const TAB_LOCK_PREFIX = "test-sync-tab:";
@@ -266,7 +266,7 @@ const queries = {
   "cards.mine": { tables: ["cards"], run: (sql, { caller }) => myCards(sql, caller) },
   "cards.count": { tables: ["cards"], run: (sql) => rows(sql, "SELECT count(*) AS n FROM cards")[0].n },
   "cards.get": { tables: ["cards"], run: (sql, { args }) => rows(sql, "SELECT id, body FROM cards WHERE id = ?", args?.id ?? null)[0] ?? null },
-  // `notes` is never sent to a copy.
+  // `notes` is never sent to a replica.
   "cards.withNotes": { tables: ["cards", "notes"], run: (sql, { caller }) => ({ cards: myCards(sql, caller), notes: 0 }) },
 };
 
@@ -295,7 +295,7 @@ const mutations = {
       return { id: args.id, body, changedAt: now };
     },
   },
-  // Only an editor's copy has a rule for `card_comments`.
+  // Only an editor's replica has a rule for `card_comments`.
   "comments.write": {
     read: [],
     written: ["card_comments"],
@@ -307,7 +307,7 @@ const mutations = {
 };
 
 /** The cards fixture's device code: queries and instant mutations, ruled per role. `cards.add` exists on the object only. */
-export const runner = createCopyRunner({
+export const runner = createReplicaRunner({
   kind: KIND,
   schemaVersion: SCHEMA,
   migrations,

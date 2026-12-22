@@ -145,7 +145,7 @@ shared worker from either build.
   newer than itself with `unavailable`, so it tries again later.
 - **Schema version.** `syncSchemaVersion` changes when the migrations
   change, when a rule changes the roles, or the tables, keys, columns or
-  masks a role is sent, or when `SYNC_COPY_FORMAT` changes. A row condition alone doesn't
+  masks a role is sent, or when `SYNC_REPLICA_FORMAT` changes. A row condition alone doesn't
   change it. A replica of another version is replaced by a snapshot. When
   the server's version has more migrations than the device's, tabs are asked
   to reload; otherwise the replica stops in `schema-mismatch` and tries again
@@ -180,7 +180,7 @@ shared worker from either build.
 Keep these stable across upgrades, or replicas and sign-out records are
 orphaned:
 
-- The replica location: `poolName`, `root` and `suffix` (`CopyLocation`).
+- The replica location: `poolName`, `root` and `suffix` (`ReplicaLocation`).
 - The person identifier (`DeviceSyncOptions.person`). Replica file names
   are derived from it.
 - The holder lock (`TabApp.holderLock`). Every build must use the same one,

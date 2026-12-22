@@ -1,7 +1,7 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 
-/** The databases a copy store opens, closes and deletes. */
-export type CopyFiles = {
+/** The databases a replica store opens, closes and deletes. */
+export type ReplicaFiles = {
   /** `opfs`: saved between visits; `memory`: gone with the worker. */
   readonly kind: "opfs" | "memory";
   /** Opens the database at `path`, creating an empty one, with the backend's settings applied. */
@@ -17,7 +17,7 @@ export type CopyFiles = {
 };
 
 /** Keep these settings stable across upgrades to reopen the same files. */
-export type CopyLocation = {
+export type ReplicaLocation = {
   readonly poolName: string;
   readonly root: string;
   readonly suffix: string;
@@ -31,25 +31,25 @@ export async function digest(text: string): Promise<string> {
   return [...bytes.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** The folder holding every copy of one person. */
-export async function personFolder(location: CopyLocation, person: string): Promise<string> {
-  if (!person) throw new Error("A copy belongs to a person");
+/** The folder holding every replica of one person. */
+export async function personFolder(location: ReplicaLocation, person: string): Promise<string> {
+  if (!person) throw new Error("A replica belongs to a person");
   return `${location.root}${await digest(person)}/`;
 }
 
-/** The database path of one person's copy of one object. */
-export async function copyPath(location: CopyLocation, person: string, object: { kind: string; name: string }): Promise<string> {
-  if (!KIND.test(object.kind)) throw new Error(`"${object.kind}" can't name a copy`);
+/** The database path of one person's replica of one object. */
+export async function replicaPath(location: ReplicaLocation, person: string, object: { kind: string; name: string }): Promise<string> {
+  if (!KIND.test(object.kind)) throw new Error(`"${object.kind}" can't name a replica`);
   return `${await personFolder(location, person)}${object.kind}-${await digest(object.name)}${location.suffix}`;
 }
 
 /**
- * Copies in the private file system, through the SAH pool: opened
+ * Replicas in the private file system, through the SAH pool: opened
  * with `locking_mode = EXCLUSIVE`, which keeps WAL's index in memory so the
  * pool needs no shared memory, and `journal_mode = WAL`, which made writes a
  * third faster. Works only in a dedicated worker.
  */
-export async function opfsFiles(sqlite3: Sqlite3Static, location: CopyLocation): Promise<CopyFiles> {
+export async function opfsFiles(sqlite3: Sqlite3Static, location: ReplicaLocation): Promise<ReplicaFiles> {
   // A holder tab that just closed may still hold the files: the
   // install then fails, and the next holder's worker tries again
   // on handover. By default a failed install
@@ -92,8 +92,8 @@ export async function opfsFiles(sqlite3: Sqlite3Static, location: CopyLocation):
   };
 }
 
-/** Copies in memory: nothing reaches the file system. A database lives until removed or released. */
-export function memoryFiles(sqlite3: Sqlite3Static): CopyFiles {
+/** Replicas in memory: nothing reaches the file system. A database lives until removed or released. */
+export function memoryFiles(sqlite3: Sqlite3Static): ReplicaFiles {
   const databases = new Map<string, Database>();
   return {
     kind: "memory",
@@ -106,7 +106,7 @@ export function memoryFiles(sqlite3: Sqlite3Static): CopyFiles {
       return db;
     },
     close() {
-      // Kept, so the copy outlives a closed screen as long as the store does.
+      // Kept, so the replica outlives a closed screen as long as the store does.
     },
     list: () => [...databases.keys()],
     remove(path) {
@@ -125,7 +125,7 @@ export function memoryFiles(sqlite3: Sqlite3Static): CopyFiles {
  * reason: `getDirectory()` throws in Safari private browsing, and
  * there is no SAH pool outside a browser.
  */
-export async function savedOrMemoryFiles(sqlite3: Sqlite3Static, location: CopyLocation): Promise<{ files: CopyFiles; fallback: string | null }> {
+export async function savedOrMemoryFiles(sqlite3: Sqlite3Static, location: ReplicaLocation): Promise<{ files: ReplicaFiles; fallback: string | null }> {
   if (typeof sqlite3.installOpfsSAHPoolVfs !== "function") return { files: memoryFiles(sqlite3), fallback: "no SAH pool in this build" };
   const storage = (globalThis.navigator as Navigator | undefined)?.storage;
   if (typeof storage?.getDirectory !== "function") return { files: memoryFiles(sqlite3), fallback: "no private file system" };

@@ -356,7 +356,7 @@ on how it began:
 - **A view from the start** saved nothing. A null token or another person
   deletes its replicas in memory. Files the same person saved in an earlier,
   ordinary session stay until `signOut()` runs for them, or until they have
-  been unused for `CopyStoreConfig.unusedMs`. A sign-out already recorded for
+  been unused for `ReplicaStoreConfig.unusedMs`. A sign-out already recorded for
   that person is still carried out, during the view too.
 - **An ordinary session that became a view**, because another tab or a new
   token said so, had saved replicas. They stay on the device during the view

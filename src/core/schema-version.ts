@@ -3,7 +3,7 @@
  * version is replaced by a snapshot, since no migrations run on a device.
  * It changes when the migrations change, when a rule changes which tables,
  * keys or columns a role is sent or which of those columns it masks, or
- * when devices build replicas another way (`SYNC_COPY_FORMAT`).
+ * when devices build replicas another way (`SYNC_REPLICA_FORMAT`).
  *
  * Pure string hashing, so the device code can compute it too.
  */
@@ -16,7 +16,7 @@
  * 2: a withheld NOT NULL column in a UNIQUE index gets the row's ID, not a
  * shared filler.
  */
-export const SYNC_COPY_FORMAT = 2;
+export const SYNC_REPLICA_FORMAT = 2;
 
 /** What of a compiled rule the version covers. */
 export type VersionedTable = {
@@ -37,7 +37,7 @@ export function syncSchemaVersion(tags: readonly string[], rules: Iterable<Versi
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
     }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return `${tags.length}.${fnv1a(JSON.stringify({ tags, tables, format: SYNC_COPY_FORMAT }))}`;
+  return `${tags.length}.${fnv1a(JSON.stringify({ tags, tables, format: SYNC_REPLICA_FORMAT }))}`;
 }
 
 const ROLE_NAME = /^[\w-]{1,50}$/;
@@ -49,8 +49,8 @@ const ROLE_NAME = /^[\w-]{1,50}$/;
  * from the caller's now gets a fresh snapshot. It only chooses what to
  * send: the role itself always comes from the server's own rows.
  */
-export function syncCopySchema(schemaVersion: string, role: string): string {
-  if (!ROLE_NAME.test(role)) throw new Error(`Role "${role}" can't label a device copy`);
+export function syncReplicaSchema(schemaVersion: string, role: string): string {
+  if (!ROLE_NAME.test(role)) throw new Error(`Role "${role}" can't label a replica`);
   return `${schemaVersion}:${role}`;
 }
 

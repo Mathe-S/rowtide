@@ -33,7 +33,7 @@ export const MUTANTS = [
   },
   {
     name: "a file that failed to open stays open",
-    file: "src/browser/copy-store.ts",
+    file: "src/browser/replica-store.ts",
     from: "// Left open, the file couldn't be opened again until its tab goes.\n      this.#closeQuietly(path, opened);",
     to: "",
     caught: ["stuck"],
@@ -177,7 +177,7 @@ export const MUTANTS = [
   },
   {
     name: "a replica is compared while its rows are on their way",
-    file: "src/browser/device-copy.ts",
+    file: "src/browser/replica.ts",
     from: "if (!this.whole || message.version !== this.#stream) return null;",
     to: "",
     caught: ["replica"],

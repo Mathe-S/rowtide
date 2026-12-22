@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "../../src/browser/index.ts";
 
 // One object's instant writes on their way to the object, without a socket
-// or copy: what goes out when, what tabs hear, and the drop limits. The hub
+// or replica: what goes out when, what tabs hear, and the drop limits. The hub
 // tests (hub-writes.test.mjs) cover them through a link; test/writes.test.mjs
 // and test/saved-writes.test.mjs cover resending, the clock and the limits.
 
@@ -86,7 +86,7 @@ describe("link writes", () => {
       ["tab-1", { t: "settled", object: "board:a", id: "w1", ok: true }],
       ["tab-2", { t: "settled", object: "board:a", id: "w2", ok: false, error: { code: "forbidden" } }],
     ]);
-    // The writes whose tab heard of them: the copy keeps no late record for those.
+    // The writes whose tab heard of them: the replica keeps no late record for those.
     expect([...heard].sort()).toEqual(["w1", "w2"]);
     expect(notified.at(-1)).toEqual({ t: "writes", object: "board:a", pending: 0, lost: false });
     const count = notified.length;

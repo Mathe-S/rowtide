@@ -4,18 +4,18 @@ import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixtur
 import { BOARD, boardSpec, PERSON, QueuedLocks, tabSync, testHub, until } from "../support/transport/test-hub.mjs";
 
 // `startDeviceSync` in a tab, against a hub in the same thread standing in
-// for its shared worker; another test tab holds the copies.
+// for its shared worker; another test tab holds the replicas.
 
 const f = hubFixture();
 
 describe("the tab API", () => {
-  it("queries the copy, and a watch runs again after each change to a table it read until it stops", async () => {
+  it("queries the replica, and a watch runs again after each change to a table it read until it stops", async () => {
     f.hold(f.tab());
     const sync = tabSync(f.hub, f.ports);
-    const copy = sync.open(boardSpec());
-    await until(() => expect(copy.status).toEqual({ phase: "current", version: 1 }));
+    const replica = sync.open(boardSpec());
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: 1 }));
     expect(sync.state.status).toBe("ready");
-    expect(await copy.query("cards.mine", {})).toEqual({
+    expect(await replica.query("cards.mine", {})).toEqual({
       local: true,
       value: [
         { id: "a", body: "house" },
@@ -24,10 +24,10 @@ describe("the tab API", () => {
       tables: ["cards"],
       version: 1,
     });
-    expect(await copy.query("cards.withNotes", {})).toEqual({ local: false, reason: "unruled" });
+    expect(await replica.query("cards.withNotes", {})).toEqual({ local: false, reason: "unruled" });
 
     const answers = [];
-    const stop = copy.watch("cards.mine", {}, (answer) => answers.push(answer));
+    const stop = replica.watch("cards.mine", {}, (answer) => answers.push(answer));
     await until(() => expect(answers).toHaveLength(1));
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
     await until(() =>
@@ -44,7 +44,7 @@ describe("the tab API", () => {
     );
     stop();
     f.board.commit({ remove: ["a"] });
-    await until(() => expect(copy.status.version).toBe(3));
+    await until(() => expect(replica.status.version).toBe(3));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(answers).toHaveLength(2);
     await sync.stop();
@@ -53,10 +53,10 @@ describe("the tab API", () => {
   it("hands change listeners what the object's commits wrote, anything after a snapshot or from an older object", async () => {
     f.hold(f.tab());
     const sync = tabSync(f.hub, f.ports);
-    const copy = sync.open(boardSpec());
+    const replica = sync.open(boardSpec());
     const notices = [];
-    copy.onChange((change) => notices.push(change.notice));
-    await until(() => expect(copy.status).toEqual({ phase: "current", version: 1 }));
+    replica.onChange((change) => notices.push(change.notice));
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: 1 }));
     // The first snapshot: anything may have changed. The catch-up after it, at the same version, wrote nothing on the object.
     expect(notices[0]).toBeUndefined();
     expect(notices.slice(1).every((notice) => notice?.length === 0)).toBe(true);
@@ -72,10 +72,10 @@ describe("the tab API", () => {
   it("gives a notice no version when its commit didn't move the object's version", async () => {
     f.hold(f.tab());
     const sync = tabSync(f.hub, f.ports);
-    const copy = sync.open(boardSpec());
+    const replica = sync.open(boardSpec());
     const changes = [];
-    copy.onChange((change) => changes.push({ notice: change.notice, version: change.version }));
-    await until(() => expect(copy.status).toEqual({ phase: "current", version: 1 }));
+    replica.onChange((change) => changes.push({ notice: change.notice, version: change.version }));
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: 1 }));
     const before = changes.length;
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
     await until(() => expect(changes.slice(before)).toEqual([{ notice: ["cards"], version: 2 }]));
@@ -90,18 +90,18 @@ describe("the tab API", () => {
     await sync.stop();
   });
 
-  it("answers not ready before the copy has a snapshot, then the watch moves to the copy", async () => {
+  it("answers not ready before the replica has a snapshot, then the watch moves to the replica", async () => {
     const sync = tabSync(f.hub, f.ports);
-    const copy = sync.open(boardSpec());
+    const replica = sync.open(boardSpec());
     const answers = [];
-    copy.watch("cards.count", {}, (answer) => answers.push(answer));
+    replica.watch("cards.count", {}, (answer) => answers.push(answer));
     await until(() => expect(answers[0]).toEqual({ local: false, reason: "not-ready" }));
     f.hold(f.tab());
     await until(() => expect(answers.at(-1)).toEqual({ local: true, value: 2, tables: ["cards"], version: 1 }));
     await sync.stop();
   });
 
-  it("carries the page's own channel on the copy's socket: its calls and answers, and no socket of its own", async () => {
+  it("carries the page's own channel on the replica's socket: its calls and answers, and no socket of its own", async () => {
     fakeClock();
     f.hold(f.tab());
     const sync = tabSync(f.hub, f.ports);
@@ -139,7 +139,7 @@ describe("the tab API", () => {
 });
 
 describe("a shared worker that crashes", () => {
-  it("is started again by its tabs, whose calls end, whose copies come back and whose waiting writes go out once", async () => {
+  it("is started again by its tabs, whose calls end, whose replicas come back and whose waiting writes go out once", async () => {
     const real = new QueuedLocks();
     const start = () => testHub(f.server, { locks: real });
     /** A tab whose own lock is held, as a live one's is. */
@@ -152,17 +152,17 @@ describe("a shared worker that crashes", () => {
     f.hub = start();
     f.hold(living());
     const sync = tabSync(() => f.hub, f.ports, { locks: real });
-    const copy = sync.open({ ...boardSpec(), instant: runner.instant });
-    await until(() => expect(copy.status).toEqual({ phase: "current", version: 1 }));
+    const replica = sync.open({ ...boardSpec(), instant: runner.instant });
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: 1 }));
     f.board.holdMutations = true;
-    const written = await copy.write("cards.setBody", { id: "a", body: "house!" });
+    const written = await replica.write("cards.setBody", { id: "a", body: "house!" });
     if (!written.local || !("value" in written)) throw new Error("Not written");
 
     // The worker dies: its locks go, and its ports say nothing. The next one the browser starts is another hub.
     for (const port of f.ports.splice(0)) port.close();
     f.hub.close();
     f.disk.files.release();
-    const asked = copy.query("cards.mine", {});
+    const asked = replica.query("cards.mine", {});
     f.hub = start();
     expect(await asked).toEqual({ local: false, reason: "unavailable" });
     f.hold(living());
@@ -170,8 +170,8 @@ describe("a shared worker that crashes", () => {
     f.board.release();
     expect(await written.settled).toEqual({ ok: true });
     expect(f.board.ran).toHaveLength(1);
-    await until(() => expect(copy.status).toEqual({ phase: "current", version: f.board.version }));
-    expect(await copy.query("cards.get", { id: "a" })).toMatchObject({ local: true, value: { body: "house!" } });
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: f.board.version }));
+    expect(await replica.query("cards.get", { id: "a" })).toMatchObject({ local: true, value: { body: "house!" } });
     await sync.stop();
   });
 });

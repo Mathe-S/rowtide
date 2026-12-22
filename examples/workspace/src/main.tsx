@@ -1,4 +1,4 @@
-import { useCopyStatus } from "@rowtide/sync/react";
+import { useReplicaStatus } from "@rowtide/sync/react";
 import { StrictMode, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { callServer, refusalText, signOut, useLiveQuery, useReplica, useSync, write, type Replica } from "../../shared/browser/react";
@@ -206,7 +206,7 @@ function Team({ person }: { person: string }) {
   // Opened again after access changes: a replica refused as `forbidden` stays stopped.
   const [opened, setOpened] = useState(0);
   const replica = useReplica(app, sync, WORKSPACE.kind, `${WORKSPACE.name}`, opened);
-  const status = useCopyStatus(replica?.reader ?? null);
+  const status = useReplicaStatus(replica?.reader ?? null);
   const members = useLiveQuery<Member[]>(app.session, WORKSPACE, replica, "members", {});
   const documents = useLiveQuery<Document[]>(app.session, WORKSPACE, replica, "documents", {});
   const tasks = useLiveQuery<Task[]>(app.session, WORKSPACE, replica, "tasks", {});

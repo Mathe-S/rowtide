@@ -16,7 +16,7 @@ export type VisibleRows = { table: string; version: number; columns: string[]; i
  * Each visible row's ID with the version of its last write. A row whose
  * last write the log lost, or that is older than `pruned`, reports `pruned`:
  * what a device holds of it from before then can't be trusted. A
- * device keeps a row it holds when that version is at most its copy's,
+ * device keeps a row it holds when that version is at most its replica's,
  * fetches it otherwise, fetches IDs it lacks and drops the IDs not listed.
  */
 export type VisibleIds = { table: string; version: number; pruned: number; rows: [id: string, version: number][] };
@@ -142,7 +142,7 @@ function keyAmong(storage: SqlStorage, rule: { name: string; key: readonly strin
 }
 
 function toJson(value: unknown, table: string): Json {
-  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) throw new Error(`Table ${table} holds a blob, which a device copy can't take`);
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) throw new Error(`Table ${table} holds a blob, which a replica can't take`);
   return value as Json;
 }
 

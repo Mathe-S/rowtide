@@ -1,58 +1,58 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
-import { copyPath, memoryFiles, personFolder, savedOrMemoryFiles, type CopyFiles, type CopyLocation } from "./copy-files.js";
-import { createCopy, DeviceCopy, objectKey, readHeader, upgradeCopy, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
+import { replicaPath, memoryFiles, personFolder, savedOrMemoryFiles, type ReplicaFiles, type ReplicaLocation } from "./replica-files.js";
+import { createReplica, Replica, objectKey, readHeader, upgradeReplica, type ReplicaHeader, type ReplicaMigrations, type ReplicaObject } from "./replica.js";
 import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
-import type { CopyWrite } from "../core/index.js";
+import type { ReplicaWrite } from "../core/index.js";
 import type { Clock } from "../core/index.js";
 
 /** The host supplies its SQLite entry, storage namespace and retention policy. */
-export type CopyStoreConfig = {
+export type ReplicaStoreConfig = {
   readonly loadSqlite: () => Promise<Sqlite3Static>;
-  readonly location: CopyLocation;
+  readonly location: ReplicaLocation;
   readonly unusedMs: number;
 };
 
-export type CopyStoreOptions = {
+export type ReplicaStoreOptions = {
   /** `saved`: the private file system where the browser allows it, else memory. `memory`: never saved ("view as"). */
   mode: "saved" | "memory";
   now?: Clock;
   /** Tests: the engine and the files to use instead of loading them. */
   sqlite3?: Sqlite3Static;
-  files?: CopyFiles;
+  files?: ReplicaFiles;
 };
 
-export type OpenCopyInput = {
+export type OpenReplicaInput = {
   /** The signed-in person's ID, from the session; never shown in a file name. */
   person: string;
-  object: CopyObject;
+  object: ReplicaObject;
   /** The device code's `syncSchemaVersion` for this object. */
   schemaVersion: string;
-  migrations: CopyMigrations;
-  /** Runs once the copy is open, before anything reads it. */
-  afterOpen?: (copy: DeviceCopy, opened: { created: boolean }) => void;
+  migrations: ReplicaMigrations;
+  /** Runs once the replica is open, before anything reads it. */
+  afterOpen?: (replica: Replica, opened: { created: boolean }) => void;
 };
 
 /** How often a file that can't be read is tried before it is deleted and built again. */
 const READS_BEFORE_REBUILD = 3;
 
-/** SQLite's own word that a file isn't a database, is damaged, or isn't laid out as a copy (`SQLITE_ERROR`: no such table or column). A failed read of the disk says nothing about the file. */
-const notACopy = (error: unknown) => [1, 11, 26].includes(((error as { resultCode?: number } | null)?.resultCode ?? 0) & 0xff);
+/** SQLite's own word that a file isn't a database, is damaged, or isn't laid out as a replica (`SQLITE_ERROR`: no such table or column). A failed read of the disk says nothing about the file. */
+const notAReplica = (error: unknown) => [1, 11, 26].includes(((error as { resultCode?: number } | null)?.resultCode ?? 0) & 0xff);
 
-export class CopyStore {
+export class ReplicaStore {
   readonly #sqlite3: Sqlite3Static;
-  readonly #files: CopyFiles;
+  readonly #files: ReplicaFiles;
   readonly #now: Clock;
-  /** Why a `saved` store holds its copies in memory, or null. */
+  /** Why a `saved` store holds its replicas in memory, or null. */
   readonly fallback: string | null;
-  readonly #open = new Map<string, DeviceCopy>();
-  readonly #opening = new Map<string, Promise<DeviceCopy>>();
+  readonly #open = new Map<string, Replica>();
+  readonly #opening = new Map<string, Promise<Replica>>();
   /** How often each file couldn't be read, since it last could. */
   readonly #unread = new Map<string, number>();
   #closed = false;
 
-  readonly #config: CopyStoreConfig;
+  readonly #config: ReplicaStoreConfig;
 
-  protected constructor(config: CopyStoreConfig, sqlite3: Sqlite3Static, files: CopyFiles, now: Clock, fallback: string | null) {
+  protected constructor(config: ReplicaStoreConfig, sqlite3: Sqlite3Static, files: ReplicaFiles, now: Clock, fallback: string | null) {
     this.#config = config;
     this.#sqlite3 = sqlite3;
     this.#files = files;
@@ -60,7 +60,7 @@ export class CopyStore {
     this.fallback = fallback;
   }
 
-  static async open(options: CopyStoreOptions, config: CopyStoreConfig): Promise<CopyStore> {
+  static async open(options: ReplicaStoreOptions, config: ReplicaStoreConfig): Promise<ReplicaStore> {
     const sqlite3 = options.sqlite3 ?? (await config.loadSqlite());
     const now = options.now ?? Date.now;
     let files = options.files;
@@ -74,30 +74,30 @@ export class CopyStore {
     return store;
   }
 
-  /** Whether copies outlive the worker (in the private file system). */
+  /** Whether replicas outlive the worker (in the private file system). */
   get saved(): boolean {
     return this.#files.kind === "opfs";
   }
 
-  /** The person's copy of the object, opened or built. A copy already open is returned as it is. */
-  async openCopy(input: OpenCopyInput): Promise<DeviceCopy> {
+  /** The person's replica of the object, opened or built. A replica already open is returned as it is. */
+  async openReplica(input: OpenReplicaInput): Promise<Replica> {
     this.#assertOpen();
-    const path = await copyPath(this.#config.location, input.person, input.object);
+    const path = await replicaPath(this.#config.location, input.person, input.object);
     const open = this.#open.get(path);
     if (open && open.schemaVersion === input.schemaVersion) return open;
     open?.close();
     let opening = this.#opening.get(path);
     if (!opening) {
-      opening = this.#openCopy(path, input).finally(() => this.#opening.delete(path));
+      opening = this.#openReplica(path, input).finally(() => this.#opening.delete(path));
       this.#opening.set(path, opening);
     }
     return opening;
   }
 
-  /** Deletes one copy (the object answered that the person has no access). Returns whether there was one. */
-  async wipeCopy(person: string, object: CopyObject): Promise<boolean> {
+  /** Deletes one replica (the object answered that the person has no access). Returns whether there was one. */
+  async wipeReplica(person: string, object: ReplicaObject): Promise<boolean> {
     this.#assertOpen();
-    const path = await copyPath(this.#config.location, person, object);
+    const path = await replicaPath(this.#config.location, person, object);
     await this.#settle(path);
     this.#open.get(path)?.close();
     const held = this.#files.list().includes(path);
@@ -105,34 +105,34 @@ export class CopyStore {
     return held;
   }
 
-  /** Deletes every copy of one person (sign-out). Returns how many. */
+  /** Deletes every replica of one person (sign-out). Returns how many. */
   async wipePerson(person: string): Promise<number> {
     this.#assertOpen();
     const folder = await personFolder(this.#config.location, person);
     return this.#wipeWhere((path) => path.startsWith(folder));
   }
 
-  /** Deletes every copy on this device. Returns how many. */
+  /** Deletes every replica on this device. Returns how many. */
   async wipeAll(): Promise<number> {
     this.#assertOpen();
     return this.#wipeWhere(() => true);
   }
 
-  /** Deletes copies unused past the retention period, and files that aren't readable copies. Open copies are in use. Returns how many. */
+  /** Deletes replicas unused past the retention period, and files that aren't readable replicas. Open replicas are in use. Returns how many. */
   async wipeUnused(): Promise<number> {
     this.#assertOpen();
     const oldest = this.#now() - this.#config.unusedMs;
     let wiped = 0;
     for (const path of this.#files.list()) {
       if (this.#open.has(path) || this.#opening.has(path)) continue;
-      let header: CopyHeader | null = null;
+      let header: ReplicaHeader | null = null;
       let db: Database | null = null;
       try {
         db = await this.#files.open(path);
         header = readHeader(db);
       } catch (error) {
         // One that can't be read now may hold writes no server has.
-        if (!notACopy(error)) continue;
+        if (!notAReplica(error)) continue;
       } finally {
         if (db) this.#closeQuietly(path, db);
       }
@@ -143,10 +143,10 @@ export class CopyStore {
     return wiped;
   }
 
-  /** Closes every copy and releases the files, so the next holder tab's worker can open them. */
+  /** Closes every replica and releases the files, so the next holder tab's worker can open them. */
   close() {
     if (this.#closed) return;
-    for (const copy of [...this.#open.values()]) copy.close();
+    for (const replica of [...this.#open.values()]) replica.close();
     this.#closed = true;
     this.#files.release();
   }
@@ -154,7 +154,7 @@ export class CopyStore {
   // ---- Internals ------------------------------------------------------------
 
   #assertOpen() {
-    if (this.#closed) throw new Error("The copy store is closed");
+    if (this.#closed) throw new Error("The replica store is closed");
   }
 
   /** Waits for an open in progress, so a wipe never races it. */
@@ -173,31 +173,31 @@ export class CopyStore {
 
   async #wipeWhere(matches: (path: string) => boolean): Promise<number> {
     await Promise.all([...this.#opening.keys()].filter(matches).map((path) => this.#settle(path)));
-    for (const copy of [...this.#open.values()]) if (matches(copy.path)) copy.close();
+    for (const replica of [...this.#open.values()]) if (matches(replica.path)) replica.close();
     const paths = this.#files.list().filter(matches);
     for (const path of paths) this.#files.remove(path);
     return paths.length;
   }
 
-  async #openCopy(path: string, input: OpenCopyInput): Promise<DeviceCopy> {
+  async #openReplica(path: string, input: OpenReplicaInput): Promise<Replica> {
     const object = objectKey(input.object);
     const now = this.#now();
     let db: Database | null = null;
-    let header: CopyHeader | null = null;
+    let header: ReplicaHeader | null = null;
     let empty = false;
-    // The writes a copy of other code saved for this person and object: they go into the copy built in its place.
-    let carried: { writes: CopyWrite<unknown>[]; ended: LateOutcome[] } | null = null;
+    // The writes a replica of other code saved for this person and object: they go into the replica built in its place.
+    let carried: { writes: ReplicaWrite<unknown>[]; ended: LateOutcome[] } | null = null;
     try {
       db = await this.#files.open(path);
-      upgradeCopy(db);
+      upgradeReplica(db);
       header = readHeader(db);
       empty = !header && Number(db.selectValue("SELECT count(*) FROM sqlite_schema")) === 0;
       if (header && header.person === input.person && header.object === object && header.schemaVersion !== input.schemaVersion)
         carried = { writes: readSavedWrites(db), ended: readEndedWrites(db) };
     } catch (error) {
-      // Not a database, or not a copy: built again below. A read that failed may work the next time, and the file may hold writes no server has: the link opens it again later.
+      // Not a database, or not a replica: built again below. A read that failed may work the next time, and the file may hold writes no server has: the link opens it again later.
       const failures = (this.#unread.get(path) ?? 0) + 1;
-      if (!notACopy(error) && failures < READS_BEFORE_REBUILD) {
+      if (!notAReplica(error) && failures < READS_BEFORE_REBUILD) {
         this.#unread.set(path, failures);
         if (db) this.#closeQuietly(path, db);
         throw error;
@@ -207,16 +207,16 @@ export class CopyStore {
     const usable = header && header.person === input.person && header.object === object && header.schemaVersion === input.schemaVersion;
     let created = false;
     if (!usable || !db) {
-      // Anything but a new, empty file is deleted first: no migration runs over another copy.
+      // Anything but a new, empty file is deleted first: no migration runs over another replica.
       if (!empty || !db) {
         if (db) this.#closeQuietly(path, db);
         this.#files.remove(path);
         db = await this.#files.open(path);
       }
       try {
-        // The object already ran cascades; deltas carry every row they changed, and a copy lacks parents.
+        // The object already ran cascades; deltas carry every row they changed, and a replica lacks parents.
         db.exec("PRAGMA foreign_keys = OFF");
-        createCopy(db, { person: input.person, object, schemaVersion: input.schemaVersion, createdAt: now }, input.migrations);
+        createReplica(db, { person: input.person, object, schemaVersion: input.schemaVersion, createdAt: now }, input.migrations);
         if (carried) {
           const built = db;
           const kept = carried;
@@ -234,14 +234,14 @@ export class CopyStore {
       created = true;
     }
     const opened = db;
-    let copy: DeviceCopy;
+    let replica: Replica;
     try {
       if (!created) opened.exec({ sql: "UPDATE _copy SET used_at = ? WHERE id = 1", bind: [now] });
-      // Drizzle's table rebuilds switch foreign keys back on; a copy keeps them off.
+      // Drizzle's table rebuilds switch foreign keys back on; a replica keeps them off.
       opened.exec("PRAGMA foreign_keys = OFF");
       // A row an instant write replaces (`INSERT OR REPLACE`) fires its delete trigger too, so undo can put it back (undo-log.ts).
       opened.exec("PRAGMA recursive_triggers = ON");
-      copy = new DeviceCopy(this.#sqlite3, opened, {
+      replica = new Replica(this.#sqlite3, opened, {
         path,
         header: readHeader(opened)!,
         now: this.#now,
@@ -255,13 +255,13 @@ export class CopyStore {
       this.#closeQuietly(path, opened);
       throw error;
     }
-    this.#open.set(path, copy);
+    this.#open.set(path, replica);
     try {
-      input.afterOpen?.(copy, { created });
+      input.afterOpen?.(replica, { created });
     } catch (error) {
-      copy.close();
+      replica.close();
       throw error;
     }
-    return copy;
+    return replica;
   }
 }

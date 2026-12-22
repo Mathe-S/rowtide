@@ -65,7 +65,7 @@ one may not type-check.
 ## The four entries
 
 - [Core](src/core/index.ts) defines sync v1, parses decoded sync requests
-  and describes copy runners, storage and clocks. `createCopyRunner` turns
+  and describes replica runners, storage and clocks. `createReplicaRunner` turns
   an application's methods into a runner. `rowIdSql` quotes key columns and
   expects a trusted SQL prefix from the adapter.
 - Core also compiles visibility rules (`compileVisibility`) and names the
@@ -101,14 +101,14 @@ requests and permits a retry after a failed initialization.
 
 <!-- excerpt: examples/excerpts/browser/readme.tsx#readme-store -->
 ```ts
-import { CopyStore, createSqliteLoader } from "@rowtide/sync/browser";
+import { ReplicaStore, createSqliteLoader } from "@rowtide/sync/browser";
 
 const loadSqlite = createSqliteLoader(() =>
   import("@sqlite.org/sqlite-wasm").then((module) => module.default()),
 );
-const store = await CopyStore.open({ mode: "saved" }, {
+const store = await ReplicaStore.open({ mode: "saved" }, {
   loadSqlite,
-  location: { poolName: "example-copies", root: "/copies/", suffix: ".sqlite3" },
+  location: { poolName: "example-replicas", root: "/replicas/", suffix: ".sqlite3" },
   unusedMs: 30 * 24 * 60 * 60_000,
 });
 ```
@@ -124,7 +124,7 @@ Call `store.close()` to release the worker's file handles.
 ## Optimistic writes
 
 The application keeps its method registry, argument parsing and access
-checks. `createCopyRunner` asks it for a method, runs it over the replica
+checks. `createReplicaRunner` asks it for a method, runs it over the replica
 and decides whether the result can stand for the server's. A write is
 optimistic only when the method is listed in `instant` and every table it
 touched is sent to the replica's role. A write its method refuses in the
@@ -134,16 +134,16 @@ the server as a confirmed write.
 
 <!-- excerpt: examples/excerpts/browser/readme.tsx#readme-writes -->
 ```ts
-import { CopyWrites, LinkWrites } from "@rowtide/sync/browser";
-import { createCopyRunner } from "@rowtide/sync/core";
+import { ReplicaWrites, LinkWrites } from "@rowtide/sync/browser";
+import { createReplicaRunner } from "@rowtide/sync/core";
 
-const runner = createCopyRunner<Caller>({ kind, schemaVersion, migrations, verdict, query, instant, mutation, refusal });
-const writes = new CopyWrites<Caller>(copy);
+const runner = createReplicaRunner<Caller>({ kind, schemaVersion, migrations, verdict, query, instant, mutation, refusal });
+const writes = new ReplicaWrites<Caller>(replica);
 const result = writes.write(runner, { id, method, args, now, caller });
 const drained = writes.drain(runner, messagesFromTheServer);
 ```
 
-`CopyWrites` runs each write in a savepoint and records how to undo it.
+`ReplicaWrites` runs each write in a savepoint and records how to undo it.
 `drain` applies everything waiting in one transaction. It undoes the
 waiting writes, applies the server's changes and runs the remaining writes
 again with their original ID and time. When the changes are only what the
@@ -252,23 +252,23 @@ wait on a Web Lock and the browser hands it to the next when that tab goes.
 
 <!-- excerpt: examples/excerpts/browser/readme.tsx#readme-workers -->
 ```ts
-import { CopyHolder, deviceCode, HOLDER_IMMEDIATE_OPS, holdCopies, openStoreRetrying, RpcClient, serveRpc, watchCopy } from "@rowtide/sync/browser";
+import { ReplicaHolder, deviceCode, HOLDER_IMMEDIATE_OPS, holdReplicas, openStoreRetrying, RpcClient, serveRpc, watchReplica } from "@rowtide/sync/browser";
 ```
 
 - `deviceCode({ list: () => import("./list-code").then((module) => module.runner) })`
-  registers each object kind's `CopyRunner` behind a lazy import.
+  registers each object kind's `ReplicaRunner` behind a lazy import.
   Nothing of a kind loads until its sync starts.
-- In your worker entry, make a `CopyHolder` with your store opener, `fetch`
+- In your worker entry, make a `ReplicaHolder` with your store opener, `fetch`
   and the registry's loader, then `serveRpc(port, holder.handlers(), other, HOLDER_IMMEDIATE_OPS)`.
   The worker file and its name are yours, so your bundler emits them.
   The worker also answers `hello` and `close` and takes that port from a
   `{ t: "serve" }` message, as the examples'
   [holder.ts](examples/shared/browser/holder.ts) does.
-- `holdCopies({ lock, locks, createWorker, attach, release, onHolding })`
+- `holdReplicas({ lock, locks, createWorker, attach, release, onHolding })`
   waits for the lock, starts the worker and hands your coordinator its
   port. Stopping releases the coordinator, closes the stores, then lets the
   lock go.
-- `watchCopy` keeps one query current: it runs again when a change names a
+- `watchReplica` keeps one query current: it runs again when a change names a
   table its last answer read, and never gives an older answer than one it gave.
 
 ### The hub and the tab client
@@ -306,25 +306,25 @@ next hub with a holder.
 
 <!-- excerpt: examples/excerpts/browser/readme.tsx#readme-react -->
 ```tsx
-import { copyReader, useCopyQuery, useCopyStatus, useCopyWrite, useSyncState } from "@rowtide/sync/react";
+import { replicaReader, useReplicaQuery, useReplicaStatus, useReplicaWrite, useSyncState } from "@rowtide/sync/react";
 
-const reader = copyReader(sync.open(spec)); // once per replica, outside render
+const reader = replicaReader(sync.open(spec)); // once per replica, outside render
 
 function Items({ list }: { list: string }) {
-  const answer = useCopyQuery<string[]>(reader, "items", { list });
+  const answer = useReplicaQuery<string[]>(reader, "items", { list });
   if (!answer) return <p>Loading</p>;
   if (!answer.local) return <ItemsFromServer list={list} />; // not ready, unruled, unavailable
   return "error" in answer ? <p>{answer.error.code}</p> : <List items={answer.value} />;
 }
 ```
 
-- `useSyncState`, `useCopyStatus` and `useCopyQuery` take `null` for "not
+- `useSyncState`, `useReplicaStatus` and `useReplicaQuery` take `null` for "not
   started" and answer null then, and while rendering on a server.
   Start the client in an effect, with a dynamic import of
   `@rowtide/sync/browser`.
-- `useCopyQuery` drops a local answer older than the one shown, and shows
+- `useReplicaQuery` drops a local answer older than the one shown, and shows
   no answer to earlier arguments. `local: false` means ask your server.
-- `useCopyWrite` never rejects. Without a replica it answers `not-ready`:
+- `useReplicaWrite` never rejects. Without a replica it answers `not-ready`:
   send a confirmed write. `pending` counts this component's unsettled writes.
 - `useLateOutcomes(handle)` lists the writes that ended without being
   applied while no tab waited for them. It takes what `sync.open` returned,

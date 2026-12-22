@@ -3,7 +3,7 @@ import { KEEPALIVE_MS, PROBE_MS } from "../support/transport/app.mjs";
 import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
 import { boardSpec, HOUR, PERSON, tabSync, until } from "../support/transport/test-hub.mjs";
 
-// A copy that may be behind without knowing it: a frozen holder, a copy
+// A replica that may be behind without knowing it: a frozen holder, a replica
 // that can't apply what arrives, a socket that can't reconnect or died
 // without closing, and a tab that doesn't answer.
 
@@ -85,17 +85,17 @@ describe("a holder that stops answering", () => {
     const frozen = freezable();
     f.hold(f.tab(), frozen.given);
     const sync = tabSync(f.hub, f.ports);
-    const copy = sync.open(boardSpec());
-    await until(() => expect(copy.status).toEqual({ phase: "current", version: 1 }));
+    const replica = sync.open(boardSpec());
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: 1 }));
     const answers = [];
-    const stop = copy.watch("cards.mine", {}, (answer) => answers.push(answer));
+    const stop = replica.watch("cards.mine", {}, (answer) => answers.push(answer));
     await until(() => expect(answers).toHaveLength(1));
 
     frozen.freeze();
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
-    // The rerun the commit asks for waits on the frozen holder until the copy reads as stalled.
-    const asked = copy.query("cards.mine", {});
-    await until(() => expect(copy.status.phase).toBe("stalled"));
+    // The rerun the commit asks for waits on the frozen holder until the replica reads as stalled.
+    const asked = replica.query("cards.mine", {});
+    await until(() => expect(replica.status.phase).toBe("stalled"));
     expect(await asked).toEqual({ local: false, reason: "unavailable" });
     await until(() => expect(answers.at(-1)).toEqual({ local: false, reason: "unavailable" }));
 
@@ -106,7 +106,7 @@ describe("a holder that stops answering", () => {
   });
 });
 
-describe("a copy that can't apply what the object sends", () => {
+describe("a replica that can't apply what the object sends", () => {
   it("sends reads to the object until a message applies again", async () => {
     fakeClock();
     const given = f.holder();
@@ -139,7 +139,7 @@ describe("a copy that can't apply what the object sends", () => {
   });
 });
 
-describe("a copy that can't reach its object", () => {
+describe("a replica that can't reach its object", () => {
   /** A hub whose sockets fail to open while `refusing` (a refused upgrade, a token the object won't take). */
   function refusingHub(online = () => true) {
     const state = { refusing: false };
@@ -155,7 +155,7 @@ describe("a copy that can't reach its object", () => {
   }
 
   it("sends reads to the object while it can't reconnect, and takes them back once current", async () => {
-    // A commit another person made reached the object, never this browser: its copy kept answering.
+    // A commit another person made reached the object, never this browser: its replica kept answering.
     fakeClock();
     const state = refusingHub();
     const on = await f.ready();
@@ -164,7 +164,7 @@ describe("a copy that can't reach its object", () => {
     f.server.openSockets(f.board)[0].connection.close(1006, "gone");
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
     await until(() => expect(on.status()).toEqual({ phase: "stalled", version: 1 }));
-    // Reads that stayed on the copy ask the object: anything may have changed.
+    // Reads that stayed on the replica ask the object: anything may have changed.
     expect(on.changes().at(-1)).toEqual({ t: "changed", object: "board/home", tables: [], version: null });
     expect(await on.query("cards.mine")).toEqual({ local: false, reason: "unavailable" });
 
@@ -173,7 +173,7 @@ describe("a copy that can't reach its object", () => {
     expect(await on.query("cards.mine")).toMatchObject({ local: true, version: f.board.version });
   });
 
-  it("keeps answering from the copy offline", async () => {
+  it("keeps answering from the replica offline", async () => {
     fakeClock();
     let online = true;
     const state = refusingHub(() => online);

@@ -1,8 +1,8 @@
 import type { Database } from "@sqlite.org/sqlite-wasm";
-import type { CopyWrite, Json, WireError } from "../core/index.js";
+import type { ReplicaWrite, Json, WireError } from "../core/index.js";
 
 /**
- * The instant writes waiting for the object, saved in the copy itself, so
+ * The instant writes waiting for the object, saved in the replica itself, so
  * they outlive the browser. The undo log (`undo-log.ts`) keeps how to take a
  * write back; this keeps the write, to run and send it again.
  *
@@ -34,11 +34,11 @@ export type LateOutcome = {
 };
 
 /** The bytes of a write's message to the object. */
-export function sizeOfWrite({ id, method, args, now }: Pick<CopyWrite<unknown>, "id" | "method" | "args" | "now">): number {
+export function sizeOfWrite({ id, method, args, now }: Pick<ReplicaWrite<unknown>, "id" | "method" | "args" | "now">): number {
   return new TextEncoder().encode(JSON.stringify({ t: "mut", id, method, args, now })).byteLength;
 }
 
-/** How many ended writes a copy keeps; the oldest go first. */
+/** How many ended writes a replica keeps; the oldest go first. */
 export const MAX_ENDED_WRITES = 200;
 
 export function installSavedWrites(db: Database) {
@@ -51,7 +51,7 @@ export function installSavedWrites(db: Database) {
 }
 
 /**
- * Adds `clock_offset` to a copy whose `_pending` is from before it. Code
+ * Adds `clock_offset` to a replica whose `_pending` is from before it. Code
  * from before it names its columns, so it reads and writes the table as well.
  */
 export function addClockOffset(db: Database) {
@@ -71,8 +71,8 @@ const parse = <T>(text: string | null, fallback: T): T => {
   }
 };
 
-/** The saved writes of a database, in order: for a store that carries them into a copy it builds again. */
-export function readSavedWrites<Caller>(db: Database): CopyWrite<Caller>[] {
+/** The saved writes of a database, in order: for a store that carries them into a replica it builds again. */
+export function readSavedWrites<Caller>(db: Database): ReplicaWrite<Caller>[] {
   const rows = db.selectArrays("SELECT id, method, args, made_at, caller, clock_offset FROM _pending ORDER BY seq") as PendingRow[];
   return rows.map(([id, method, args, madeAt, caller, clockOffset]) => ({
     id,
@@ -101,12 +101,12 @@ export class SavedWrites {
   }
 
   /** In the order they were made. */
-  all<Caller>(): CopyWrite<Caller>[] {
+  all<Caller>(): ReplicaWrite<Caller>[] {
     return readSavedWrites<Caller>(this.#db);
   }
 
   /** Saves a write at the end of the list; one already saved keeps its place. */
-  add<Caller>(write: CopyWrite<Caller>) {
+  add<Caller>(write: ReplicaWrite<Caller>) {
     this.#db.exec({
       sql: "INSERT OR IGNORE INTO _pending (id, method, args, made_at, caller, clock_offset) VALUES (?, ?, ?, ?, ?, ?)",
       bind: [write.id, write.method, JSON.stringify(write.args ?? null), write.now, JSON.stringify(write.caller ?? null), write.clockOffset ?? null],
@@ -119,7 +119,7 @@ export class SavedWrites {
   }
 
   /** Makes the saved list exactly `writes`, in that order. */
-  replace<Caller>(writes: readonly CopyWrite<Caller>[]) {
+  replace<Caller>(writes: readonly ReplicaWrite<Caller>[]) {
     this.#db.exec("DELETE FROM _pending");
     for (const write of writes) this.add(write);
   }

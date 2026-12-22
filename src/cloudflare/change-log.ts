@@ -27,7 +27,7 @@ export type LoggedRules = {
  * - `_sync_version.at` is when `v` was last raised; the triggers copy it into
  *   each entry, so pruning by age needs no extra write.
  * - `_sync_version.pruned`: every change after this version is still in the
- *   log. A device whose copy is older reconciles by visible IDs instead.
+ *   log. A device whose replica is older reconciles by visible IDs instead.
  * - On every start, after migrations, `reconcileTriggers` brings the
  *   triggers in line with the rules: Drizzle's table rebuild drops a table's
  *   triggers silently.
@@ -128,7 +128,7 @@ export function syncState(sql: SqlStorage): { version: number; pruned: number } 
   return { version: row.v, pruned: row.pruned };
 }
 
-/** Whether the log holds every change after `fromVersion`, so deltas can catch a copy up from there. */
+/** Whether the log holds every change after `fromVersion`, so deltas can catch a replica up from there. */
 export function logReaches(sql: SqlStorage, fromVersion: number): boolean {
   const { version, pruned } = syncState(sql);
   return fromVersion >= pruned && fromVersion <= version;

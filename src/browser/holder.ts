@@ -1,40 +1,40 @@
-import { isSyncSnapshot, type CopyRunner, type CopyWriteResult, type SyncErrorCode } from "../core/index.js";
-import type { CopyStore } from "./copy-store.js";
-import { userTables, quote } from "./copy-tables.js";
-import type { DeltaMessage, DeltaResult, DeviceCopy, SnapshotResult, SyncMessage, VisibleMessage, VisibleResult } from "./device-copy.js";
-import { CopyWrites, type CopyInboxItem, type CopyWrite, type DrainResult } from "./instant-writes.js";
+import { isSyncSnapshot, type ReplicaRunner, type ReplicaWriteResult, type SyncErrorCode } from "../core/index.js";
+import type { ReplicaStore } from "./replica-store.js";
+import { userTables, quote } from "./replica-tables.js";
+import type { DeltaMessage, DeltaResult, Replica, SnapshotResult, SyncMessage, VisibleMessage, VisibleResult } from "./replica.js";
+import { ReplicaWrites, type ReplicaInboxItem, type ReplicaWrite, type DrainResult } from "./instant-writes.js";
 import type { LateOutcome } from "./saved-writes.js";
-import type { CopyAnswer, CopyMode, CopyQueryArgs, DeviceObjectSpec } from "./messages.js";
+import type { ReplicaAnswer, ReplicaMode, ReplicaQueryArgs, DeviceObjectSpec } from "./messages.js";
 import type { RpcHandler } from "./rpc.js";
 
 /**
  * The holder: what the holder tab's dedicated SQLite worker does for the hub
- * It keeps the copy stores and runs
- * the copy engine (`CopyStore`, `DeviceCopy`) as the hub asks; it never
+ * It keeps the replica stores and runs
+ * the replica engine (`ReplicaStore`, `Replica`) as the hub asks; it never
  * opens a socket and never decides when to sync. The hub calls it over a
  * `MessagePort` one call at a time.
  *
  * - **Stores per mode.** `saved` (the private file system, or memory where
  *   it is refused) and `memory` ("view as": never saved) open on first
  *   use. Opening `saved` runs the engine's 30-day wipe.
- * - **Copies by ID.** `open` answers an ID the hub uses for that copy until
+ * - **Replicas by ID.** `open` answers an ID the hub uses for that replica until
  *   this holder goes; a new holder hands out new IDs.
  * - **Snapshots** are fetched here, from the page's own origin with the
  *   token in `Authorization` only, so a large body never crosses the
  *   hub; the browser undoes brotli.
- * - **Queries** run the object's own handlers over a copy
+ * - **Queries** run the object's own handlers over a replica
  *   with the device code for its kind, as the person
  *   the hub names. They don't wait in the call queue (`HOLDER_IMMEDIATE_OPS`):
  *   a query is synchronous, so it never sees a message half applied, and it
  *   needn't wait behind a snapshot download. Each answer carries the
  *   version its rows show.
  * - **Instant writes**: `open` undoes
- *   whatever the copy's undo log holds (a worker that died with writes
+ *   whatever the replica's undo log holds (a worker that died with writes
  *   waiting left it), then runs the hub's waiting writes in order, before
- *   the hub learns the copy's ID, so nothing reads it in between. `write`
- *   runs a new one; `drain` takes every message waiting for the copy in one
+ *   the hub learns the replica's ID, so nothing reads it in between. `write`
+ *   runs a new one; `drain` takes every message waiting for the replica in one
  *   rebase; a snapshot runs the waiting writes again over its rows. The
- *   copy saves the list (`saved-writes.ts`), and a link's first `open`
+ *   replica saves the list (`saved-writes.ts`), and a link's first `open`
  *   takes up what a closed browser left there.
  * - **Close** releases the files (the SAH pool pauses), so the next holder
  *   can open them.
@@ -45,20 +45,20 @@ export const HOLDER_IMMEDIATE_OPS = ["query"] as const;
 
 export type HolderDeps<Caller> = {
   /** Opens a store; the worker's default retries the file system while a closing holder still holds it. */
-  openStore(mode: CopyMode): Promise<CopyStore>;
+  openStore(mode: ReplicaMode): Promise<ReplicaStore>;
   fetch: typeof fetch;
   /** The device code for an object kind, or null for a kind without one. */
-  loadRunner(kind: string): Promise<CopyRunner<Caller> | null>;
+  loadRunner(kind: string): Promise<ReplicaRunner<Caller> | null>;
 };
 
-export type CopyState = { label: string | null; version: number | null; savedVersion: number | null };
-/** `writes`: the waiting writes as the copy lists them now, the ones it saved included; `ended`: writes that ended and no tab has heard of. */
-export type OpenedCopy<Caller = unknown> = CopyState & {
+export type ReplicaState = { label: string | null; version: number | null; savedVersion: number | null };
+/** `writes`: the waiting writes as the replica lists them now, the ones it saved included; `ended`: writes that ended and no tab has heard of. */
+export type OpenedReplica<Caller = unknown> = ReplicaState & {
   id: number;
   created: boolean;
-  /** Whether the copy is kept on the device: false in memory, where nothing a closed browser left can be seen. */
+  /** Whether the replica is kept on the device: false in memory, where nothing a closed browser left can be seen. */
   saved: boolean;
-  writes: CopyWrite<Caller>[];
+  writes: ReplicaWrite<Caller>[];
   ended: LateOutcome[];
 };
 
@@ -68,38 +68,38 @@ export type SnapshotOutcome =
   | { status: "refused"; code: SyncErrorCode | "http"; httpStatus: number };
 
 /**
- * `writes`: the hub's writes waiting for the object, run again in the copy
- * once it opens. `adopt`: the link's first opening, so the writes the copy
+ * `writes`: the hub's writes waiting for the object, run again in the replica
+ * once it opens. `adopt`: the link's first opening, so the writes the replica
  * saved are taken up too, as `caller`, but for those made before `oldest`
  * or larger than `maxBytes`.
  */
 export type OpenArgs<Caller = unknown> = {
   person: string;
   object: DeviceObjectSpec;
-  mode: CopyMode;
-  writes?: CopyWrite<Caller>[];
+  mode: ReplicaMode;
+  writes?: ReplicaWrite<Caller>[];
   adopt?: boolean;
   oldest?: number;
   maxBytes?: number;
   caller?: Caller | null;
 };
-export type ForgetArgs = CopyArgs & { ids: string[] };
-export type CopyArgs = { id: number };
+export type ForgetArgs = ReplicaArgs & { ids: string[] };
+export type ReplicaArgs = { id: number };
 /** `keep`: list the write even if it doesn't run here (one the hub already sent). */
-export type WriteArgs<Caller = unknown> = CopyArgs & { write: CopyWrite<Caller>; keep?: boolean };
-export type DrainArgs = CopyArgs & { items: CopyInboxItem[] };
-export type WipeCopyArgs = { person: string; object: { kind: string; name: string }; modes: readonly CopyMode[] };
-export type WipePersonArgs = { person: string; modes: readonly CopyMode[] };
+export type WriteArgs<Caller = unknown> = ReplicaArgs & { write: ReplicaWrite<Caller>; keep?: boolean };
+export type DrainArgs = ReplicaArgs & { items: ReplicaInboxItem[] };
+export type WipeReplicaArgs = { person: string; object: { kind: string; name: string }; modes: readonly ReplicaMode[] };
+export type WipePersonArgs = { person: string; modes: readonly ReplicaMode[] };
 
-const stateOf = (copy: DeviceCopy): CopyState => ({ label: copy.label, version: copy.version, savedVersion: copy.savedVersion });
+const stateOf = (replica: Replica): ReplicaState => ({ label: replica.label, version: replica.version, savedVersion: replica.savedVersion });
 
-export class CopyHolder<Caller> {
+export class ReplicaHolder<Caller> {
   readonly #deps: HolderDeps<Caller>;
-  readonly #stores = new Map<CopyMode, Promise<CopyStore>>();
-  readonly #copies = new Map<number, DeviceCopy>();
-  readonly #ids = new WeakMap<DeviceCopy, number>();
-  readonly #writes = new WeakMap<DeviceCopy, CopyWrites<Caller>>();
-  readonly #runners = new Map<string, Promise<CopyRunner<Caller> | null>>();
+  readonly #stores = new Map<ReplicaMode, Promise<ReplicaStore>>();
+  readonly #replicas = new Map<number, Replica>();
+  readonly #ids = new WeakMap<Replica, number>();
+  readonly #writes = new WeakMap<Replica, ReplicaWrites<Caller>>();
+  readonly #runners = new Map<string, Promise<ReplicaRunner<Caller> | null>>();
   #next = 1;
   #closed = false;
 
@@ -107,45 +107,45 @@ export class CopyHolder<Caller> {
     this.#deps = deps;
   }
 
-  /** Opens the mode's store; says whether copies are saved and, if not, why. */
-  async prepare({ mode }: { mode: CopyMode }): Promise<{ saved: boolean; fallback: string | null }> {
+  /** Opens the mode's store; says whether replicas are saved and, if not, why. */
+  async prepare({ mode }: { mode: ReplicaMode }): Promise<{ saved: boolean; fallback: string | null }> {
     const store = await this.#store(mode);
     if (mode === "memory") return { saved: false, fallback: null };
     return { saved: store.saved, fallback: store.saved ? null : (store.fallback ?? "the private file system stayed busy") };
   }
 
-  async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, caller }: OpenArgs<Caller>): Promise<OpenedCopy<Caller>> {
+  async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, caller }: OpenArgs<Caller>): Promise<OpenedReplica<Caller>> {
     const store = await this.#store(mode);
-    // Without device code (it failed to load), the writes wait with no effect in the copy.
+    // Without device code (it failed to load), the writes wait with no effect in the replica.
     const runner = await this.#runner(object.kind).catch(() => null);
     let created = false;
-    const copy = await store.openCopy({
+    const replica = await store.openReplica({
       person,
       object: { kind: object.kind, name: object.name },
       schemaVersion: object.schemaVersion,
       migrations: object.migrations,
-      afterOpen: (_copy, opened) => {
+      afterOpen: (_replica, opened) => {
         created = opened.created;
       },
     });
-    // Leftover undo entries first, then the hub's writes, all before anything can read the copy.
-    const listed = this.#writesOf(copy).replace(runner, writes, { adopt, oldest, maxBytes, caller });
-    let id = this.#ids.get(copy);
-    if (id === undefined || copy.closed) {
+    // Leftover undo entries first, then the hub's writes, all before anything can read the replica.
+    const listed = this.#writesOf(replica).replace(runner, writes, { adopt, oldest, maxBytes, caller });
+    let id = this.#ids.get(replica);
+    if (id === undefined || replica.closed) {
       id = this.#next++;
-      this.#ids.set(copy, id);
-      this.#copies.set(id, copy);
+      this.#ids.set(replica, id);
+      this.#replicas.set(id, replica);
     }
-    return { id, created, saved: mode === "saved" && store.saved, ...stateOf(copy), writes: listed.writes, ended: listed.ended };
+    return { id, created, saved: mode === "saved" && store.saved, ...stateOf(replica), writes: listed.writes, ended: listed.ended };
   }
 
-  syncMessage({ id }: CopyArgs): SyncMessage {
-    return this.#copy(id).syncMessage();
+  syncMessage({ id }: ReplicaArgs): SyncMessage {
+    return this.#replica(id).syncMessage();
   }
 
   /** Fetches the snapshot the object pointed to and applies it. Throws when the request fails, so the hub retries. */
-  async snapshot({ id, url, token }: CopyArgs & { url: string; token: string }): Promise<SnapshotOutcome> {
-    this.#copy(id);
+  async snapshot({ id, url, token }: ReplicaArgs & { url: string; token: string }): Promise<SnapshotOutcome> {
+    this.#replica(id);
     const response = await this.#deps.fetch(url, { headers: { authorization: `Bearer ${token}` }, cache: "no-store", credentials: "omit" });
     if (!response.ok) {
       const body = (await response.json().catch(() => null)) as { error?: { code?: unknown } } | null;
@@ -154,85 +154,85 @@ export class CopyHolder<Caller> {
     }
     const body: unknown = await response.json();
     if (!isSyncSnapshot(body)) throw new Error("The snapshot answer isn't a snapshot");
-    // The copy may have closed while the body downloaded (a wipe).
-    const copy = this.#copy(id);
-    return this.#writesOf(copy).applySnapshot(await this.#runnerOf(copy), body);
+    // The replica may have closed while the body downloaded (a wipe).
+    const replica = this.#replica(id);
+    return this.#writesOf(replica).applySnapshot(await this.#runnerOf(replica), body);
   }
 
   /** One message, without the instant writes' rebase (`drain` is what the hub sends). */
-  receive({ id, message }: CopyArgs & { message: DeltaMessage | VisibleMessage }): DeltaResult | VisibleResult {
-    return this.#copy(id).receive(message);
+  receive({ id, message }: ReplicaArgs & { message: DeltaMessage | VisibleMessage }): DeltaResult | VisibleResult {
+    return this.#replica(id).receive(message);
   }
 
-  /** Every message waiting for the copy, in one rebase with the instant writes. */
+  /** Every message waiting for the replica, in one rebase with the instant writes. */
   async drain({ id, items }: DrainArgs): Promise<DrainResult & { whole: boolean }> {
-    const runner = await this.#runnerOf(this.#copy(id));
-    const copy = this.#copy(id);
-    const result = this.#writesOf(copy).drain(runner, items);
-    return { ...result, whole: copy.whole };
+    const runner = await this.#runnerOf(this.#replica(id));
+    const replica = this.#replica(id);
+    const result = this.#writesOf(replica).drain(runner, items);
+    return { ...result, whole: replica.whole };
   }
 
-  /** Runs a new instant write in the copy. The hub decides whether it is local before calling. */
-  async write({ id, write, keep }: WriteArgs<Caller>): Promise<CopyWriteResult> {
-    const runner = await this.#runnerOf(this.#copy(id));
-    const copy = this.#copy(id);
-    return this.#writesOf(copy).write(runner, write, { keep });
+  /** Runs a new instant write in the replica. The hub decides whether it is local before calling. */
+  async write({ id, write, keep }: WriteArgs<Caller>): Promise<ReplicaWriteResult> {
+    const runner = await this.#runnerOf(this.#replica(id));
+    const replica = this.#replica(id);
+    return this.#writesOf(replica).write(runner, write, { keep });
   }
 
-  /** Takes writes off the copy's list: their tabs were told they ended. Returns the tables it changed. */
+  /** Takes writes off the replica's list: their tabs were told they ended. Returns the tables it changed. */
   async forget({ id, ids }: ForgetArgs): Promise<string[]> {
-    const runner = await this.#runnerOf(this.#copy(id));
-    const copy = this.#copy(id);
-    return this.#writesOf(copy).forget(runner, ids);
+    const runner = await this.#runnerOf(this.#replica(id));
+    const replica = this.#replica(id);
+    return this.#writesOf(replica).forget(runner, ids);
   }
 
-  /** A tab has heard of these ended writes (or the person dismissed them): the copy forgets them. */
+  /** A tab has heard of these ended writes (or the person dismissed them): the replica forgets them. */
   clearEnded({ id, ids }: ForgetArgs): LateOutcome[] {
-    const copy = this.#copy(id);
-    copy.savedWrites.clearEnded(ids);
-    return copy.savedWrites.ended();
+    const replica = this.#replica(id);
+    replica.savedWrites.clearEnded(ids);
+    return replica.savedWrites.ended();
   }
 
-  /** Empties the copy: the next `sync` asks for a snapshot. */
-  reset({ id }: CopyArgs): CopyState {
-    const copy = this.#copy(id);
-    copy.reset();
-    return stateOf(copy);
+  /** Empties the replica: the next `sync` asks for a snapshot. */
+  reset({ id }: ReplicaArgs): ReplicaState {
+    const replica = this.#replica(id);
+    replica.reset();
+    return stateOf(replica);
   }
 
-  inspect({ id }: CopyArgs): CopyState & { tables: Record<string, number>; writes: string[] } {
-    const copy = this.#copy(id);
+  inspect({ id }: ReplicaArgs): ReplicaState & { tables: Record<string, number>; writes: string[] } {
+    const replica = this.#replica(id);
     const tables: Record<string, number> = {};
-    for (const table of userTables(copy.db)) tables[table] = Number(copy.db.selectValue(`SELECT count(*) FROM ${quote(table)}`));
-    return { ...stateOf(copy), tables, writes: copy.undo.writes() };
+    for (const table of userTables(replica.db)) tables[table] = Number(replica.db.selectValue(`SELECT count(*) FROM ${quote(table)}`));
+    return { ...stateOf(replica), tables, writes: replica.undo.writes() };
   }
 
   /**
-   * Runs a client query over the copy. Not ready while the copy has no
+   * Runs a client query over the replica. Not ready while the replica has no
    * snapshot or rows it asked for after a `visible` are still out (its rows
-   * would be short); otherwise local or not as `CopyRunner.run` decides.
+   * would be short); otherwise local or not as `ReplicaRunner.run` decides.
    */
-  async query({ id, method, args, caller }: CopyQueryArgs<Caller>): Promise<CopyAnswer> {
-    const kind = this.#copy(id).object.split("/")[0] ?? "";
+  async query({ id, method, args, caller }: ReplicaQueryArgs<Caller>): Promise<ReplicaAnswer> {
+    const kind = this.#replica(id).object.split("/")[0] ?? "";
     const runner = await this.#runner(kind);
     if (!runner) return { local: false, reason: "no-method" };
-    // Looked up again: the copy may have closed while the device code loaded.
-    const copy = this.#copy(id);
-    const { label, version } = copy;
-    if (label === null || version === null || copy.pending > 0) return { local: false, reason: "not-ready" };
-    const objectName = copy.object.slice(kind.length + 1);
-    const result = runner.run(copy.storage(), { objectName, role: label.slice(label.lastIndexOf(":") + 1), method, args, caller });
+    // Looked up again: the replica may have closed while the device code loaded.
+    const replica = this.#replica(id);
+    const { label, version } = replica;
+    if (label === null || version === null || replica.pending > 0) return { local: false, reason: "not-ready" };
+    const objectName = replica.object.slice(kind.length + 1);
+    const result = runner.run(replica.storage(), { objectName, role: label.slice(label.lastIndexOf(":") + 1), method, args, caller });
     return result.local ? { ...result, version } : result;
   }
 
-  /** Deletes one person's copy of one object in the given stores (the object answered `forbidden`). */
-  async wipeCopy({ person, object, modes }: WipeCopyArgs): Promise<boolean> {
+  /** Deletes one person's replica of one object in the given stores (the object answered `forbidden`). */
+  async wipeReplica({ person, object, modes }: WipeReplicaArgs): Promise<boolean> {
     let wiped = false;
-    for (const store of await this.#storesToWipe(modes)) wiped = (await store.wipeCopy(person, object)) || wiped;
+    for (const store of await this.#storesToWipe(modes)) wiped = (await store.wipeReplica(person, object)) || wiped;
     return wiped;
   }
 
-  /** Deletes every copy of one person in the given stores (sign-out). */
+  /** Deletes every replica of one person in the given stores (sign-out). */
   async wipePerson({ person, modes }: WipePersonArgs): Promise<number> {
     let wiped = 0;
     for (const store of await this.#storesToWipe(modes)) wiped += await store.wipePerson(person);
@@ -245,25 +245,25 @@ export class CopyHolder<Caller> {
     this.#closed = true;
     const stores = await Promise.allSettled([...this.#stores.values()]);
     for (const result of stores) if (result.status === "fulfilled") result.value.close();
-    this.#copies.clear();
+    this.#replicas.clear();
   }
 
   /** The operations the hub calls. */
   handlers(): Record<string, RpcHandler> {
     return {
-      prepare: (args: { mode: CopyMode }) => this.prepare(args),
+      prepare: (args: { mode: ReplicaMode }) => this.prepare(args),
       open: (args: OpenArgs<Caller>) => this.open(args),
-      syncMessage: (args: CopyArgs) => this.syncMessage(args),
-      snapshot: (args: CopyArgs & { url: string; token: string }) => this.snapshot(args),
-      receive: (args: CopyArgs & { message: DeltaMessage | VisibleMessage }) => this.receive(args),
+      syncMessage: (args: ReplicaArgs) => this.syncMessage(args),
+      snapshot: (args: ReplicaArgs & { url: string; token: string }) => this.snapshot(args),
+      receive: (args: ReplicaArgs & { message: DeltaMessage | VisibleMessage }) => this.receive(args),
       drain: (args: DrainArgs) => this.drain(args),
       write: (args: WriteArgs<Caller>) => this.write(args),
       forget: (args: ForgetArgs) => this.forget(args),
       clearEnded: (args: ForgetArgs) => this.clearEnded(args),
-      reset: (args: CopyArgs) => this.reset(args),
-      inspect: (args: CopyArgs) => this.inspect(args),
-      query: (args: CopyQueryArgs<Caller>) => this.query(args),
-      wipeCopy: (args: WipeCopyArgs) => this.wipeCopy(args),
+      reset: (args: ReplicaArgs) => this.reset(args),
+      inspect: (args: ReplicaArgs) => this.inspect(args),
+      query: (args: ReplicaQueryArgs<Caller>) => this.query(args),
+      wipeReplica: (args: WipeReplicaArgs) => this.wipeReplica(args),
       wipePerson: (args: WipePersonArgs) => this.wipePerson(args),
       // Answered in turn, so once the calls before it have ended.
       settle: () => null,
@@ -272,21 +272,21 @@ export class CopyHolder<Caller> {
 
   // ---- Internals ------------------------------------------------------------
 
-  #writesOf(copy: DeviceCopy): CopyWrites<Caller> {
-    let writes = this.#writes.get(copy);
+  #writesOf(replica: Replica): ReplicaWrites<Caller> {
+    let writes = this.#writes.get(replica);
     if (!writes) {
-      writes = new CopyWrites<Caller>(copy);
-      this.#writes.set(copy, writes);
+      writes = new ReplicaWrites<Caller>(replica);
+      this.#writes.set(replica, writes);
     }
     return writes;
   }
 
-  /** The copy's device code for writes; a failed download leaves writes without effect here (the next call tries again). */
-  #runnerOf(copy: DeviceCopy): Promise<CopyRunner<Caller> | null> {
-    return this.#runner(copy.object.slice(0, copy.object.indexOf("/"))).catch(() => null);
+  /** The replica's device code for writes; a failed download leaves writes without effect here (the next call tries again). */
+  #runnerOf(replica: Replica): Promise<ReplicaRunner<Caller> | null> {
+    return this.#runner(replica.object.slice(0, replica.object.indexOf("/"))).catch(() => null);
   }
 
-  #runner(kind: string): Promise<CopyRunner<Caller> | null> {
+  #runner(kind: string): Promise<ReplicaRunner<Caller> | null> {
     let runner = this.#runners.get(kind);
     if (!runner) {
       runner = this.#deps.loadRunner(kind);
@@ -296,7 +296,7 @@ export class CopyHolder<Caller> {
     return runner;
   }
 
-  #store(mode: CopyMode): Promise<CopyStore> {
+  #store(mode: ReplicaMode): Promise<ReplicaStore> {
     if (this.#closed) return Promise.reject(new Error("The holder is closed"));
     let store = this.#stores.get(mode);
     if (!store) {
@@ -312,34 +312,34 @@ export class CopyHolder<Caller> {
    * outlive workers; `memory` only if open. A "view as" session wipes
    * `memory` alone, so it never touches the file system.
    */
-  async #storesToWipe(modes: readonly CopyMode[]): Promise<CopyStore[]> {
-    const stores: CopyStore[] = [];
+  async #storesToWipe(modes: readonly ReplicaMode[]): Promise<ReplicaStore[]> {
+    const stores: ReplicaStore[] = [];
     if (modes.includes("saved")) stores.push(await this.#store("saved"));
     const memory = this.#stores.get("memory");
     if (memory && modes.includes("memory")) stores.push(await memory);
     return stores;
   }
 
-  #copy(id: number): DeviceCopy {
+  #replica(id: number): Replica {
     if (this.#closed) throw new Error("The holder is closed");
-    const copy = this.#copies.get(id);
-    if (!copy || copy.closed) {
-      this.#copies.delete(id);
-      throw new CopyGoneError(id);
+    const replica = this.#replicas.get(id);
+    if (!replica || replica.closed) {
+      this.#replicas.delete(id);
+      throw new ReplicaGoneError(id);
     }
-    return copy;
+    return replica;
   }
 }
 
-/** The copy behind an ID was closed (a wipe, a holder closing): the hub opens it again. */
-export class CopyGoneError extends Error {
+/** The replica behind an ID was closed (a wipe, a holder closing): the hub opens it again. */
+export class ReplicaGoneError extends Error {
   constructor(id: number) {
-    super(`Copy ${id} is closed`);
-    this.name = "CopyGoneError";
+    super(`Replica ${id} is closed`);
+    this.name = "ReplicaGoneError";
   }
 }
 
-/** Waits between tries to open the saved store; the last is followed by memory copies. */
+/** Waits between tries to open the saved store; the last is followed by memory replicas. */
 export const SAVED_STORE_RETRIES_MS = [100, 200, 400, 800, 1_600, 2_000];
 
 /**
@@ -347,13 +347,13 @@ export const SAVED_STORE_RETRIES_MS = [100, 200, 400, 800, 1_600, 2_000];
  * still hold the files for a moment after its worker ended, and the SAH
  * pool then refuses them: the saved store is tried again, then falls back to
  * memory for this holder's life rather than wait on a lock that may not
- * clear. `open` opens the host's store (`CopyStore.open` with its config).
+ * clear. `open` opens the host's store (`ReplicaStore.open` with its config).
  */
 export async function openStoreRetrying(
-  mode: CopyMode,
-  open: (options: { mode: CopyMode }) => Promise<CopyStore>,
+  mode: ReplicaMode,
+  open: (options: { mode: ReplicaMode }) => Promise<ReplicaStore>,
   delays: readonly number[] = SAVED_STORE_RETRIES_MS,
-): Promise<CopyStore> {
+): Promise<ReplicaStore> {
   if (mode === "memory") return open({ mode });
   for (const delay of delays) {
     try {

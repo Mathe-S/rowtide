@@ -7,8 +7,8 @@ and where to look when a replica doesn't behave.
 
 ## What the package tells you
 
-- **A replica's status** (`CopyStatus`: `phase` and `version`), from
-  `DeviceCopyHandle.subscribe` or `useCopyStatus`. The phases:
+- **A replica's status** (`ReplicaStatus`: `phase` and `version`), from
+  `ReplicaHandle.subscribe` or `useReplicaStatus`. The phases:
   - `waiting`: no tab of this build holds the replicas: one is starting, or a
     tab of [another build](#two-builds-open-at-once) holds them.
   - `connecting`: the holder is opening the replica, or the socket is opening.
@@ -25,13 +25,13 @@ and where to look when a replica doesn't behave.
   `unsupported`, `ended`, `other-build`, `stopped`), `holding`, `saved`,
   `fallback`, `ended`, `pendingWrites`, `lost` and `lastTab`.
 - **Steps.** `DeviceSyncOptions.onStep(object, step, at)` hears each step on
-  the way to current, once per connection: `token`, `copy-opened`,
+  the way to current, once per connection: `token`, `replica-opened`,
   `catch-up-asked`, `catch-up-answer`, `snapshot`, `socket-open`,
   `sync-asked`, `sync-sent`, `answer`. `at` is in milliseconds since the
   epoch, so the gaps are timings.
 - **Problems.** `onProblem(object, message)` hears failures worth reporting.
   The engine's messages name tables and columns, never rows or people.
-- **Inspection.** `DeviceCopyHandle.inspect()` returns the replica's label,
+- **Inspection.** `ReplicaHandle.inspect()` returns the replica's label,
   version, saved version, rows per table, the writes its undo log holds, and
   the link's state (`link`): sockets opened, whether one is open, holder
   generation, waiting write IDs, `lost`, and `counters` since the hub
@@ -185,7 +185,7 @@ speaks up within a second, the tabs start one and resend the same way.
 
 ### Storage refused or evicted
 
-`CopyStore.open` falls back to memory when there is no private file system,
+`ReplicaStore.open` falls back to memory when there is no private file system,
 when `getDirectory()` is refused (WebKit's private windows), or when the
 SQLite build has no SAH pool. `store.saved` and `store.fallback` say so, as do
 `DeviceSyncState.saved` and `fallback` in each tab. A replica file that is

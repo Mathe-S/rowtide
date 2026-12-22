@@ -1,10 +1,10 @@
-import type { CopyWrite, Json, WireError, WriteSettled } from "../core/index.js";
+import type { ReplicaWrite, Json, WireError, WriteSettled } from "../core/index.js";
 import type { HubMessage, TabWrite } from "./messages.js";
 import { PendingWrites, type PendingWrite } from "./pending-writes.js";
 
 /**
  * One object's instant writes on their way to the object: what a link keeps
- * after a write ran in its copy, until the object settles it. The link runs writes in the copy and owns the socket; this
+ * after a write ran in its replica, until the object settles it. The link runs writes in the replica and owns the socket; this
  * decides when a write goes out, and tells the tabs how writes end.
  *
  * - **Clock.** A write's `now` is the device's clock corrected by the offset
@@ -14,22 +14,22 @@ import { PendingWrites, type PendingWrite } from "./pending-writes.js";
  *   gone out on the current socket; otherwise it waits. A new socket gets
  *   every pending write again under its first ID, in order (the object runs
  *   a repeat once), before any newer one; not one it already refused.
- * - **Settling.** A delta's `applied`, or the object's answer once the copy
+ * - **Settling.** A delta's `applied`, or the object's answer once the replica
  *   reaches its version, confirms a write; an `error` with its ID refuses
- *   it, and the copy's rebase undoes it. The tab that made it hears
+ *   it, and the replica's rebase undoes it. The tab that made it hears
  *   `settled`, and every tab of the object hears how many still wait
  *   (`writes`, for the leave warning and the lost-connection state).
  * - **Drop limits.** Past 200 waiting writes while the
  *   socket is down, or two minutes since the first one that couldn't go
  *   out, the link is `lost`: new writes go to the object as confirmed
  *   writes, and waiting ones still go on reconnect, after which `lost`
- *   clears. A copy that saves its writes (`saved-writes.ts`) has no time
+ *   clears. A replica that saves its writes (`saved-writes.ts`) has no time
  *   limit, and its count is the host's (`DEFAULT_SAVED_WAITING_WRITES`).
- *   Which limits hold is known once a copy opens: the link then says so
+ *   Which limits hold is known once a replica opens: the link then says so
  *   (`limitsChanged`).
  * - **Stop or close.** Waiting writes end with an `error` for their tabs.
- *   Those a tab heard of are taken off the copy's saved list; the rest
- *   stay saved and go again the next time the copy opens.
+ *   Those a tab heard of are taken off the replica's saved list; the rest
+ *   stay saved and go again the next time the replica opens.
  */
 
 /** Instant writes that may wait while the socket is down... */
@@ -37,7 +37,7 @@ export const MAX_WAITING_WRITES = 200;
 /** ...and for how long after the first unsent one. */
 export const MAX_WAITING_MS = 2 * 60_000;
 
-/** How many writes may wait in a copy that saves them, unless the host says otherwise. */
+/** How many writes may wait in a replica that saves them, unless the host says otherwise. */
 export const DEFAULT_SAVED_WAITING_WRITES = 1_000;
 
 /** How large a write's message may be, unless the host says otherwise. */
@@ -77,14 +77,14 @@ export class LinkWrites<Caller> {
   #lostTimer: ReturnType<typeof setTimeout> | null = null;
   #pastLimits = false;
 
-  /** `limits` replaces 200 writes and two minutes: fixed, or read each time (a saved copy's differ from a memory one's). */
+  /** `limits` replaces 200 writes and two minutes: fixed, or read each time (a saved replica's differ from a memory one's). */
   constructor(key: string, host: LinkWritesHost, limits?: WriteLimits | (() => WriteLimits)) {
     this.#key = key;
     this.#host = host;
     this.#limits = typeof limits === "function" ? limits : () => limits ?? { writes: MAX_WAITING_WRITES, ms: MAX_WAITING_MS };
   }
 
-  /** Past the drop limits: new writes aren't run in the copy. */
+  /** Past the drop limits: new writes aren't run in the replica. */
   get lost(): boolean {
     return this.#pastLimits;
   }
@@ -94,7 +94,7 @@ export class LinkWrites<Caller> {
     this.#offset = objectNow - Date.now();
   }
 
-  /** Another copy may have other limits: the time since the first unsent write is measured against those that hold now. */
+  /** Another replica may have other limits: the time since the first unsent write is measured against those that hold now. */
   limitsChanged() {
     if (this.#unsentSince === null) return;
     const { writes } = this.#limits();
@@ -102,7 +102,7 @@ export class LinkWrites<Caller> {
     if (this.#lostTimer === null && this.pending.size < writes) this.#setLost(false);
   }
 
-  /** Why a new write with this ID can't run in the copy (`lost`, or a repeated ID), or null when it may. */
+  /** Why a new write with this ID can't run in the replica (`lost`, or a repeated ID), or null when it may. */
   refusal(id: string): "lost" | "unavailable" | null {
     if (!this.#host.socketOpen() && this.pending.size >= this.#limits().writes) this.#setLost(true);
     if (this.#pastLimits) return "lost";
@@ -124,14 +124,14 @@ export class LinkWrites<Caller> {
   }
 
   /**
-   * The copy opened and listed its writes: those it saved and this link
+   * The replica opened and listed its writes: those it saved and this link
    * lacks (a browser that closed with writes waiting) join with no tab, in
-   * the copy's order, and go out with the rest.
+   * the replica's order, and go out with the rest.
    */
-  adopt(listed: readonly CopyWrite<Caller>[]) {
+  adopt(listed: readonly ReplicaWrite<Caller>[]) {
     const joined = this.pending.adopt(listed);
     if (joined.length === 0) return;
-    // The socket's flush has gone: these follow it. Before it, they go with it, in the copy's order.
+    // The socket's flush has gone: these follow it. Before it, they go with it, in the replica's order.
     if (this.#flushed) {
       for (const write of joined) {
         if (this.#host.send(mut(write))) continue;
@@ -180,7 +180,7 @@ export class LinkWrites<Caller> {
    * (the object may still have run those it was sent), but for those the
    * object answered, which ran. Its socket closes
    * too, so a later write waits for the next socket's flush. Returns the
-   * writes whose tab heard: the copy forgets those, and keeps the rest.
+   * writes whose tab heard: the replica forgets those, and keeps the rest.
    */
   drop(error: WireError): string[] {
     this.#flushed = false;
@@ -209,7 +209,7 @@ export class LinkWrites<Caller> {
     if (this.#lostTimer) clearTimeout(this.#lostTimer);
     this.#lostTimer = null;
     const { ms } = this.#limits();
-    // No time limit (a copy that saves its writes): only the count stops new ones.
+    // No time limit (a replica that saves its writes): only the count stops new ones.
     if (this.#unsentSince === null || !Number.isFinite(ms)) return;
     this.#lostTimer = setTimeout(
       () => {

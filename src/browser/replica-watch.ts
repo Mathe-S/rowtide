@@ -1,7 +1,7 @@
-import type { CopyAnswer } from "./messages.js";
+import type { ReplicaAnswer } from "./messages.js";
 
 /**
- * One query kept current from a copy: it runs, then runs again
+ * One query kept current from a replica: it runs, then runs again
  * when a `changed` notice names a table its last answer read. The hub sends
  * `changed` only after a message's transaction committed, so a rerun never
  * sees a delta half applied.
@@ -9,26 +9,26 @@ import type { CopyAnswer } from "./messages.js";
  * - **Coalesced.** One run at a time; notices during a run make one more
  *   run after it, however many came.
  * - **Never backwards.** A local answer older than one already given (a new
- *   holder reopens a copy at its saved version, which trails what was
+ *   holder reopens a replica at its saved version, which trails what was
  *   shown) is held back; the next notice or status change runs it again.
  * - **Not local.** After `not-ready` or `unavailable`, any notice or status
  *   change runs it again.
- * - **Stalled.** A copy marked stalled runs it again even after a local
+ * - **Stalled.** A replica marked stalled runs it again even after a local
  *   answer: that answer may be behind, and the run says `unavailable`. After `unruled`, `no-method` or `history` it
  *   doesn't run again: the build's code and rules decided that, not the
- *   copy's state (a handler whose reads depend on its data could read a
+ *   replica's state (a handler whose reads depend on its data could read a
  *   ruled table next time; it stays with the object until it is watched
  *   anew).
  * - Nothing is delivered after the returned function is called.
  */
 
 export type WatchSource = {
-  run(): Promise<CopyAnswer>;
+  run(): Promise<ReplicaAnswer>;
   /** Tables whose rows changed, after each commit. */
   onChange(listener: (tables: string[]) => void): () => void;
   /**
-   * Anything that may let a not-ready answer through: the copy's status, the
-   * sync state. `stalled` when the copy stopped moving: a local answer may be
+   * Anything that may let a not-ready answer through: the replica's status, the
+   * sync state. `stalled` when the replica stopped moving: a local answer may be
    * behind, so it runs again (and goes to the object).
    */
   onStatus(listener: (stalled: boolean) => void): () => void;
@@ -36,11 +36,11 @@ export type WatchSource = {
 
 const RETRYABLE = new Set(["not-ready", "unavailable"]);
 
-export function watchCopy(source: WatchSource, listener: (answer: CopyAnswer) => void): () => void {
+export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnswer) => void): () => void {
   let stopped = false;
   let running = false;
   let again = false;
-  let last: CopyAnswer | null = null;
+  let last: ReplicaAnswer | null = null;
   /** The newest version given, and whether a run was held back for being older. */
   let shown = -Infinity;
   let heldBack = false;
@@ -55,7 +55,7 @@ export function watchCopy(source: WatchSource, listener: (answer: CopyAnswer) =>
     try {
       do {
         again = false;
-        let answer: CopyAnswer;
+        let answer: ReplicaAnswer;
         try {
           answer = await source.run();
         } catch {
@@ -76,7 +76,7 @@ export function watchCopy(source: WatchSource, listener: (answer: CopyAnswer) =>
     }
   };
 
-  /** Whether the copy's state could change the last answer at all. */
+  /** Whether the replica's state could change the last answer at all. */
   const settled = () => last !== null && !heldBack && !last.local && !RETRYABLE.has(last.reason);
   const stopChange = source.onChange((tables) => {
     if (settled()) return;

@@ -1,50 +1,50 @@
-import type { CopyMigrations, CopyRunInput, CopyRunner, CopyStorage, CopyWriteInput } from "./copy-runner.js";
+import type { ReplicaMigrations, ReplicaRunInput, ReplicaRunner, ReplicaStorage, ReplicaWriteInput } from "./replica-runner.js";
 import type { Json, WireError } from "./protocol.js";
 
-/** Why a set of tables keeps an answer off a copy, or null when it can stand. */
-export type CopyVerdict = "unruled" | "history" | null;
+/** Why a set of tables keeps an answer off a replica, or null when it can stand. */
+export type ReplicaVerdict = "unruled" | "history" | null;
 
-/** What a method did over a copy: its value, or whatever it threw. */
-export type CopyOutcome = { value: Json } | { error: unknown };
+/** What a method did over a replica: its value, or whatever it threw. */
+export type ReplicaOutcome = { value: Json } | { error: unknown };
 
 /** One query's run. `tables` are the tables it read, also when it threw. */
-export type CopyQueryAttempt = {
-  outcome: CopyOutcome;
+export type ReplicaQueryAttempt = {
+  outcome: ReplicaOutcome;
   tables: string[];
-  /** Whether the value is whole although the copy lacks rows, and the tables the check read. */
+  /** Whether the value is whole although the replica lacks rows, and the tables the check read. */
   complete?: (value: Json) => { complete: boolean; tables: string[] };
 };
 
 /** One mutation's run, in the transaction the caller opened. */
-export type CopyWriteAttempt = { outcome: CopyOutcome; read: string[]; written: string[] };
+export type ReplicaWriteAttempt = { outcome: ReplicaOutcome; read: string[]; written: string[] };
 
 /**
- * The application's methods as a copy runs them. The application keeps its
+ * The application's methods as a replica runs them. The application keeps its
  * registry, argument parsing, access checks and read tracking. The runner
  * decides whether each result can stand for the server's.
  */
-export type CopyMethods<Caller> = {
+export type ReplicaMethods<Caller> = {
   kind: string;
   schemaVersion: string | null;
-  migrations: CopyMigrations;
-  /** Judges the tables a method touched for a role. Null when no table is sent to copies. */
-  verdict: ((role: string, tables: readonly string[]) => CopyVerdict) | null;
-  /** The query a client may run on a copy, or undefined. */
-  query(method: string): ((storage: CopyStorage, input: CopyRunInput<Caller>) => CopyQueryAttempt) | undefined;
+  migrations: ReplicaMigrations;
+  /** Judges the tables a method touched for a role. Null when no table is sent to replicas. */
+  verdict: ((role: string, tables: readonly string[]) => ReplicaVerdict) | null;
+  /** The query a client may run on a replica, or undefined. */
+  query(method: string): ((storage: ReplicaStorage, input: ReplicaRunInput<Caller>) => ReplicaQueryAttempt) | undefined;
   /** The names of the instant mutations. */
   instant: readonly string[];
   /** The instant mutation, or undefined for a write only the server runs. */
-  mutation(method: string): ((storage: CopyStorage, input: CopyWriteInput<Caller>) => CopyWriteAttempt) | undefined;
+  mutation(method: string): ((storage: ReplicaStorage, input: ReplicaWriteInput<Caller>) => ReplicaWriteAttempt) | undefined;
   /** The refusal the server would send for this throw, or null for any other failure. */
   refusal(error: unknown): WireError | null;
 };
 
 /**
- * Runs an application's queries and instant mutations over a copy. A result
- * is local only when every table it touched is sent to the copy's role.
+ * Runs an application's queries and instant mutations over a replica. A result
+ * is local only when every table it touched is sent to the replica's role.
  * Anything else goes to the server, as a query or as a confirmed write.
  */
-export function createCopyRunner<Caller>(methods: CopyMethods<Caller>): CopyRunner<Caller> {
+export function createReplicaRunner<Caller>(methods: ReplicaMethods<Caller>): ReplicaRunner<Caller> {
   const { verdict } = methods;
   return {
     kind: methods.kind,
@@ -77,8 +77,8 @@ export function createCopyRunner<Caller>(methods: CopyMethods<Caller>): CopyRunn
       const reason = verdict(input.role, [...read, ...written]);
       if (reason === "unruled") return { local: false, reason: "unruled" };
       // History may be read and written: the server runs the write again and
-      // the copy rebases onto its result. Only a refusal is not trusted there,
-      // since a row the copy lacks may be what the server would accept.
+      // the replica rebases onto its result. Only a refusal is not trusted there,
+      // since a row the replica lacks may be what the server would accept.
       if ("value" in outcome) return { local: true, value: outcome.value, tables: written };
       const error = methods.refusal(outcome.error);
       if (!error) return { local: false, reason: "unavailable" };
