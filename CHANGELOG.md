@@ -80,6 +80,22 @@ may follow in the next alphas.
 - Reserved for parts of an object: the messages `follow` and `followed`, and
   `scopes` in `sync`. Every server refuses them for now.
 
+## 0.2.0-beta.5
+
+Fixes in the browser, for a write whose tab closes at once. The sync
+protocol, the replica format and the API are the same; server and page may be
+deployed in any order.
+
+- **A write could be lost when its tab closed right after making it.** Mostly
+  when that tab held the replicas for the others: the replica went before the
+  write ran, and the hub left the write to the tab, which was gone. The hub now
+  sends it itself, under its first ID and time. If the server refuses it, the
+  other tabs hear so as a late outcome. With no other tab open there is no hub
+  left to do so ([limits](docs/limitations.md#waiting-writes)).
+- **A write or read posted just before another person signed in could run as
+  that person.** It took a second tab, in the moment the session changed. The
+  hub now turns it down.
+
 ## 0.2.0-beta.4
 
 Two fixes in the browser, for writes that wait while you deploy another

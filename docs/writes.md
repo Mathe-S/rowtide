@@ -308,6 +308,9 @@ const app: HubApp<Caller> = {
 
 ### Late outcomes
 
+A write whose tab closes before the hub has taken it is sent by the hub, as
+long as another tab is open.
+
 A write whose tab has closed has nobody waiting for its `settled`. If it ends
 without being confirmed, the replica keeps a record until the person has seen
 it:
