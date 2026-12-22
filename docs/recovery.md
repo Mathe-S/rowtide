@@ -122,9 +122,9 @@ the two sides read the table differently, which another fetch won't mend.
 ### A schema change
 
 - **Device code changed.** A replica file built for another schema version
-  is deleted and built again, then takes a snapshot. Your migrations build
-  the new file; none runs over an old one. The writes saved in the old file
-  are carried over.
+  is built again, then takes a snapshot. Your migrations build it from
+  nothing; none runs over an old one. The writes saved in the old one are
+  carried over in the same transaction.
 - **Server and device disagree.** When the server's snapshot is labelled with
   another schema version than the device code's, the replica is emptied and
   the link stops in `schema-mismatch`. It tries again after ten minutes

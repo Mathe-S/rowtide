@@ -1,6 +1,6 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { copyPath, memoryFiles, personFolder, savedOrMemoryFiles, type CopyFiles, type CopyLocation } from "./copy-files.js";
-import { createCopy, DeviceCopy, objectKey, readHeader, upgradeCopy, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
+import { createCopy, DeviceCopy, objectKey, readHeader, rebuildCopy, upgradeCopy, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
 import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
 import type { CopyWrite } from "../core/index.js";
 import type { Clock } from "../core/index.js";
@@ -206,7 +206,29 @@ export class CopyStore {
     this.#unread.delete(path);
     const usable = header && header.person === input.person && header.object === object && header.schemaVersion === input.schemaVersion;
     let created = false;
-    if (!usable || !db) {
+    // The object already ran cascades; deltas carry every row they changed, and a copy lacks parents.
+    const foreignKeysOff = "PRAGMA foreign_keys = OFF";
+    const made = { person: input.person, object, schemaVersion: input.schemaVersion, createdAt: now };
+    const carry = (into: Database) => {
+      const saved = new SavedWrites(into);
+      saved.replace(carried?.writes ?? []);
+      for (const outcome of carried?.ended ?? []) saved.end(outcome);
+    };
+    if (db && carried && carried.writes.length + carried.ended.length > 0) {
+      const old = db;
+      try {
+        old.exec(foreignKeysOff);
+        rebuildCopy(old, made, input.migrations, () => carry(old));
+        created = true;
+      } catch (error) {
+        // As it was, with its writes, for the next opening. Only a damaged file is given up on, below.
+        if (!notACopy(error)) {
+          this.#closeQuietly(path, old);
+          throw error;
+        }
+      }
+    }
+    if (!created && (!usable || !db)) {
       // Anything but a new, empty file is deleted first: no migration runs over another copy.
       if (!empty || !db) {
         if (db) this.#closeQuietly(path, db);
@@ -214,18 +236,10 @@ export class CopyStore {
         db = await this.#files.open(path);
       }
       try {
-        // The object already ran cascades; deltas carry every row they changed, and a copy lacks parents.
-        db.exec("PRAGMA foreign_keys = OFF");
-        createCopy(db, { person: input.person, object, schemaVersion: input.schemaVersion, createdAt: now }, input.migrations);
-        if (carried) {
-          const built = db;
-          const kept = carried;
-          built.transaction(() => {
-            const saved = new SavedWrites(built);
-            saved.replace(kept.writes);
-            for (const outcome of kept.ended) saved.end(outcome);
-          });
-        }
+        db.exec(foreignKeysOff);
+        createCopy(db, made, input.migrations);
+        const built = db;
+        if (carried) built.transaction(() => carry(built));
       } catch (error) {
         this.#files.close(path, db);
         this.#files.remove(path);
@@ -233,12 +247,12 @@ export class CopyStore {
       }
       created = true;
     }
-    const opened = db;
+    const opened = db!;
     let copy: DeviceCopy;
     try {
       if (!created) opened.exec({ sql: "UPDATE _copy SET used_at = ? WHERE id = 1", bind: [now] });
       // Drizzle's table rebuilds switch foreign keys back on; a copy keeps them off.
-      opened.exec("PRAGMA foreign_keys = OFF");
+      opened.exec(foreignKeysOff);
       // A row an instant write replaces (`INSERT OR REPLACE`) fires its delete trigger too, so undo can put it back (undo-log.ts).
       opened.exec("PRAGMA recursive_triggers = ON");
       copy = new DeviceCopy(this.#sqlite3, opened, {

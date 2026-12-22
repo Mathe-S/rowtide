@@ -94,10 +94,11 @@ caller's role now, and answers a different one with a snapshot.
 
 No migration ever runs over an existing replica. When a replica opens,
 the store reads its header. If the person, object or schema version
-differs from the one being opened, the file is deleted and built again. The
+differs from the one being opened, the replica is built again. The
 same goes for a file that can't be read or has a replica format this build
-can't upgrade. When only the schema version differs, the writes saved in the
-old file move to the new one.
+can't upgrade. When only the schema version differs, the writes saved in it are
+put into the new replica, in the same file and in one transaction: until that
+is whole, the old replica and its writes are there.
 
 1. The device code's migrations run in order on an empty database, in one
    transaction. A statement containing `-- objects only` (`OBJECT_ONLY`) is
@@ -116,7 +117,9 @@ old file move to the new one.
 
 Writes still waiting for the server when a replica stops this way settle
 with an `unavailable` error in the tab that made them. Saved writes that no
-open tab made stay in the replica and are sent when it syncs again.
+open tab made stay in the replica and are sent when it syncs again. When the
+server has fewer migrations than the page, none of them was sent, and a saved
+replica keeps them all.
 
 ## On the server
 
@@ -209,7 +212,11 @@ Each case, and what happens:
   the server, so the server's methods must accept what the old page sends.
 - **New page, old object.** The snapshot carries the older schema. The
   replica stops and tries again after ten minutes. It asks for no reload,
-  since the server doesn't have more migrations.
+  since the server doesn't have more migrations. Writes that waited for the
+  connection aren't sent to it: it may not know their methods. A saved
+  replica keeps them until the server has the new schema. This goes by the
+  number of migrations, so a method that changes without one must work
+  with the server before it.
 - **Two builds of the hub.** When the new build's shared worker has another
   URL (a hashed file name does that), tabs of the old build keep the old hub.
   The holder lock must be the same in every build, so only the hub whose tab holds it

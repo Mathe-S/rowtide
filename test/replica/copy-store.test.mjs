@@ -206,6 +206,24 @@ describe("opening", () => {
     expect((await openAs(store, "mia")).version).toBe(null);
   });
 
+  it("keeps the copy of the release before, with the writes it saved, until the next is built whole", async () => {
+    await savedWithWrite();
+    // At its removal, in the middle of the migrations, and as the writes go in.
+    for (const at of [/DROP TABLE/, /CREATE TABLE `card_tags`/, /INTO _pending/]) {
+      const store = await storeOn();
+      const left = failing(at);
+      await expect(openAs(store, "mia", DECK, OTHER_SCHEMA), String(at)).rejects.toThrow("disk I/O error");
+      expect([left(), disk.openNow()]).toEqual([0, []]);
+      const before = await openAs(store, "mia");
+      expect([before.version, before.savedWrites.all().map((write) => write.id)]).toEqual([5, ["w1"]]);
+      store.close();
+    }
+    const store = await storeOn();
+    const next = await openAs(store, "mia", DECK, OTHER_SCHEMA);
+    expect([next.version, next.schemaVersion, rowsOf(next.db, "cards"), next.savedWrites.all().map((write) => write.id)]).toEqual([null, OTHER_SCHEMA, [], ["w1"]]);
+    expect(next.db.selectValue("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND substr(name, 1, 6) = '_undo_'")).toBe(15);
+  });
+
   it("leaves no file behind when a migration fails", async () => {
     const store = await storeOn();
     const broken = { journal: { entries: [{ idx: 0, tag: "0000_broken" }] }, migrations: { m0000: "CREATE TABLE x (" } };
