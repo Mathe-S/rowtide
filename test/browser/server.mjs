@@ -42,6 +42,9 @@ export function personOf(token) {
   }
 }
 
+/** A sync message, with the number of the socket's last `sync`, as `SocketSync` sends it. */
+const sendSync = (connection, message) => connection.send({ ...message, n: connection.n });
+
 export class FakeObject {
   version = 1;
   /** Role by person; anyone else is an editor. */
@@ -96,7 +99,7 @@ export class FakeObject {
       case "rows": {
         if (connection.synced === null) return connection.send({ t: "error", error: { code: "bad_message" } });
         const found = message.ids.filter((id) => this.cards.has(id));
-        return connection.send({
+        return sendSync(connection, {
           t: "delta",
           from: this.version,
           to: this.version,
@@ -106,7 +109,8 @@ export class FakeObject {
       }
       case "sync":
         connection.synced = null;
-        for (const answer of this.answerSync(connection.person, message)) connection.send(answer);
+        connection.n = message.n;
+        for (const answer of this.answerSync(connection.person, message)) sendSync(connection, answer);
         if (this.isCatchUp(connection.person, message)) connection.synced = this.version;
         return;
       default:
@@ -211,7 +215,7 @@ export class FakeObject {
     const ids = upsert.map((row) => row[0]);
     for (const connection of this.connections) {
       if (connection.synced === null) continue;
-      connection.send({
+      sendSync(connection, {
         t: "delta",
         from: connection.synced ?? from,
         to: this.version,

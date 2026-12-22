@@ -16,8 +16,14 @@ export type SyncClientMessage =
    * nothing changed), then `visible` for tables whose dependencies changed;
    * or, when the log can't serve it, `visible` for every table the role
    * holds. Deltas of every later commit follow until the socket closes.
+   *
+   * `n` numbers the `sync`s of one device: the object puts the last one's
+   * on every `snapshot`, `delta` and `visible` it sends the socket, so the
+   * device can tell what was sent before it asked again and drop it. A
+   * device of an older build sends none and gets none back; an object of an
+   * older build ignores it.
    */
-  | { t: "sync"; protocol: number; schema: string; version: number | null }
+  | { t: "sync"; protocol: number; schema: string; version: number | null; n?: number }
   /** The rows of `table` the device lacks after `visible`. */
   | { t: "rows"; table: string; ids: RowId[] };
 
@@ -33,7 +39,7 @@ export type SyncServerMessage =
    * after a role change mid-session): fetch the snapshot over HTTP at `path`
    * (beside the socket), label the copy with `schema`, then `sync` again.
    */
-  | { t: "snapshot"; path: string; schema: string }
+  | { t: "snapshot"; path: string; schema: string; n?: number }
   /**
    * The changes from `from` to `to`, filtered for this person. `applied`
    * lists the person's mutation IDs committed in that range, so the device
@@ -49,13 +55,13 @@ export type SyncServerMessage =
    * `sync`'s catch-up and on `rows` answers: a device asks its `once`
    * queries again after a reconnect anyway.
    */
-  | { t: "delta"; from: number; to: number; tables: SyncTableChanges[]; applied: string[]; changed?: string[] }
+  | { t: "delta"; from: number; to: number; tables: SyncTableChanges[]; applied: string[]; changed?: string[]; n?: number }
   /**
    * `table`'s visible row IDs at `version`, each with the version of its last
    * write (or the version through which the log was pruned). The device
    * fetches rows it lacks or holds older (`rows`) and drops IDs not listed.
    */
-  | { t: "visible"; version: number; table: string; rows: [id: RowId, version: number][] }
+  | { t: "visible"; version: number; table: string; rows: [id: RowId, version: number][]; n?: number }
   /** The device's code is older than this object accepts: reload the app. */
   | { t: "reload" };
 
@@ -74,12 +80,13 @@ const isVersion = (value: unknown): value is number => typeof value === "number"
 export function parseSyncClientMessage(message: Record<string, unknown>): SyncClientMessage {
   switch (message.t) {
     case "sync": {
-      const { protocol, schema, version } = message;
+      const { protocol, schema, version, n } = message;
       // Any version: the object answers one it no longer speaks with `reload`.
       if (typeof protocol !== "number" || !Number.isSafeInteger(protocol) || protocol < 0) throw new Error("bad protocol");
       if (typeof schema !== "string" || !SCHEMA_VERSION.test(schema)) throw new Error("bad schema");
       if (version !== null && !isVersion(version)) throw new Error("bad version");
-      return { t: "sync", protocol, schema, version };
+      if (n !== undefined && !isVersion(n)) throw new Error("bad sync number");
+      return { t: "sync", protocol, schema, version, ...(n === undefined ? {} : { n }) };
     }
     case "rows": {
       const { table, ids } = message;

@@ -1,4 +1,4 @@
-import { changedScopes, MAX_CATCH_UP_ROWS, MAX_DELTA_ROWS, pruneChanges, raiseVersion, ranges, restartVersions, SocketSync, split, syncState } from "@rowtide/sync/cloudflare";
+import { changedScopes, createSyncTables, MAX_CATCH_UP_ROWS, MAX_DELTA_ROWS, pruneChanges, raiseVersion, ranges, reconcileTriggers, restartVersions, SocketSync, split, syncState } from "@rowtide/sync/cloudflare";
 import { all, notSent, own, SYNC_PROTOCOL, syncCopySchema } from "@rowtide/sync/core";
 import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
@@ -32,6 +32,25 @@ afterEach(() => {
   object.closeAll();
   vi.restoreAllMocks();
 });
+
+/** A new `SocketSync` over the object's own state, as after it slept or was deployed with other `rules`. */
+function wokenSync(state, rules = cardsSync) {
+  const db = drizzle(state.storage, { schema: cardsSchema });
+  return new SocketSync({
+    ctx: state,
+    source: { db, sql: state.storage.sql, rules, build: drizzleSql },
+    schemaVersion: () => schemaVersionOf(cardsDefinition),
+    kind: "cards",
+    objectName: () => object.name,
+    callerOf: (caller) => syncCallerFor(rules, { db, caller, objectName: object.name }),
+    isExpired: () => false,
+    closeExpired: () => undefined,
+    wireError,
+    report: (error) => {
+      throw error;
+    },
+  });
+}
 
 describe("sync", () => {
   it("points a device without a replica to the snapshot beside its socket, labelled with its role", async () => {
@@ -274,21 +293,7 @@ describe("after each commit", () => {
     // state stands for the woken object: it knows only the sockets' attachments and SQLite.
     await object.inObject((state) => {
       const { sql } = state.storage;
-      const db = drizzle(state.storage, { schema: cardsSchema });
-      const woken = new SocketSync({
-        ctx: state,
-        source: { db, sql, rules: cardsSync, build: drizzleSql },
-        schemaVersion: () => schemaVersionOf(cardsDefinition),
-        kind: "cards",
-        objectName: () => object.name,
-        callerOf: (caller) => syncCallerFor(cardsSync, { db, caller, objectName: object.name }),
-        isExpired: () => false,
-        closeExpired: () => undefined,
-        wireError,
-        report: (error) => {
-          throw error;
-        },
-      });
+      const woken = wokenSync(state);
       const committed = state.storage.transactionSync(() => {
         const raised = raiseVersion(sql, Date.now());
         sql.exec("INSERT INTO cards (id, owner, body) VALUES ('d', ?, 'car')", READER);
@@ -656,6 +661,15 @@ describe("rows", () => {
     expect(await reader.next("error")).toEqual({ t: "error", error: { code: "invalid_args" } });
   });
 
+  it("are ignored once the socket stopped being synced: the device hears why, and asks again after", async () => {
+    const reader = await synced(READER, "reader");
+    await object.setMember(READER, "editor");
+    await mutate("cards.add", { id: "d", body: "car", owner: READER });
+    // Sent before the device read the snapshot message that the new role brought.
+    reader.send({ t: "rows", table: "cards", ids: ["a"] });
+    expect(await drain(reader)).toEqual([{ t: "snapshot", path: `/live/cards/${object.name}/snapshot`, schema: label("editor") }]);
+  });
+
   it("needs a synced socket", async () => {
     const reader = await open(READER);
     reader.send({ t: "rows", table: "cards", ids: ["a"] });
@@ -673,6 +687,161 @@ describe("a retry days later", () => {
     await mutate("cards.add", { id: "e", body: "cat", owner: READER });
     await mutate("cards.add", { id: "d", body: "car", owner: READER }, id);
     expect(await version()).toBe(at + 1);
+  });
+});
+
+describe("a numbered sync", () => {
+  it("has its number on everything sent for it, until the next one", async () => {
+    const reader = await open(READER);
+    const at = await version();
+    reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: null, n: 7 });
+    expect(await reader.next("snapshot")).toMatchObject({ n: 7 });
+    reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: at, n: 8 });
+    expect(await reader.next("delta")).toEqual({ t: "delta", from: at, to: at, tables: [], applied: [], n: 8 });
+    // A commit's deltas and lists, and the answer to `rows`.
+    await mutate("cards.retag", { id: "c", tags: ["house"] });
+    reader.send({ t: "rows", table: "cards", ids: ["a"] });
+    const sent = await drain(reader);
+    expect(sent.map((message) => message.t).sort()).toEqual(["delta", "delta", "visible"]);
+    expect(sent.every((message) => message.n === 8)).toBe(true);
+    // Sent again on the same socket, from an earlier version.
+    reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: at, n: 9 });
+    const again = await drain(reader);
+    expect(again.length).toBeGreaterThan(0);
+    expect(again.every((message) => message.n === 9)).toBe(true);
+    // A new role's snapshot too.
+    await object.setMember(READER, "editor");
+    await mutate("cards.add", { id: "d", body: "car", owner: READER });
+    expect(await drain(reader)).toEqual([expect.objectContaining({ t: "snapshot", n: 9 })]);
+  });
+
+  it("is kept with the socket, for an object that slept", async () => {
+    const reader = await open(READER);
+    reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: await version(), n: 3 });
+    await drain(reader);
+    const kept = await object.inObject((state) => state.getWebSockets().map((ws) => ws.deserializeAttachment().sync));
+    expect(kept).toEqual([{ v: await version(), role: "reader", n: 3 }]);
+  });
+
+  it("changes nothing for a device that sends none", async () => {
+    const reader = await synced(READER, "reader");
+    await mutate("cards.add", { id: "d", body: "car", owner: READER });
+    const sent = await drain(reader);
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.some((message) => "n" in message)).toBe(false);
+  });
+
+  it("must be a count", async () => {
+    const reader = await open(READER);
+    for (const n of ["1", -1, 1.5, null]) {
+      reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: null, n });
+      expect(await reader.next("error")).toEqual({ t: "error", error: { code: "bad_message" } });
+    }
+  });
+});
+
+describe("a row another takes the place of (INSERT OR REPLACE)", () => {
+  it("leaves the device of the person who held it", async () => {
+    const first = await synced(READER, "reader");
+    const second = await synced(OTHER, "reader");
+    const at = await version();
+    await object.inObject((state) => {
+      const { sql } = state.storage;
+      state.storage.transactionSync(() => {
+        raiseVersion(sql, Date.now());
+        sql.exec("INSERT OR REPLACE INTO cards (id, owner, body) VALUES ('a', ?, 'moved')", OTHER);
+      });
+      expect(sql.exec("SELECT deleted, scope, old_scope FROM _changes WHERE version = ? AND tbl = 'cards'", at + 1).toArray()).toEqual([
+        { deleted: 0, scope: OTHER, old_scope: READER },
+      ]);
+    });
+    // Any commit sends what came before it.
+    await mutate("notes.add", { body: "hello" });
+    expect(tableOf(await first.next("delta"), "cards")).toMatchObject({ upsert: { ids: [] }, remove: ["a"] });
+    expect(tableOf(await second.next("delta"), "cards")).toMatchObject({ upsert: { ids: ["a"] }, remove: [] });
+  });
+});
+
+describe("an object wiped and used again", () => {
+  it("has a device from before fetch its rows, however many commits its new life has", async () => {
+    const at = await version();
+    // Versions start at the time: a life has fewer commits than milliseconds.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const again = await object.inObject((state) => {
+      const { sql } = state.storage;
+      state.storage.transactionSync(() => {
+        for (const table of ["card_comments", "card_tags", "cards", "_changes", "_mutations", "_sync_version"]) sql.exec(`DELETE FROM ${table}`);
+      });
+      createSyncTables(sql);
+      reconcileTriggers(state.storage, cardsSync);
+      const started = syncState(sql);
+      state.storage.transactionSync(() => {
+        raiseVersion(sql, Date.now());
+        sql.exec("INSERT INTO cards (id, owner, body) VALUES ('new', ?, 'second life')", READER);
+      });
+      return started;
+    });
+    expect(again.version).toBeGreaterThan(at);
+    expect(again.pruned).toBe(again.version);
+    const reader = await open(READER);
+    reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: at });
+    const sent = await drain(reader);
+    // Lists only: the rows of the first life aren't in them, so the device drops those it holds.
+    expect(sent).toEqual([
+      { t: "visible", version: again.version + 1, table: "cards", rows: [["new", again.version + 1]] },
+      { t: "visible", version: again.version + 1, table: "card_tags", rows: [] },
+    ]);
+  });
+});
+
+describe("the rules' revision", () => {
+  /** What an object's start does with rules of a revision. */
+  const start = (revision) => object.inObject((state) => void reconcileTriggers(state.storage, { ...cardsSync, revision }));
+
+  it("has every device list and fetch its rows again when it changes, and costs nothing while it stays", async () => {
+    await start("1");
+    const at = await version();
+    await start("1");
+    expect(await version()).toBe(at);
+    await start("2");
+    expect(await object.inObject((state) => syncState(state.storage.sql))).toEqual({ version: at + 1, pruned: at + 1 });
+    const reader = await open(READER);
+    reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: at });
+    const lists = await drain(reader);
+    expect(lists.map((message) => message.t)).toEqual(["visible", "visible"]);
+    // Newer than the replica, though the rows weren't written, so it asks for them: a mask may say something else now.
+    expect(lists[0].rows).toEqual([["a", at + 1]]);
+    await start("3");
+    expect(await version()).toBe(at + 2);
+  });
+
+  it("takes the rows a tightened condition no longer lets through off devices at the next sync", async () => {
+    await start("1");
+    await mutate("cards.add", { id: "d", body: "car", owner: READER });
+    const at = await version();
+    // The same schema version: a condition isn't part of it.
+    const card = cardsSync.tables.get("cards");
+    const reader = { ...card.roles.get("reader"), rows: () => eq(cards.body, "car") };
+    const tables = new Map(cardsSync.tables).set("cards", { ...card, roles: new Map(card.roles).set("reader", reader) });
+    const socket = await open(READER);
+    const listed = async (revision) => {
+      await object.inObject((state) => {
+        const rules = { ...cardsSync, tables, revision };
+        reconcileTriggers(state.storage, rules);
+        const [ws] = state.getWebSockets();
+        wokenSync(state, rules).receive(ws, { t: "sync", protocol: 1, schema: label("reader"), version: at });
+      });
+      return (await drain(socket)).find((message) => message.table === "cards")?.rows;
+    };
+    // Not renamed, nothing says so.
+    expect(await listed("1")).toBeUndefined();
+    expect(await listed("2")).toEqual([["d", at + 1]]);
+  });
+
+  it("isn't looked at without one", async () => {
+    const at = await version();
+    await object.inObject((state) => void reconcileTriggers(state.storage, cardsSync));
+    expect(await version()).toBe(at);
   });
 });
 

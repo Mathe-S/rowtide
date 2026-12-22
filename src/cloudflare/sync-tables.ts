@@ -3,6 +3,12 @@
  * (`_changes`), the one-row version (`_sync_version`) and mutation receipts
  * (`_mutations`). An application with its own migrations may create them
  * there instead, in this shape.
+ *
+ * The first version is the time in milliseconds, and the log counts as
+ * pruned through it. An object that was wiped and starts again is then past
+ * every version a device can hold from before (fewer than one commit per
+ * millisecond), and such a device reconciles by visible IDs instead of
+ * taking the new life's changes on top of the old one's rows.
  */
 export const SYNC_TABLES_SQL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS _mutations (
@@ -30,7 +36,7 @@ export const SYNC_TABLES_SQL: readonly string[] = [
   at INTEGER NOT NULL,
   pruned INTEGER NOT NULL
 )`,
-  "INSERT OR IGNORE INTO _sync_version (id, v, at, pruned) VALUES (1, 0, 0, 0)",
+  "INSERT OR IGNORE INTO _sync_version (id, v, at, pruned) SELECT 1, now, now, now FROM (SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now)",
 ];
 
 /**

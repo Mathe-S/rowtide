@@ -21,9 +21,14 @@ import { visibleIds, visibleRows, type SyncSource, type VisibleIds } from "./vis
  * deltas sent after every commit.
  *
  * - A socket becomes synced when it sends `sync` for a copy the object can
- *   catch up. Its attachment then holds `sync: { v, role }`: the version its
- *   copy has been sent up to and the role the copy was built for. That and
- *   SQLite are all a wake from hibernation needs.
+ *   catch up. Its attachment then holds `sync: { v, role, n }`: the version
+ *   its copy has been sent up to, the role the copy was built for and the
+ *   number the device gave that `sync`, if any. That and SQLite are all a
+ *   wake from hibernation needs.
+ * - Every `snapshot`, `delta` and `visible` carries that number. A device
+ *   that sends `sync` again on an open socket goes back to its saved version,
+ *   and what the object sent before it read the new `sync` no longer fits
+ *   that copy: the number tells the device which those are.
  * - Who the person is and their role come from the socket's verified token
  *   and the object's own rows (`callerOf`), checked again at every commit. The
  *   copy's label (`syncCopySchema`, schema version and role) that a device
@@ -57,11 +62,11 @@ export const MAX_DELTA_ROWS = 500;
 /** Logged changes beyond which a catch-up reconciles by `visible` instead of replaying deltas. */
 export const MAX_CATCH_UP_ROWS = 5_000;
 
-/** A synced socket's state, in its attachment: the version sent up to and the role its copy was built for. */
-export type SocketSyncState = { v: number; role: string };
+/** A synced socket's state, in its attachment: the version sent up to, the role its copy was built for and the number of its last `sync` (absent for a device that doesn't number them). */
+export type SocketSyncState = { v: number; role: string; n?: number };
 
-/** The attachment fields this module reads; the rest (presence, say) is kept as it is. */
-type SyncAttachment<C> = { socketId: string; caller: C; path?: string; sync?: SocketSyncState };
+/** The attachment fields this module reads; the rest (presence, say) is kept as it is. `sync` is null once the socket stopped being synced. */
+type SyncAttachment<C> = { socketId: string; caller: C; path?: string; sync?: SocketSyncState | null };
 
 /** What a sync socket is sent. */
 export type SyncReply = SyncServerMessage | ErrorMessage;
@@ -95,6 +100,8 @@ export type SocketSyncHost<Sql, D extends Db<Sql>, C extends SyncIdentity> = {
  */
 type Peer<C> = {
   socket: boolean;
+  /** The number of the `sync` being answered, put on what is sent. */
+  n?: number;
   send(message: SyncReply): void;
   attachment(): SyncAttachment<C> | null;
   store(attachment: SyncAttachment<C>): void;
@@ -131,7 +138,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   receive(ws: WebSocket, message: SyncClientMessage) {
     const attachment = attachmentOf<C>(ws);
     if (!attachment) return;
-    const peer = socketPeer<C>(ws);
+    const peer = socketPeer<C>(ws, message.t === "sync" ? message.n : attachment.sync?.n);
     this.#guarded(peer, message.t, () => (message.t === "sync" ? this.#sync(peer, attachment, message) : this.#rows(peer, attachment, message)));
   }
 
@@ -184,7 +191,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
         this.#host.closeExpired(ws);
         continue;
       }
-      const peer = socketPeer<C>(ws);
+      const peer = socketPeer<C>(ws, attachment.sync.n);
       this.#guarded(peer, "delta", () => {
         const caller = this.#callerOf(attachment.caller, pass);
         if (!caller || caller.role !== attachment.sync!.role) return this.#replace(peer, attachment, caller);
@@ -206,8 +213,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
         this.#host.closeExpired(ws);
         continue;
       }
-      const { v } = attachment.sync;
-      send(ws, { t: "delta", from: v, to: v, tables: [], applied: [], changed });
+      const { v, n } = attachment.sync;
+      socketPeer<C>(ws, n).send({ t: "delta", from: v, to: v, tables: [], applied: [], changed });
     }
   }
 
@@ -267,6 +274,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
 
   /** The rows a device lacks after `visible`, as deltas at the current version. IDs it may not hold come back as removals. */
   #rows(peer: Peer<C>, attachment: SyncAttachment<C>, message: Extract<SyncClientMessage, { t: "rows" }>) {
+    // Asked before the device heard that the socket stopped being synced (a new role's `snapshot`, an error): it asks again after that.
+    if (attachment.sync === null) return;
     if (!attachment.sync) return peer.send({ t: "error", error: { code: "bad_message" } });
     const caller = this.#callerOf(attachment.caller);
     if (!caller || caller.role !== attachment.sync.role) return this.#replace(peer, attachment, caller);
@@ -480,12 +489,13 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   }
 
   /** Records what the socket has been sent; the attachment is read again, so nothing else in it is lost. */
-  #keep(peer: Peer<C>, state: SocketSyncState) {
+  #keep(peer: Peer<C>, { v, role }: { v: number; role: string }) {
     const attachment = peer.attachment();
     if (!attachment) return;
+    const state: SocketSyncState = { v, role, ...(peer.n === undefined ? {} : { n: peer.n }) };
     // A request keeps nothing after its answer; only a socket gets later deltas.
     if (peer.socket) (this.#synced ??= this.#scan()).add(attachment.socketId);
-    if (attachment.sync?.v === state.v && attachment.sync.role === state.role) return;
+    if (attachment.sync?.v === v && attachment.sync.role === role && attachment.sync.n === peer.n) return;
     try {
       peer.store({ ...attachment, sync: state } satisfies SyncAttachment<C>);
     } catch {
@@ -498,10 +508,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     if (!attachment) return;
     this.#synced?.delete(attachment.socketId);
     if (!attachment.sync) return;
-    const rest: SyncAttachment<C> = { ...attachment };
-    delete rest.sync;
     try {
-      peer.store(rest);
+      peer.store({ ...attachment, sync: null } satisfies SyncAttachment<C>);
     } catch {
       // Closed.
     }
@@ -601,10 +609,11 @@ function visibleMessage({ table, version, rows }: VisibleIds): SyncReply {
   return { t: "visible", version, table, rows };
 }
 
-function socketPeer<C>(ws: WebSocket): Peer<C> {
+function socketPeer<C>(ws: WebSocket, n: number | undefined): Peer<C> {
   return {
     socket: true,
-    send: (message) => send(ws, message),
+    n,
+    send: (message) => send(ws, n === undefined || message.t === "error" || message.t === "reload" ? message : { ...message, n }),
     attachment: () => attachmentOf<C>(ws),
     store: (attachment) => ws.serializeAttachment(attachment),
   };

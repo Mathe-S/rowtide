@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 import {
   createSyncTables,
   nextPruneDelay,
+  PRUNE_INTERVAL_MS,
   pruneChanges,
   raiseVersion,
   readReceipt,
@@ -334,8 +335,14 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
   // #region setup-alarm
   async alarm() {
     const window = this.#definition.sync.catchUpWindowMs;
-    const { more } = pruneChanges(this.ctx.storage, Date.now(), window);
-    const delay = nextPruneDelay(this.ctx.storage.sql, Date.now(), window, more);
+    // A run that fails is tried again tomorrow: thrown, it would be retried a few times and then never.
+    let delay: number | null = PRUNE_INTERVAL_MS;
+    try {
+      const { more } = pruneChanges(this.ctx.storage, Date.now(), window);
+      delay = nextPruneDelay(this.ctx.storage.sql, Date.now(), window, more);
+    } catch (error) {
+      console.error("Pruning the change log failed", error instanceof Error ? error.message : "unknown error");
+    }
     if (delay !== null) await this.ctx.storage.setAlarm(Date.now() + delay);
   }
   // #endregion setup-alarm

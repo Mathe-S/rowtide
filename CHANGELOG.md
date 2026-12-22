@@ -4,6 +4,44 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## 0.2.0-beta.1
+
+Fixes to replicas that missed rows or kept rows they shouldn't
+([#14](https://github.com/Mathe-S/rowtide/issues/14)). There is nothing to
+change in a host that calls `createSyncTables` and `reconcileTriggers` on
+every start; the sync protocol and the replica format are the same. Deploy
+the server and the page in any order: the first fix holds with either of
+them older.
+
+- **A device could miss changes and say it was current.** It asked to catch
+  up again on an open socket, which takes its replica back to its saved
+  version, and then applied messages the server had sent before that. It
+  took the tab holding the replicas to close while two commits arrived. The
+  device now numbers each `sync` (`n`), the server puts the number on what
+  it sends, and the device drops what answers an earlier one. With a server
+  that doesn't number, it asks again on a new socket.
+- **`INSERT OR REPLACE` left the replaced row on the device of whoever held
+  it.** `reconcileTriggers` turns SQLite's `recursive_triggers` on, so the
+  log sees the row go. This holds for triggers of your own too: one that
+  writes the table it watches now runs itself.
+- **An object wiped and used again left old rows on devices.** A new
+  object's first version is the time in milliseconds instead of 0. Existing
+  objects keep their versions. If you create `_sync_version` in your own
+  migrations, start `v`, `at` and `pruned` as `SYNC_TABLES_SQL` does.
+- **New: a `revision` for the rules.** Change it when you change a row
+  condition, `scoped`, `scope`, `history` or a mask's expression, and every
+  device drops the rows it may no longer hold and fetches the rest again
+  ([how](docs/schema-and-migrations.md#changing-a-rule)). Setting one in
+  this upgrade also mends replicas that missed rows before it.
+- **A server that accepts sockets and closes them at once** is dialled ever
+  more rarely instead of twice a second: the delay starts over only after a
+  socket stayed open for five seconds. One that closes for an expired token
+  gets one retry at once every ten seconds, then waits like any other.
+- **A `rows` request that crosses a role change** is ignored instead of
+  answered with `bad_message`.
+- **The examples' alarm** reports a failed pruning run and schedules the
+  next. Thrown, it was retried a few times and then never ran again.
+
 ## 0.2.0-beta.0
 
 The first beta. The four things that stood between the alpha and this one

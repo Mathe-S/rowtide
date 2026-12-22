@@ -79,7 +79,8 @@ The result is `<number of migrations>.<hash>`. The hash covers:
 Row conditions, `scoped`, `scope`, `dependsOn`, `history`, a masked
 column's expression, `notSent` tables and method code are not part of it.
 After such a change, replicas keep the rows they hold until those rows are
-written or their table is reconciled. To replace every replica, add a
+written or their table is reconciled, unless you name it
+([changing a rule](#changing-a-rule)). To replace every replica, add a
 migration entry with a new tag. Editing a migration that shipped without
 changing its tag does not change the version either; add a new entry
 instead. The device code and the server must compute the same string, so
@@ -119,22 +120,61 @@ open tab made stay in the replica and are sent when it syncs again.
 
 ## On the server
 
-Rowtide keeps three tables in each Durable Object's SQLite, created by
+Rowtide keeps its own tables in each Durable Object's SQLite, created by
 `createSyncTables(sql)` (or from `SYNC_TABLES_SQL` in the host's own
-migrations):
+migrations; `reconcileTriggers` creates the last one, for rules with a
+revision):
 
 | Table | Holds |
 | --- | --- |
 | `_sync_version` | One row: the current version `v`, when it was raised, and `pruned`, the version through which the log may be gone |
 | `_changes` | One entry per written row of a ruled table per version: table, row ID, deleted, time, and scope before and after |
 | `_mutations` | Receipts: caller, mutation ID, result, time and version |
+| `_sync_meta` | The rules' revision the object last ran |
+
+The first version is the time in milliseconds, not 0, and versions rise by
+one from there. An object whose storage is deleted and used again is then
+past every version a device holds from before, as long as it had fewer than
+one commit per millisecond, and that device drops the rows of the first
+life. Don't start `_sync_version` at 0 in migrations of your own, and
+don't read anything but order into a version.
 
 Call `reconcileTriggers(storage, rules)` on every start, after the
 migrations and `createSyncTables`. It creates the three `_log_<table>_*`
 triggers of each ruled table, replaces any whose SQL differs and drops
 those of tables that lost their rule. It throws when a ruled table doesn't
 exist or its key in SQLite differs from the schema's. Every start needs it
-because a table rebuild drops a table's triggers silently.
+because a table rebuild drops a table's triggers silently, and because it
+turns `recursive_triggers` on, which lasts only as long as the object's
+connection. Without it SQLite runs no delete trigger for the row that
+`INSERT OR REPLACE` takes away, and the person who held that row would keep
+it. Triggers of your own run by the same setting: one that writes the table
+it watches now runs itself.
+
+## Changing a rule
+
+A change to which columns a role is sent, or which it is sent masked, changes
+the schema version, and replicas are replaced. A change to a row condition,
+`scoped`, `scope`, `history` or the expression of a mask doesn't. Give the
+rules a `revision`, any text, and change it with every such change:
+
+<!-- excerpt: examples/excerpts/worker/schema-and-migrations.ts#revision -->
+```ts
+/** Any text; another one after each change of what a rule lets through. */
+const rules = { ...definition.sync, revision: "members see shared documents only" };
+
+export const start = (storage: DurableObjectStorage) => reconcileTriggers(storage, rules);
+```
+
+(`rulesRevision` in the examples' `defineSync`.) The first time an object
+starts with another revision, `reconcileTriggers` raises the version and has
+every device compare its rows with the ones it may hold at its next `sync`:
+rows no longer allowed leave the replica, and the rest are fetched again,
+with their masks as they are now. That costs each device about as much as a
+snapshot, once. The first revision you set counts as a change too.
+
+A device hears of it when it next connects. After a deploy that is at once,
+since a deploy closes every socket.
 
 ## Adding a table or a column
 

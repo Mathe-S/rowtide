@@ -1,7 +1,7 @@
 import { SELF } from "cloudflare:test";
 import { SYNC_PROTOCOL } from "@rowtide/sync/core";
 import { beforeEach, describe, expect, it } from "vitest";
-import { EDITOR, label, OTHER, READER, testObject, tokenFor } from "./support.mjs";
+import { EDITOR, label, OTHER, READER, testObject, tokenFor, versionOf } from "./support.mjs";
 
 /**
  * A returning replica's catch-up over HTTP: the examples' route
@@ -60,7 +60,7 @@ describe("an object's catch-up over HTTP", () => {
     for (const sync of [
       { schema: label("reader"), version: null },
       { schema: label("editor"), version: 1 },
-      { schema: label("reader"), version: 1_000_000 },
+      { schema: label("reader"), version: (await versionOf(object.name)) + 1 },
     ]) {
       expect(await catchUp(READER, sync)).toEqual([{ t: "snapshot", path: `/live/cards/${object.name}/snapshot`, schema: label("reader") }]);
     }

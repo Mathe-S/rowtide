@@ -131,7 +131,10 @@ ends after 10 seconds, or when the replica stops syncing.
 3. **Snapshot.** No replica, another label, or a version ahead of the
    server's: the server sends `snapshot` with a path. The holder fetches
    it with the token in `Authorization` and applies it, and the link sends
-   `sync` again.
+   `sync` again. Each `sync` has a number, `n`, which the server puts on what
+   it sends for it. Asking again takes the replica back to its saved version,
+   so the link drops what carries an earlier number. A server from before
+   0.2.0-beta.1 sends none: there the link asks again on a new socket.
 4. **Catch-up.** If the log reaches the device's version and holds at most
    5,000 entries since, the server sends deltas of at most 500 rows each.
    Otherwise it sends `visible` (row IDs and versions) per table, and the

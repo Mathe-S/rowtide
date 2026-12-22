@@ -121,14 +121,17 @@ answer the API and socket routes
 - **Tables and triggers.** In the constructor, inside
   `blockConcurrencyWhile`, run the host's migrations, then
   `createSyncTables(ctx.storage.sql)`, then
-  `reconcileTriggers(ctx.storage, rules)`. `createSyncTables` never changes
-  a table that exists. A host with its own migrations for these tables may
+  `reconcileTriggers(ctx.storage, rules)`. Call it on every start: it also
+  turns `recursive_triggers` on for the object's connection, which SQLite
+  doesn't keep, and looks at the rules' revision
+  ([after a change of rules](./schema-and-migrations.md#changing-a-rule)).
+  `createSyncTables` never changes a table that exists. A host with its own migrations for these tables may
   create them from `SYNC_TABLES_SQL` instead.
 - **WebSocket hibernation.** Accept sockets with
   `ctx.acceptWebSocket(socket, [socketId])`: `SocketSync` finds a socket by
   that tag. Store at least `socketId` and the verified `caller` with
   `serializeAttachment` (the examples add the socket's `path`). `SocketSync`
-  adds `sync: { v, role }` and leaves other fields alone, so a woken object
+  adds `sync: { v, role, n }` and leaves other fields alone, so a woken object
   needs nothing else. Pass a parsed `sync` or `rows` message to
   `SocketSync.receive` and call `forget(socketId)` on close and error. The
   examples answer pings with `setWebSocketAutoResponse`, without waking the
@@ -141,15 +144,22 @@ answer the API and socket routes
 - **Pruning.** `pruneChanges(storage, now, windowMs)` deletes log entries
   older than the catch-up window (`CATCH_UP_WINDOW_MS`, seven days), at most
   5,000 a run, and records how far the log still reaches. Schedule it with
-  your own jobs. The examples set an alarm after a write when none is set,
+  your own jobs, and schedule the next run also when one fails: the platform
+  retries an alarm that throws a few times, then never again. The examples set an alarm after a write when none is set,
   and reschedule from the alarm with `nextPruneDelay`:
 
 <!-- excerpt: examples/shared/sync-object.ts#setup-alarm -->
 ```ts
 async alarm() {
   const window = this.#definition.sync.catchUpWindowMs;
-  const { more } = pruneChanges(this.ctx.storage, Date.now(), window);
-  const delay = nextPruneDelay(this.ctx.storage.sql, Date.now(), window, more);
+  // A run that fails is tried again tomorrow: thrown, it would be retried a few times and then never.
+  let delay: number | null = PRUNE_INTERVAL_MS;
+  try {
+    const { more } = pruneChanges(this.ctx.storage, Date.now(), window);
+    delay = nextPruneDelay(this.ctx.storage.sql, Date.now(), window, more);
+  } catch (error) {
+    console.error("Pruning the change log failed", error instanceof Error ? error.message : "unknown error");
+  }
   if (delay !== null) await this.ctx.storage.setAlarm(Date.now() + delay);
 }
 ```
