@@ -1,3 +1,4 @@
+// #region quickstart-device
 import type { DeviceCodeLoaders } from "@rowtide/sync/browser";
 import type { Caller } from "../../shared/tokens";
 
@@ -8,3 +9,4 @@ export const loaders: DeviceCodeLoaders<"notes", Caller> = {
     return deviceRunner(notesDefinition);
   },
 };
+// #endregion quickstart-device

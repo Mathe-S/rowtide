@@ -8,6 +8,9 @@ was reviewed and what the registry serves.
 
 1. Set the version in `package.json` and add its entry to
    [CHANGELOG.md](CHANGELOG.md). Merge to `main` and wait for CI.
+   In the same commit, set the release's tag and the SQLite version in
+   the install and clone lines of [README.md](README.md) and
+   [docs/quickstart.md](docs/quickstart.md): readers copy them.
 2. On that commit, from a clean checkout:
 
    ```sh

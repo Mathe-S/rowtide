@@ -13,6 +13,12 @@ such change is listed here with what to do about it.
 - The examples' catch-up route refuses a body that isn't JSON, or isn't a
   sync message, as `bad_message`, as the socket does. It answered 500.
 
+- Every `ts` and `tsx` block in the README and the guides is now a region
+  of a type-checked file (`examples/excerpts/`, or an example), and
+  `pnpm check` fails when one differs. Each guide was read against the
+  source; what changed is in the pull request. The quickstart was walked
+  from an empty folder and now completes as written.
+
 ## 0.2.0-alpha.0
 
 Waiting writes outlive the browser.

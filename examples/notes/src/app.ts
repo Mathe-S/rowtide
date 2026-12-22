@@ -1,3 +1,4 @@
+// #region quickstart-app
 import { appNames } from "../../shared/browser/names";
 import type { SyncApp } from "../../shared/browser/react";
 import { createSession } from "../../shared/browser/session";
@@ -16,3 +17,4 @@ export const app: SyncApp<"notes"> = {
     sqlite: () => new Worker(new URL("./sqlite-worker.ts", import.meta.url), { type: "module", name: names.sqliteWorker }),
   },
 };
+// #endregion quickstart-app

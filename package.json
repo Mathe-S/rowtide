@@ -61,7 +61,9 @@
   },
   "scripts": {
     "build": "node scripts/check.mjs --build",
-    "check": "node scripts/check.mjs",
+    "check": "node scripts/check.mjs && node scripts/excerpts.mjs --check && node scripts/excerpts.mjs --types",
+    "excerpts": "node scripts/excerpts.mjs",
+    "excerpts:types": "node scripts/excerpts.mjs --types",
     "test": "vitest run",
     "test:workers": "vitest run --config test/workers/vitest.config.mjs",
     "test:browser": "node test/browser/run.mjs",

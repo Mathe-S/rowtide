@@ -68,6 +68,7 @@ export type SyncRules<S extends Schema> = {
   readonly catchUpWindowMs: number;
 };
 
+// #region quickstart-schema-reader
 const drizzleTables: SchemaReader<SQLiteTable> = {
   isTable: (value): value is SQLiteTable => is(value, SQLiteTable),
   name: getTableName,
@@ -83,6 +84,7 @@ const drizzleTables: SchemaReader<SQLiteTable> = {
 
 /** Rowtide builds its row queries with these. */
 export const drizzleSql = { sql, raw: sql.raw, join: sql.join, and };
+// #endregion quickstart-schema-reader
 
 /** Compiles the rules. Every table of the schema needs an entry: a rule, or `notSent(reason)`. */
 export function defineSync<S extends Schema>(

@@ -25,8 +25,10 @@ export function serveHolder<Kind extends string>(scope: unknown, names: AppNames
   const loadSqlite = createSqliteLoader(() => import("@sqlite.org/sqlite-wasm").then((module) => module.default()));
   const code = deviceCode<Kind, Caller>(loaders);
   const holder = new CopyHolder<Caller>({
+    // #region setup-open-store
     openStore: (mode) =>
       openStoreRetrying(mode, (options) => CopyStore.open(options, { location: names.location, loadSqlite, unusedMs: UNUSED_MS }), SAVED_STORE_RETRIES_MS),
+    // #endregion setup-open-store
     fetch: (input, init) => fetch(input, init),
     loadRunner: (kind) => (code.has(kind) ? code.load(kind) : Promise.resolve(null)),
   });
