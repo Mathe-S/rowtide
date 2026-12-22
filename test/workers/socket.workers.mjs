@@ -378,6 +378,41 @@ describe("a message a socket doesn't take", () => {
     });
   });
 
+  it("reads as little for a commit however many receipts are kept, and little more for each socket", async () => {
+    const readFor = async (sockets) => {
+      const open = [];
+      for (let at = 0; at < sockets; at++) open.push(await object.synced(EDITOR, "editor"));
+      const read = await object.inObject((state) => {
+        const { sql } = state.storage;
+        const exec = sql.exec.bind(sql);
+        const cursors = [];
+        sql.exec = (...args) => {
+          cursors.push(exec(...args));
+          return cursors.at(-1);
+        };
+        return { exec, cursors };
+      });
+      await object.mutate("comments.add", { cardId: "a", body: "x" }, `w-read-${sockets}`);
+      const total = await object.inObject((state) => {
+        delete state.storage.sql.exec;
+        return read.cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0);
+      });
+      for (const socket of open) {
+        expect((await socket.next("delta")).applied).toEqual([`w-read-${sockets}`]);
+        socket.close();
+      }
+      return total;
+    };
+    for (let at = 0; at < 200; at++) await object.mutate("notes.add", { body: "x" });
+    // Those were ten minutes ago, further back than a clock is ever set.
+    await object.inObject((state) => state.storage.sql.exec("UPDATE _mutations SET at = at - 600000"));
+    await object.mutate("comments.add", { cardId: "a", body: "x" });
+    const one = await readFor(1);
+    const five = await readFor(5);
+    expect(one).toBeLessThan(60);
+    expect(five - one).toBeLessThan(80);
+  });
+
   it("closes a socket that takes nothing at all, and reports nothing for one that closed", async () => {
     await object.inObject((state) => {
       const [ws] = fakeSockets(EDITOR);

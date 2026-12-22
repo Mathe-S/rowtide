@@ -112,16 +112,25 @@ function select<Sql>(
   return sql`SELECT ${list} FROM ${raw(table)}${filter} ORDER BY ${raw(order)}`;
 }
 
+/** By rule, whether its key is one INTEGER or TEXT column. */
+const plainKeys = new WeakMap<object, boolean>();
+
 /** The start of a condition on the key's own columns for rows with these IDs, up to their JSON, or null when only the row ID can tell. */
-function keyAmong(storage: SqlStorage, { name, key }: { name: string; key: readonly string[] }, ids: readonly string[]): string | null {
+function keyAmong(storage: SqlStorage, rule: { name: string; key: readonly string[] }, ids: readonly string[]): string | null {
+  const { name, key } = rule;
   const columns = key.map((column) => `${quote(name)}.${quote(column)}`);
   if (key.length === 1) {
     // An ID is text; an INTEGER or TEXT column compares it as its own values, another might not.
-    const [column] = storage.exec<{ type: string }>("SELECT type FROM pragma_table_info(?) WHERE name = ?", name, key[0]!).toArray();
-    return column && /INT|CHAR|CLOB|TEXT/i.test(column.type) ? `${columns[0]} IN (SELECT value FROM json_each(` : null;
+    let plain = plainKeys.get(rule);
+    if (plain === undefined) {
+      const [column] = storage.exec<{ type: string }>("SELECT type FROM pragma_table_info(?) WHERE name = ?", name, key[0]!).toArray();
+      plain = column !== undefined && /INT|CHAR|CLOB|TEXT/i.test(column.type);
+      plainKeys.set(rule, plain);
+    }
+    return plain ? `${columns[0]} IN (SELECT value FROM json_each(` : null;
   }
   // Null equals nothing, and a fraction may not survive its JSON.
-  const plain = ids.every((id) => {
+  const whole = ids.every((id) => {
     try {
       const parts: unknown = JSON.parse(id);
       return Array.isArray(parts) && parts.length === key.length && parts.every((part) => typeof part === "string" || Number.isSafeInteger(part));
@@ -129,7 +138,7 @@ function keyAmong(storage: SqlStorage, { name, key }: { name: string; key: reado
       return false;
     }
   });
-  return plain ? `(${columns.join(", ")}) IN (SELECT ${key.map((_, at) => `json_extract(value, '$[${at}]')`).join(", ")} FROM json_each(` : null;
+  return whole ? `(${columns.join(", ")}) IN (SELECT ${key.map((_, at) => `json_extract(value, '$[${at}]')`).join(", ")} FROM json_each(` : null;
 }
 
 function toJson(value: unknown, table: string): Json {

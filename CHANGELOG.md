@@ -32,6 +32,8 @@ handle.
 - **A changed row is found by its key.** The server used to read the whole
   table for it, once per commit and socket, which Cloudflare bills as rows
   read. This holds for `INTEGER` and `TEXT` keys and for composite ones.
+- **The writes a delta confirms are read once per commit.** An hour of
+  everyone's receipts used to be read for each socket.
 - **New: checksums.** With `SocketSyncHost.checks`, a share of devices
   compare their replica with the server's rows and fetch it again when it
   differs; `DeviceSyncOptions.onChecked` hears the result

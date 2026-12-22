@@ -55,17 +55,33 @@ export function recordReceipt(sql: SqlStorage, caller: string, id: string, value
   sql.exec(`DELETE FROM _mutations WHERE rowid IN (SELECT rowid FROM _mutations WHERE at < ? LIMIT ${PRUNE_PER_RECEIPT})`, now - keepMs);
 }
 
-/** IDs of the caller's mutations committed after `from` up to `to`, in commit order, among those recorded in the applied window. */
+/** How far the clock may have been set back between two commits. */
+const CLOCK_MARGIN_MS = 60_000;
+
+/**
+ * Every caller's mutations committed after `from` up to `to`, in commit
+ * order, among those recorded in the applied window. The IDs are per
+ * caller: another's must not reach a device.
+ */
+export function receiptsBetween(sql: SqlStorage, from: number, to: number, now: number): Map<string, string[]> {
+  // Kept for days and found by time: from the last logged commit the device has, which is one row to look up, instead of the whole window.
+  const [last] = sql.exec<{ at: number }>("SELECT at FROM _changes WHERE version <= ? ORDER BY version DESC LIMIT 1", from).toArray();
+  const found = new Map<string, string[]>();
+  const receipts = sql.exec<{ caller: string; id: string }>(
+    "SELECT caller, id FROM _mutations INDEXED BY _mutations_by_at WHERE at >= ? AND version > ? AND version <= ? ORDER BY version, at, rowid",
+    Math.max(now - APPLIED_WINDOW_MS, last ? last.at - CLOCK_MARGIN_MS : 0),
+    from,
+    to,
+  );
+  for (const { caller, id } of receipts.toArray()) {
+    const ids = found.get(caller);
+    if (ids) ids.push(id);
+    else found.set(caller, [id]);
+  }
+  return found;
+}
+
+/** The caller's among `receiptsBetween`. */
 export function appliedReceipts(sql: SqlStorage, caller: string, from: number, to: number, now: number): string[] {
-  return sql
-    .exec<{ id: string }>(
-      // Receipts are kept for days, so the caller's own would be many to read for each delta: by time instead.
-      "SELECT id FROM _mutations INDEXED BY _mutations_by_at WHERE at >= ? AND caller = ? AND version > ? AND version <= ? ORDER BY version, at, rowid",
-      now - APPLIED_WINDOW_MS,
-      caller,
-      from,
-      to,
-    )
-    .toArray()
-    .map((row) => row.id);
+  return receiptsBetween(sql, from, to, now).get(caller) ?? [];
 }
