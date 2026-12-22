@@ -11,13 +11,8 @@ The breaking release before 1.0, in the making, under the npm tag `next`
 [Moving from 0.2 to 0.3](docs/migrating-to-0.3.md).** More breaking changes
 may follow in the next alphas.
 
-- **A device could keep or miss rows for good while it said it was
-  current.** It took a catch-up of over 500 rows, a table that needs a list of
-  IDs after it (its rule has a `dependsOn`, or a condition for the role), and
-  a connection or browser that closed between the changes and that list. The device had saved a version
-  it hadn't fully received. A catch-up now moves the version once, at its
-  end ([why](docs/decisions/0005-a-catch-up-moves-the-version-once.md)).
-  0.2 has this fault; the fix is in the server.
+- The catch-up fix of 0.2.0-beta.3, below
+  ([why](docs/decisions/0005-a-catch-up-moves-the-version-once.md)).
 - **"Copy" is "replica" in every public name.** No aliases: the guide has a
   table of the old and the new.
 - **Sync protocol 2.** The server speaks 1 and 2, and a device asks a server
@@ -43,6 +38,24 @@ may follow in the next alphas.
   `transportVersion`.
 - Reserved for parts of an object: the messages `follow` and `followed`, and
   `scopes` in `sync`. Every server refuses them for now.
+
+## 0.2.0-beta.3
+
+One fix, in the server. The sync protocol, the replica format and the API
+are the same; server and page may be deployed in any order.
+
+- **A device could keep or miss rows for good while it said it was
+  current.** It took a catch-up of over 500 rows, a table that needs a list of
+  IDs after it (its rule has a `dependsOn`, or a condition for the role), and
+  a connection or browser that closed between the changes and
+  that list. The device had saved a version it hadn't fully received, and
+  the list was never sent again. A catch-up now moves the version once, at
+  its end, so a device that loses the end asks for all of it again.
+
+  A replica that is already wrong stays so until the row is written again or
+  its table is listed. To have every device compare its rows once, give your
+  rules a new `revision`
+  ([how](docs/schema-and-migrations.md#changing-a-rule)).
 
 ## 0.2.0-beta.2
 

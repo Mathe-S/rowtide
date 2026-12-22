@@ -238,6 +238,25 @@ describe("catching up", () => {
     expect(messages.map((message) => (message.t === "visible" ? message.table : message.t))).toEqual(["cards", "card_tags", "card_comments", "delta"]);
   });
 
+  it("moves the version with its last delta alone, so that a device that loses the lists after it asks for it all again", async () => {
+    await object.inObject((state) => {
+      const [ws] = fakeSockets(READER);
+      const sync = wokenSync(state, cardsSync, { ...over([ws]), limits: { deltaRows: 1 } });
+      const from = syncState(state.storage.sql).version;
+      commit(state, sync, "cards", "UPDATE cards SET owner = ? WHERE id = 'c'", READER);
+      // Another table last: a device that had moved on past the first would never hear of the card's tags.
+      const to = commit(state, sync, "card_comments", "INSERT INTO card_comments (card_id, body) VALUES ('c', 'x')");
+      expect(ws.sent).toEqual([]);
+      sync.receive(ws, { t: "sync", protocol: 1, schema: label("reader"), version: from });
+      expect(ws.sent.map((message) => (message.t === "delta" ? [message.from, message.to, message.tables.flatMap(({ upsert }) => upsert.ids)] : [message.t, message.table]))).toEqual([
+        [from, from, ["c"]],
+        [from, to, []],
+        ["visible", "card_tags"],
+      ]);
+      expect(ws.attachment.sync).toMatchObject({ v: to });
+    });
+  });
+
   it("sends each row once when a few were written very often", async () => {
     const from = await version();
     await object.inObject((state) => {

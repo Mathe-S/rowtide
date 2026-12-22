@@ -1,12 +1,12 @@
 # 0005 · A catch-up moves the version once, at its end
 
-0.3. Found by the simulation.
+0.2.0-beta.3. Found by the simulation.
 
 **Choice.** A catch-up in several deltas keeps the device at its own version
 until the last of them, which moves it all the way. The lists after it are
 about the whole catch-up.
 
-**Instead of** each delta moving the version by its own range, as 0.2 does.
+**Instead of** each delta moving the version by its own range, as releases before did.
 A device takes a delta's arrival to mean that everything about the versions
 before it has come. For a catch-up that was false: the lists come after the
 last delta and are also about the first. A device that lost them, by a

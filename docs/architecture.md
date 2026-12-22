@@ -140,7 +140,8 @@ ends after 10 seconds, or when the replica stops syncing.
    0.2.0-beta.2 sends none: there the link asks again on a new socket.
 4. **Catch-up.** If the log reaches the device's version and holds at most
    5,000 different rows since, the server sends deltas of at most 500 rows
-   or about 256 KB each.
+   or about 256 KB each. Only the last moves the device's version, so one
+   that loses what follows asks for all of it again.
    Otherwise it sends `visible` (row IDs and versions) per table, and the
    device asks for the rows it lacks with `rows`; an empty delta after the
    lists says they were all. A `visible` also follows
