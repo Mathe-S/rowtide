@@ -38,6 +38,23 @@ with a server of either version.
 - **A device could stay `catching-up` with nothing left to fetch**, until the
   next commit, when the change log no longer reached its version. It also
   listed every row again on each visit until then.
+- **A replica that failed to apply a message could read as `current` without
+  its rows**, when the next message fit the version it had reached before.
+  What follows a failed message now waits for the catch-up.
+- **A write that stalled could leave its row behind.** A replica that takes
+  too long hands the write back to the tab and undoes it later; when that
+  failed, the row stayed until the replica was next opened. It is undone
+  again until it works.
+- **Restoring the same backup twice could reuse versions**, so a device that
+  synced in between missed what the second restore undid. `restartVersions`
+  now goes on from the time in milliseconds.
+- **A replica whose file failed to open stayed shut until its tab closed**,
+  and one failed read of the disk deleted it, with the writes that waited in
+  it. The file is closed and tried again; it is built anew at the third
+  failure, or at once when SQLite says it isn't a database.
+- **A refusal could go unheard** when it came while no tab held the replicas
+  and the tab that made the write had closed. The replica records it, and the
+  other tabs hear of it.
 - **New: a `revision` for the rules.** Change it when you change a row
   condition, `scoped`, `scope`, `history` or a mask's expression, and every
   device drops the rows it may no longer hold and fetches the rest again

@@ -101,18 +101,17 @@ export function raiseVersion(sql: SqlStorage, now: number): number {
   return sql.exec<{ v: number }>("UPDATE _sync_version SET v = v + 1, at = ? WHERE id = 1 RETURNING v", now).one().v;
 }
 
-/** More versions than an object commits in the 30 days a restore can go back. */
-const RESTORED_VERSIONS = 1_000_000;
-
 /**
  * After a restore from a backup: the version jumps past every one a
  * device can hold from the time that was undone, and the log is dropped as
  * if pruned, so a device reconciles by visible IDs, each at the new version,
- * and fetches every row again.
+ * and fetches every row again. It jumps to the time in ms, as a new object's
+ * versions start there: far past what an object can have counted to by then,
+ * and past what followed an earlier restore of the same backup.
  */
 export function restartVersions(sql: SqlStorage, now: number) {
   sql.exec("DELETE FROM _changes");
-  sql.exec("UPDATE _sync_version SET v = v + ?, pruned = v + ?, at = ? WHERE id = 1", RESTORED_VERSIONS, RESTORED_VERSIONS, now);
+  sql.exec("UPDATE _sync_version SET v = max(v + 1, ?), pruned = max(v + 1, ?), at = ? WHERE id = 1", now, now, now);
 }
 
 /** The object's current version and the version through which the log may have been pruned. */

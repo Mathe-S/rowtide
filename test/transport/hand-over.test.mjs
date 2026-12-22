@@ -133,6 +133,27 @@ describe("a hub asked to let its holder go", () => {
     expect(f.muts().filter((message) => message.id === "write-refused")).toHaveLength(1);
   });
 
+  it("keeps a refusal that comes while there is no holder for the other tabs, when the write's tab has closed", async () => {
+    const before = f.holder();
+    const tab = await holding("one", before);
+    const other = f.tab();
+    other.open();
+    await f.current(other);
+    f.board.holdMutations = true;
+    await other.write("cards.setBody", { id: "a", body: "refused" }, "write-refused");
+    await until(() => expect(f.board.held).toHaveLength(1));
+    tab.send({ t: "holder-release", generation: "one" });
+    await until(() => expect(tab.state().holder).toBe(false));
+    await before.close();
+    other.send({ t: "bye" });
+    await until(() => expect(tab.state().tabs).toBe(1));
+    f.board.cards.delete("a");
+    f.board.release();
+    f.hold(tab);
+    await until(() => expect(tab.late()).toMatchObject([{ id: "write-refused", outcome: "refused" }]));
+    expect((await tab.inspect()).writes).toEqual([]);
+  });
+
   it("sends a write made offline once the network is back, though it has no holder", async () => {
     const before = f.holder();
     const tab = await holding("one", before);
@@ -279,6 +300,26 @@ describe("a hub asked to let its holder go", () => {
     expect((await other.tab.inspect()).writes).toEqual([]);
     expect([f.muts(), other.tab.late() ?? []]).toEqual([[], []]);
     await other.close();
+  });
+
+  it("undoes such a write again when the replica fails at it the first time", async () => {
+    f.restart({ stallMs: 50 });
+    const { holder, freeze, thaw } = freezable();
+    const drain = holder.drain.bind(holder);
+    let failures = 1;
+    holder.drain = (args) => {
+      if (args.items.some((item) => item.t === "refused") && failures-- > 0) throw new Error("disk I/O error");
+      return drain(args);
+    };
+    const tab = await holding("one", holder);
+    freeze();
+    const write = tab.write("cards.create", { id: randomUUID(), body: "late" }, "write-late");
+    expect(await write).toEqual({ local: false, reason: "unavailable" });
+    thaw();
+    // The object never hears of this write, so nothing else would take its row away.
+    await until(() => expect(failures).toBeLessThan(1));
+    await until(async () => expect((await tab.inspect()).writes).toEqual([]), 3_000);
+    expect(f.muts()).toEqual([]);
   });
 
   it("restarted, opens the copy to forget what its tabs send another way before it lets go", async () => {

@@ -47,6 +47,10 @@ not kept:
 - when a page of an older version of Rowtide opens the replica: it rebuilds
   it without them.
 
+A refusal counts as told once it was sent to the tab that made the write. If
+that tab closes or crashes in the moment before it reads it, no other tab
+hears of it.
+
 A write runs once on the server only while the host keeps its receipts long
 enough and refuses older writes
 ([receipts](./writes.md#write-ids-receipts-and-retries)).

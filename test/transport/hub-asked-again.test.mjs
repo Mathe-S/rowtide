@@ -113,6 +113,27 @@ describe("sync sent again on an open socket", () => {
     expect(f.board.sockets).toBe(1);
   });
 
+  it("doesn't apply what follows a message the copy failed at", async () => {
+    const holder = f.holder();
+    const on = f.tab();
+    f.hold(on, holder);
+    on.open();
+    await f.current(on);
+    const drain = holder.drain.bind(holder);
+    let failures = 1;
+    holder.drain = async (args) => {
+      if (failures-- <= 0) return drain(args);
+      // The next ones come while it fails: the list moves the copy past the lost delta, and the delta after it fits.
+      f.board.sendVisible("card_tags");
+      f.board.commit({ upsert: [["b", PERSON, "car 3", 0]] });
+      await settled();
+      throw new Error("disk I/O error");
+    };
+    f.board.commit({ upsert: [["a", PERSON, "NEW", 0]] });
+    await until(async () => expect(await bodies(on)).toEqual(["NEW", "car 3"]), 3_000);
+    await f.current(on);
+  });
+
   it("stays on its socket after a snapshot, which ends what such an object sends", async () => {
     f.board.numbersSyncs = false;
     await f.ready();

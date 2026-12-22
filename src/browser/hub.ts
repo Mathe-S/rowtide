@@ -670,6 +670,7 @@ export class SyncHub<Caller> {
       behindMs: this.#deps.behindMs,
       online: this.#deps.online,
       tell,
+      hasTab: (id) => [...this.#tabs].some((tab) => tab.alive && tab.id === id),
       notify: (message) => {
         for (const tab of this.#tabs) if (tab.objects.has(key) && !tab.ended) this.#post(tab, message);
         if (message.t === "writes") this.#yieldWhenIdle();

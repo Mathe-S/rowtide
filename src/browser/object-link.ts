@@ -150,6 +150,8 @@ export type LinkHost = {
   schemaMismatch(objectSchema: string, deviceSchema: string): void;
   /** Sends to one tab (a write's `settled`); false when it is no longer there. */
   tell(tab: string, message: HubMessage): boolean;
+  /** Whether a tab is still there. */
+  hasTab(tab: string): boolean;
   /** The caller the session's token names: writes a copy saved run as it. */
   caller?(): Promise<unknown>;
   /** The host's limits for a copy that saves its writes: how old one may be and still be sent (`CATCH_UP_WINDOW_MS`), and how many may wait (`DEFAULT_SAVED_WAITING_WRITES`). */
@@ -927,9 +929,9 @@ export class ObjectLink<Caller> {
     if (!holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) {
       // No copy: deltas are dropped (the next holder syncs again); a refusal still settles, and the next opening leaves the write out.
       // An answer settles too when there is no holder; one that is opening the copy confirms it there.
-      // One no tab waits for is held until a copy can record it.
+      // One no tab waits for, or whose tab has closed, is held until a copy can record it.
       const refused = answers.filter((item) => item.t === "refused");
-      const waited = (id: string) => this.pending.all().some((write) => write.id === id && write.tab !== null);
+      const waited = (id: string) => this.pending.all().some((write) => write.id === id && write.tab !== null && this.#host.hasTab(write.tab));
       this.#heldRefusals.push(...refused.filter((item) => !waited(item.id)));
       const heard = refused.filter((item) => waited(item.id));
       for (const item of heard) this.#leaveOut.add(item.id);
@@ -1237,21 +1239,29 @@ export class ObjectLink<Caller> {
   }
 
   /** A write its tab sent to the object instead ran in the copy after all: it is undone there. */
-  #undoLate(holder: Holder, id: number, write: string): Promise<void> {
+  async #undoLate(holder: Holder, id: number, write: string) {
     // Until it is undone, and for good if the copy closes first.
     this.#leaveOut.add(write);
-    return this.#enqueue(() =>
-      this.#withCopy(async (now, copy) => {
-        if (now !== holder || copy !== id) return;
-        const items: CopyInboxItem[] = [{ t: "refused", id: write, error: { code: "unavailable" } }];
-        const result = await holder.call<DrainResult>("drain", { id, items } satisfies DrainArgs);
-        this.#leaveOut.delete(write);
-        // Its tab was told to send it another way.
-        this.#clearEnded((result.ended ?? []).map((outcome) => outcome.id));
-        this.#changed(result.tables, result.version, result.status === "reset" ? "catching-up" : this.#status.phase, [], false);
-        if (result.status === "reset") await this.#sendSync(holder, id);
-      }),
-    );
+    const backoff = new Backoff({ random: this.#host.random });
+    for (let failed = true; failed; ) {
+      failed = false;
+      await this.#enqueue(() =>
+        this.#withCopy(async (now, copy) => {
+          if (now !== holder || copy !== id) return;
+          const items: CopyInboxItem[] = [{ t: "refused", id: write, error: { code: "unavailable" } }];
+          failed = true;
+          const result = await holder.call<DrainResult>("drain", { id, items } satisfies DrainArgs);
+          failed = false;
+          this.#leaveOut.delete(write);
+          // Its tab was told to send it another way.
+          this.#clearEnded((result.ended ?? []).map((outcome) => outcome.id));
+          this.#changed(result.tables, result.version, result.status === "reset" ? "catching-up" : this.#status.phase, [], false);
+          if (result.status === "reset") await this.#sendSync(holder, id);
+        }),
+      );
+      // The object never hears of it, so nothing else would take its rows out of the copy.
+      if (failed) await new Promise((resolve) => setTimeout(resolve, backoff.next()));
+    }
   }
 
   /** A message failed to apply: the copy is missing what it carried until one applies again. */
@@ -1321,6 +1331,8 @@ export class ObjectLink<Caller> {
       return this.#drive();
     }
     this.#problem(error);
+    // What the failed messages carried is gone, so what comes after them doesn't fit until the `sync` below.
+    this.#asked++;
     if (!this.#stopped && !this.#closed) this.#break();
     if (++this.#failures >= FAILURES_BEFORE_RESET) {
       this.#failures = 0;

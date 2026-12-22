@@ -878,6 +878,21 @@ describe("after a restore to an earlier time", () => {
     expect(held.version).toBeGreaterThan(before);
     expect(held.rows).toEqual([["a", held.version]]);
   });
+
+  it("gives other versions after a second restore of the same backup", async () => {
+    const backup = await version();
+    const restore = () =>
+      object.inObject((state) => {
+        state.storage.sql.exec("UPDATE _sync_version SET v = ?", backup);
+        restartVersions(state.storage.sql, Date.now());
+      });
+    await restore();
+    await mutate("cards.update", { id: "a", archived: false });
+    const undone = await version();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await restore();
+    expect(await version()).toBeGreaterThan(undone);
+  });
 });
 
 describe("splitting", () => {
