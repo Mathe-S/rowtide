@@ -633,6 +633,7 @@ export class ObjectLink<Caller> {
       this.#copy = { id: opened.id, generation: holder.generation };
       // A copy in memory shows nothing of what a saved one holds: the next saved one is still the first.
       if (opened.saved !== false) this.#adopted = true;
+      this.#writes.limitsChanged();
       this.#takeUp(opened);
       this.#step("copy-opened");
       // A tab reads a copy only once it knows the copy has rows, and while the socket can't open the phase doesn't

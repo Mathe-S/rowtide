@@ -97,8 +97,9 @@ export type HubApp<Caller> = {
    * Limits for copies that save their waiting writes. `maxAgeMs`: a saved
    * write older than this when the copy next opens is not sent (7 days when
    * left out; the server must keep its mutation receipts at least as long,
-   * and refuse older writes itself: a tab left open still sends its own). `maxWaiting`:
-   * how many may wait while the socket is down (1,000 when left out).
+   * and refuse older writes itself: a tab left open still sends its own).
+   * `maxWaiting`: how many may wait while the socket is down (1,000 when
+   * left out).
    */
   savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
 };
