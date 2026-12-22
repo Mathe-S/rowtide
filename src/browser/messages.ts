@@ -1,4 +1,5 @@
 import type { CopyMigrations, CopyObject, Json, NotLocalReason, WireError } from "../core/index.js";
+import type { CheckMismatch } from "./device-copy.js";
 import type { LateOutcome } from "./saved-writes.js";
 
 /** Where a copy lives: `saved` in the private file system (or memory where refused), `memory` never saved. */
@@ -40,6 +41,8 @@ export type CopyPhase =
   | "forbidden"
   /** Stopped: the object's schema isn't this code's (the copy was emptied). */
   | "schema-mismatch"
+  /** Stopped: the object couldn't send the copy a message, twice; tried again after ten minutes. */
+  | "too-large"
   /** Stopped: the object refuses this code (`reload`). */
   | "reload"
   /** Stopped: signed out, or another person signed in (the person's copies were deleted). */
@@ -70,7 +73,9 @@ export type WriteNotLocalReason =
    * by default); in memory, 200 waiting writes, or two minutes since the
    * first unsent one.
    */
-  | "lost";
+  | "lost"
+  /** Larger than a write may be (`HubApp.maxWriteBytes`): it would never get through on the socket. */
+  | "too-large";
 
 /**
  * The hub's answer to a tab's instant write: run in the copy
@@ -203,7 +208,10 @@ export type HubMessage =
   | SyncDiagnostic;
 
 /** Application-sanitized status events. Keep row data and credentials out of the message. */
-export type SyncDiagnostic = { t: "problem"; object: string; message: string } | { t: "step"; object: string; step: CopyStep; at: number };
+export type SyncDiagnostic =
+  /** The copy was compared with the object's rows at `version`; no mismatch means every table held the same. */
+  | { t: "checked"; object: string; version: number; mismatches: CheckMismatch[] }
+  | { t: "problem"; object: string; message: string } | { t: "step"; object: string; step: CopyStep; at: number };
 
 /** What a tab can read about a copy for diagnostics and tests. */
 export type CopyInspection = {
@@ -218,6 +226,19 @@ export type CopyInspection = {
   link: LinkInspection;
 };
 
+export type LinkCounters = {
+  /** `sync`s sent, and how many of them because a message didn't follow on from the copy. */
+  syncs: number;
+  outOfStep: number;
+  /** Snapshots applied, and copies emptied for one because their rows couldn't be trusted. */
+  snapshots: number;
+  resets: number;
+  /** Messages the copy failed to apply. */
+  failures: number;
+  checks: number;
+  mismatches: number;
+};
+
 export type LinkInspection = {
   /** Sockets the hub opened for this object so far; the same number before and after a hand-over means the socket stayed. */
   sockets: number;
@@ -228,4 +249,6 @@ export type LinkInspection = {
   pending: string[];
   /** Past the drop limits: new writes go to the object as confirmed writes. */
   lost: boolean;
+  /** What happened to the copy since the hub started; missing from an older hub. */
+  counters?: LinkCounters;
 };

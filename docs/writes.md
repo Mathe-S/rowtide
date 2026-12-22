@@ -43,6 +43,8 @@ sends a confirmed write.
   (`REUSE_TOKEN_WHILE_LEFT_MS`) and then asks `getToken` again, so a
   `getToken` that fails without a connection ends instant writes there.
 - The link is not past [the drop limits](#limits). Otherwise `lost`.
+- Its message is no larger than [a write may be](#limits). Otherwise
+  `too-large`.
 - The method ran without an unexpected throw. A throw that `refusal` doesn't
   map to a wire error is `unavailable`. So is a change to, or the removal
   of, a row that holds a BLOB: the undo log can't record the old value.
@@ -159,17 +161,17 @@ A device learns that a write was committed in one of two ways:
 | --- | --- |
 | `{ local: true, value, settled }` | Ran in the replica and was sent, or waits for the socket. |
 | `{ local: true, error }` | Refused by the replica. Nothing was written or sent. |
-| `{ local: false, reason }` | Not run here: `not-ready`, `no-method`, `unruled`, `unavailable` or `lost`. |
+| `{ local: false, reason }` | Not run here: `not-ready`, `no-method`, `unruled`, `unavailable`, `lost` or `too-large`. |
 
 `settled` resolves once:
 
 - `{ ok: true }`: a delta's `applied` listed the write, or the server
-  answered it and the replica reached that version.
+  answered it and the replica reached that version, or stopped first.
 - `{ ok: false, error }`: the server refused it, with the server's error.
   The rebase has undone it in the replica.
 - `{ ok: false, error }` with `forbidden` or `unavailable`: the write was
   still waiting when the object stopped syncing (no access any more, a
-  schema mismatch, `reload`, the session ended) or, in a memory replica,
+  schema mismatch, a row too large to send, `reload`, the session ended) or, in a memory replica,
   was [closed for being idle](#limits). An open replica forgets the write, so it
   is not sent again. The server may already have run it, if it was sent.
 - `{ ok: false, error }` with `unavailable` after `DeviceSync.stop()`: only
@@ -224,14 +226,15 @@ socket returns, and the server's `writeTooOld` refuses them.
 const app: HubApp<Caller> = {
   // …
   savedWrites: { maxAgeMs: 7 * 24 * 60 * 60_000, maxWaiting: 1_000 },
+maxWriteBytes: 512 * 1024,
 };
 ```
 
 ### Late outcomes
 
 A write whose tab has closed has nobody waiting for its `settled`. If the
-server refuses it, or it expired, the replica keeps a record until the
-person has seen it:
+server refuses it, or it was too old or too large to send, the replica
+keeps a record until the person has seen it:
 
 <!-- excerpt: examples/excerpts/browser/writes.tsx#writes-late -->
 ```tsx
@@ -244,7 +247,7 @@ export function LateWrites({ handle }: { handle: DeviceCopyHandle | null }) {
     <section>
       {outcomes.map(({ id, method, madeAt, outcome, error }) => (
         <p key={id}>
-          {method} from {new Date(madeAt).toLocaleString()} {outcome === "expired" ? "was too old to send." : `was refused: ${error?.code}.`}
+          {method} from {new Date(madeAt).toLocaleString()} {outcome === "refused" ? `was refused: ${error?.code}.` : `was ${outcome === "expired" ? "too old" : "too large"} to send.`}
         </p>
       ))}
       <button type="button" onClick={() => clear()}>
@@ -256,7 +259,7 @@ export function LateWrites({ handle }: { handle: DeviceCopyHandle | null }) {
 ```
 
 Each outcome has the write's `id` and `method`, `madeAt`, `endedAt`,
-`outcome` (`refused` or `expired`) and, for a refusal, the server's `error`.
+`outcome` (`refused`, `expired` or `too-large`) and, for a refusal, the server's `error`.
 `clear(ids)` forgets those, `clear()` all of them; they leave the list once
 the replica has forgotten them, so a notice that went stays gone. Without React,
 `handle.lateOutcomes`, `handle.onLateOutcomes(listener)` and
@@ -305,6 +308,15 @@ snapshot.
 
 ## Limits
 
+- **The size of a write.** Its message (method, arguments and ID, as JSON
+  in UTF-8) may take 512 KB (`HubApp.maxWriteBytes`,
+  `DEFAULT_MAX_WRITE_BYTES`). A larger one answers `too-large` before it
+  runs, so it can't sit first in line and never get through. Send it as a
+  confirmed write over HTTP, or keep the large part in a file store and
+  write its address. A write saved under a higher limit is undone and ends
+  as a late outcome when the replica is next opened; those behind it go
+  out. If the earlier visit sent it and closed before the answer, the server
+  may have run it, as with one that `expired`.
 - **A saved replica.** Waiting writes are in the file
   ([above](#writes-that-outlive-the-browser)). There is no time limit while
   the socket is down. Once

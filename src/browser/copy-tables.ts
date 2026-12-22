@@ -1,4 +1,4 @@
-import type { Database, PreparedStatement } from "@sqlite.org/sqlite-wasm";
+import type { Database, PreparedStatement, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { rowIdSql as rowIdExpression, type Json, type SyncRows } from "../core/index.js";
 
 /**
@@ -125,11 +125,13 @@ export type IncomingRows = SyncRows;
 
 /** Writes one message's rows into one table; `finish()` releases its statements. */
 export class TableWriter {
+  readonly #sqlite3: Pick<Sqlite3Static, "capi">;
   readonly #db: Database;
   readonly #shape: TableShape;
   readonly #inserts = new Map<string, { statement: PreparedStatement; idFilled: number }>();
 
-  constructor(db: Database, shape: TableShape) {
+  constructor(sqlite3: Pick<Sqlite3Static, "capi">, db: Database, shape: TableShape) {
+    this.#sqlite3 = sqlite3;
     this.#db = db;
     this.#shape = shape;
   }
@@ -151,7 +153,8 @@ export class TableWriter {
     const { statement, idFilled } = this.#insert(columns);
     rows.forEach((row, at) => {
       if (row.length !== columns.length) throw new CopyTableError(`Table "${this.#shape.name}": a row of ${row.length} values for ${columns.length} columns`);
-      statement.bind([...row.map(bindable), ...Array.from({ length: idFilled }, () => ids[at]!)] as never).stepReset();
+      bindAll(this.#sqlite3, statement, [...row.map(bindable), ...Array.from({ length: idFilled }, () => ids[at]!)]);
+      statement.stepReset();
     });
     return rows.length;
   }
@@ -210,6 +213,20 @@ export class TableWriter {
     this.#inserts.set(cacheKey, insert);
     return insert;
   }
+}
+
+/** Past SQLite's integers: a whole number from here on is a REAL to it, as in a Durable Object. */
+const BEYOND_INTEGERS = 2 ** 63;
+
+/**
+ * Binds a statement's values. sqlite-wasm binds every whole number as a
+ * 64-bit integer and lets one past 2^63 wrap around into another number, so
+ * those are bound as the doubles they are.
+ */
+export function bindAll({ capi }: Pick<Sqlite3Static, "capi">, statement: PreparedStatement, values: readonly unknown[]) {
+  const wide = values.flatMap((value, at) => (typeof value === "number" && Number.isInteger(value) && Math.abs(value) >= BEYOND_INTEGERS ? [at] : []));
+  statement.bind((wide.length ? values.map((value, at) => (wide.includes(at) ? null : value)) : values) as never);
+  for (const at of wide) capi.sqlite3_bind_double(statement.pointer!, at + 1, values[at] as number);
 }
 
 /** JSON from the wire as SQLite values; an array or object (which a row never holds today) as its JSON text. */

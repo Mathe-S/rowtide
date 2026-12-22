@@ -28,10 +28,15 @@ export type LateOutcome = {
   /** When the person made it. */
   madeAt: number;
   endedAt: number;
-  /** `refused`: the object's answer, in `error`. `expired`: older than the host's limit, never sent again. */
-  outcome: "refused" | "expired";
+  /** `refused`: the object's answer, in `error`. `expired`: older than the host's limit, never sent again. `too-large`: over the size a write may have now, not sent again. The object may have run either of the last two when an earlier visit sent it and closed before the answer. */
+  outcome: "refused" | "expired" | "too-large";
   error?: WireError;
 };
+
+/** The bytes of a write's message to the object. */
+export function sizeOfWrite({ id, method, args, now }: Pick<CopyWrite<unknown>, "id" | "method" | "args" | "now">): number {
+  return new TextEncoder().encode(JSON.stringify({ t: "mut", id, method, args, now })).byteLength;
+}
 
 /** How many ended writes a copy keeps; the oldest go first. */
 export const MAX_ENDED_WRITES = 200;
@@ -82,7 +87,7 @@ export function readSavedWrites<Caller>(db: Database): CopyWrite<Caller>[] {
 export function readEndedWrites(db: Database): LateOutcome[] {
   const rows = db.selectArrays("SELECT id, method, made_at, ended_at, outcome, error FROM _pending_ended ORDER BY ended_at, rowid") as EndedRow[];
   return rows.map(([id, method, madeAt, endedAt, outcome, error]) => {
-    const late: LateOutcome = { id, method, madeAt: Number(madeAt), endedAt: Number(endedAt), outcome: outcome === "expired" ? "expired" : "refused" };
+    const late: LateOutcome = { id, method, madeAt: Number(madeAt), endedAt: Number(endedAt), outcome: outcome === "expired" || outcome === "too-large" ? outcome : "refused" };
     const parsed = parse<WireError | null>(error, null);
     return parsed ? { ...late, error: parsed } : late;
   });

@@ -1,4 +1,4 @@
-import type { DeltaMessage, Json, VisibleMessage, WireError } from "./protocol.js";
+import type { CheckMessage, DeltaMessage, Json, VisibleMessage, WireError } from "./protocol.js";
 
 /** A role and scope the server derives after authenticating the caller. */
 export type VerifiedCaller<Scope extends object> = Scope & { role: string };
@@ -105,6 +105,8 @@ export type CopyWrite<Caller> = {
 export type CopyInboxItem =
   | DeltaMessage
   | VisibleMessage
+  /** What the object says the copy should hold: compared, never applied. */
+  | CheckMessage
   /** The object refused a write (`error` with its ID). */
   | { t: "refused"; id: string; error: WireError }
   /** The object answered a write (`mutResult`); `version` absent from older builds. */

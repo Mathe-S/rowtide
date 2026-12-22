@@ -40,6 +40,9 @@ export const MAX_WAITING_MS = 2 * 60_000;
 /** How many writes may wait in a copy that saves them, unless the host says otherwise. */
 export const DEFAULT_SAVED_WAITING_WRITES = 1_000;
 
+/** How large a write's message may be, unless the host says otherwise. */
+export const DEFAULT_MAX_WRITE_BYTES = 512 * 1024;
+
 export type WriteLimits = { writes: number; ms: number };
 
 /** A write as the object receives it: the same ID and `now` on every send. */
@@ -174,7 +177,8 @@ export class LinkWrites<Caller> {
 
   /**
    * The link stops or closes: waiting writes end with `error` for their tabs
-   * (the object may still have run those it was sent). Its socket closes
+   * (the object may still have run those it was sent), but for those the
+   * object answered, which ran. Its socket closes
    * too, so a later write waits for the next socket's flush. Returns the
    * writes whose tab heard: the copy forgets those, and keeps the rest.
    */
@@ -187,7 +191,8 @@ export class LinkWrites<Caller> {
     this.#pastLimits = false;
     const heard: string[] = [];
     for (const write of dropped) {
-      if (write.tab && this.#host.tell(write.tab, { t: "settled", object: this.#key, id: write.id, ok: false, error })) heard.push(write.id);
+      const outcome = write.answeredAt === undefined ? { ok: false as const, error } : { ok: true as const };
+      if (write.tab && this.#host.tell(write.tab, { t: "settled", object: this.#key, id: write.id, ...outcome })) heard.push(write.id);
     }
     if (dropped.length) this.#writesChanged();
     return heard;

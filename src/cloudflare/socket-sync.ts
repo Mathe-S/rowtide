@@ -1,10 +1,12 @@
 import {
   all,
+  checksumOf,
   SYNC_PROTOCOL,
   SyncRefusal,
   syncCopySchema,
   tablesDependingOn,
   type ErrorMessage,
+  type Json,
   type SyncCaller,
   type SyncClientMessage,
   type SyncIdentity,
@@ -12,9 +14,9 @@ import {
   type SyncTableChanges,
   type WireError,
 } from "../core/index.js";
-import { changedRows, changedScopes, logReaches, syncState, tablesReachingRules, type ChangedRows } from "./change-log.js";
+import { changedRows, changedScopes, countChangedRows, logReaches, syncState, tablesReachingRules, type ChangedRows } from "./change-log.js";
 import { appliedReceipts } from "./receipts.js";
-import { visibleIds, visibleRows, type SyncSource, type VisibleIds } from "./visible-rows.js";
+import { seesWholeTable, visibleIds, visibleRows, type SyncSource, type VisibleIds } from "./visible-rows.js";
 
 /**
  * Replicas over the live socket: `sync` and `rows` from a device, and the
@@ -46,6 +48,17 @@ import { visibleIds, visibleRows, type SyncSource, type VisibleIds } from "./vis
  * commit go out before the writer's `mutResult`, and the deltas up to now go
  * out before any `rows` answer.
  *
+ * A message that can't be sent to an open socket never counts as sent: the
+ * failure is reported, the socket stops being synced and its device asks
+ * again from what it saved. When the same message fails again, the device
+ * hears `too_large` and stops its replica.
+ *
+ * What a role that sees a whole table gets of a commit is read and written
+ * out once for all its sockets (`seesWholeTable`).
+ *
+ * Checksums: with `checks`, some of the devices that caught up are offered
+ * one comparison of their replica with the rows here (`#check`).
+ *
  * Change notices: the last delta of every commit's pass carries
  * `changed`, the commit's `ChangeNotice` names, even when it holds no rows
  * for this socket; a commit that raised no version still sends one, empty,
@@ -59,14 +72,40 @@ import { visibleIds, visibleRows, type SyncSource, type VisibleIds } from "./vis
 export const MIN_SYNC_PROTOCOL = 1;
 /** Rows (upserts and removals) one `delta` carries at most; a larger change is split. */
 export const MAX_DELTA_ROWS = 500;
-/** Logged changes beyond which a catch-up reconciles by `visible` instead of replaying deltas. */
+/** How much text a `delta`'s rows come to at most, about; one larger row goes alone. */
+export const MAX_DELTA_SIZE = 256 * 1024;
+/** Changed rows beyond which a catch-up reconciles by `visible` instead of replaying deltas; a row written many times counts once. */
 export const MAX_CATCH_UP_ROWS = 5_000;
 
-/** A synced socket's state, in its attachment: the version sent up to, the role its copy was built for and the number of its last `sync` (absent for a device that doesn't number them). */
-export type SocketSyncState = { v: number; role: string; n?: number };
+export type SyncLimits = { deltaRows: number; deltaSize: number; catchUpRows: number };
 
-/** The attachment fields this module reads; the rest (presence, say) is kept as it is. `sync` is null once the socket stopped being synced. */
-type SyncAttachment<C> = { socketId: string; caller: C; path?: string; sync?: SocketSyncState | null };
+/**
+ * A synced socket's state, in its attachment: the version sent up to, the
+ * role its copy was built for, the number of its last `sync` (absent for a
+ * device that doesn't number them) and whether it was offered a `check`.
+ */
+export type SocketSyncState = { v: number; role: string; n?: number; check?: true };
+
+/** The attachment fields this module reads; the rest (presence, say) is kept as it is. `sync` is null once the socket stopped being synced, and `unsent` names the message that last failed, until it gets through. */
+type SyncAttachment<C> = { socketId: string; caller: C; path?: string; sync?: SocketSyncState | null; unsent?: string };
+
+/** What a `SocketSync` has done since the object woke, for a host to add to its metrics. */
+export type SyncCounters = {
+  /** `sync`s answered, on sockets and over HTTP. */
+  syncs: number;
+  /** Devices sent to a snapshot. */
+  snapshots: number;
+  /** Lists of a whole table's visible IDs, and their text. */
+  lists: number;
+  listSize: number;
+  deltas: number;
+  deltaSize: number;
+  /** Rows read for devices, a row once per read. */
+  rowsRead: number;
+  /** Messages an open socket didn't take. */
+  unsent: number;
+  checks: number;
+};
 
 /** What a sync socket is sent. */
 export type SyncReply = SyncServerMessage | ErrorMessage;
@@ -92,7 +131,30 @@ export type SocketSyncHost<Sql, D extends Db<Sql>, C extends SyncIdentity> = {
   wireError: (error: unknown) => WireError;
   /** Reports a failure the device only hears as an error. Keep row data out of it. */
   report: (error: unknown, phase: string) => void;
+  /**
+   * The share of catch-ups, from 0 to 1, after which a device is offered a
+   * comparison of its replica with the rows here. Each reads every row the
+   * person may see. None when left out.
+   */
+  checks?: number;
+  /** Other limits than `MAX_DELTA_ROWS`, `MAX_DELTA_SIZE` and `MAX_CATCH_UP_ROWS`. */
+  limits?: Partial<SyncLimits>;
+  random?: () => number;
 };
+
+/** A message an open socket didn't take. It names the table, never the row. */
+export class UnsentMessageError extends Error {
+  constructor(
+    message: SyncReply,
+    readonly size: number,
+    /** Says which message it was, to tell when the same one fails again. */
+    readonly key: string,
+    cause: unknown,
+  ) {
+    super(`A ${message.t} of ${size} characters${tableOf(message)} couldn't be sent: ${cause instanceof Error ? cause.message : "unknown error"}`, { cause });
+    this.name = "UnsentMessageError";
+  }
+}
 
 /**
  * Where sync messages go: a socket, or one catch-up request (`catchUp`),
@@ -113,14 +175,19 @@ type Pass = {
   changes: Map<string, Map<string, ChangedRows>>;
   scopes: Map<string, Map<string, Map<string, Set<string>>>>;
   counts: Map<number, LogCount[]>;
+  /** For the roles that see whole tables: a table's changes, a delta's parts and a table's list, each read once. */
+  shared: { changes: Map<string, SyncTableChanges | null>; parts: Map<string, SyncTableChanges[][]>; lists: Map<string, VisibleIds> };
 };
 type LogCount = { version: number; n: number };
 
-const newPass = (): Pass => ({ callers: new Map(), changes: new Map(), scopes: new Map(), counts: new Map() });
+const newPass = (): Pass => ({ callers: new Map(), changes: new Map(), scopes: new Map(), counts: new Map(), shared: { changes: new Map(), parts: new Map(), lists: new Map() } });
 
 export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   readonly #host: SocketSyncHost<Sql, D, C>;
   readonly #source: SyncSource<Sql, D>;
+  readonly #limits: SyncLimits;
+  /** Since the object woke. */
+  readonly counters: SyncCounters = { syncs: 0, snapshots: 0, lists: 0, listSize: 0, deltas: 0, deltaSize: 0, rowsRead: 0, unsent: 0, checks: 0 };
   /** IDs of synced sockets; null after a wake until the attachments are read once. */
   #synced: Set<string> | null = null;
   #schemaVersion: string | null = null;
@@ -132,14 +199,19 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   constructor(host: SocketSyncHost<Sql, D, C>) {
     this.#host = host;
     this.#source = host.source;
+    this.#limits = { deltaRows: MAX_DELTA_ROWS, deltaSize: MAX_DELTA_SIZE, catchUpRows: MAX_CATCH_UP_ROWS, ...host.limits };
   }
 
-  /** A device's `sync` or `rows`. */
+  /** A device's `sync`, `rows` or `check`. */
   receive(ws: WebSocket, message: SyncClientMessage) {
     const attachment = attachmentOf<C>(ws);
     if (!attachment) return;
-    const peer = socketPeer<C>(ws, message.t === "sync" ? message.n : attachment.sync?.n);
-    this.#guarded(peer, message.t, () => (message.t === "sync" ? this.#sync(peer, attachment, message) : this.#rows(peer, attachment, message)));
+    const peer = this.#peer(ws, message.t === "sync" ? message.n : attachment.sync?.n, attachment.unsent);
+    this.#guarded(peer, message.t, () => {
+      if (message.t === "sync") this.#sync(peer, attachment, message);
+      else if (message.t === "rows") this.#rows(peer, attachment, message);
+      else this.#check(peer, attachment);
+    });
   }
 
   /**
@@ -154,7 +226,10 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     let attachment: SyncAttachment<C> = { socketId: "catch-up", caller, path };
     const peer: Peer<C> = {
       socket: false,
-      send: (sent) => messages.push(sent),
+      send: (sent) => {
+        this.#count(sent, 0);
+        messages.push(sent);
+      },
       attachment: () => attachment,
       store: (stored) => {
         attachment = stored;
@@ -191,7 +266,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
         this.#host.closeExpired(ws);
         continue;
       }
-      const peer = socketPeer<C>(ws, attachment.sync.n);
+      const peer = this.#peer(ws, attachment.sync.n, attachment.unsent);
       this.#guarded(peer, "delta", () => {
         const caller = this.#callerOf(attachment.caller, pass);
         if (!caller || caller.role !== attachment.sync!.role) return this.#replace(peer, attachment, caller);
@@ -214,7 +289,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
         continue;
       }
       const { v, n } = attachment.sync;
-      socketPeer<C>(ws, n).send({ t: "delta", from: v, to: v, tables: [], applied: [], changed });
+      const peer = this.#peer(ws, n, attachment.unsent);
+      this.#guarded(peer, "notice", () => peer.send({ t: "delta", from: v, to: v, tables: [], applied: [], changed }));
     }
   }
 
@@ -244,11 +320,21 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     try {
       run();
     } catch (error) {
+      if (error instanceof UnsentMessageError) return this.#unsent(peer, phase, error);
       const wire = this.#wireError(error);
       if (wire.code === "internal") this.#host.report(error, `sync.${phase}`);
       this.#unsync(peer);
       peer.send({ t: "error", error: wire });
     }
+  }
+
+  /** The socket wasn't sent what it is owed: its device asks again. The same message failing twice would fail for ever. */
+  #unsent(peer: Peer<C>, phase: string, error: UnsentMessageError) {
+    this.counters.unsent++;
+    this.#host.report(error, `sync.${phase}`);
+    const again = peer.attachment()?.unsent === error.key;
+    this.#unsync(peer, error.key);
+    peer.send({ t: "error", error: { code: again ? "too_large" : "internal" } });
   }
 
   #wireError(error: unknown): WireError {
@@ -259,6 +345,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
 
   #sync(peer: Peer<C>, attachment: SyncAttachment<C>, message: Extract<SyncClientMessage, { t: "sync" }>) {
     this.#unsync(peer);
+    this.counters.syncs++;
     if (message.protocol < MIN_SYNC_PROTOCOL) return peer.send({ t: "reload" });
     // A device newer than this object, during a deploy: it tries again later.
     if (message.protocol > SYNC_PROTOCOL) return peer.send({ t: "error", error: { code: "unavailable" } });
@@ -270,6 +357,36 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       return peer.send(this.#snapshot(attachment, caller.role));
     }
     this.#catchUp(peer, caller, message.version, new Set(this.#unloggedDependencies().keys()), newPass(), true);
+    if (peer.socket && (this.#host.checks ?? 0) > (this.#host.random ?? Math.random)()) this.#offerCheck(peer);
+  }
+
+  #offerCheck(peer: Peer<C>) {
+    const attachment = peer.attachment();
+    if (!attachment?.sync) return;
+    try {
+      peer.store({ ...attachment, sync: { ...attachment.sync, check: true } } satisfies SyncAttachment<C>);
+    } catch {
+      return;
+    }
+    peer.send({ t: "checks" });
+  }
+
+  /** The device took the offer: what it should hold now, after anything committed since its last delta. */
+  #check(peer: Peer<C>, attachment: SyncAttachment<C>) {
+    // Not offered, or answered: it reads every row the person may see, so once.
+    if (!attachment.sync?.check) return;
+    const { check: _offered, ...sync } = attachment.sync;
+    peer.store({ ...attachment, sync } satisfies SyncAttachment<C>);
+    const caller = this.#callerOf(attachment.caller);
+    if (!caller || caller.role !== sync.role) return this.#replace(peer, attachment, caller);
+    this.#catchUp(peer, caller, sync.v, new Set(), newPass(), false);
+    const { version } = syncState(this.#source.sql);
+    const tables = [...heldTables(this.#source.rules, caller.role)].map((table) => {
+      const { columns, ids, rows } = this.#read(caller, table);
+      return { table, columns, ...checksumOf(ids, rows) };
+    });
+    this.counters.checks++;
+    peer.send({ t: "check", version, tables });
   }
 
   /** The rows a device lacks after `visible`, as deltas at the current version. IDs it may not hold come back as removals. */
@@ -283,7 +400,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     this.#catchUp(peer, caller, attachment.sync.v, new Set(), newPass(), false);
     let found;
     try {
-      found = visibleRows(this.#source, caller, message.table, { ids: message.ids });
+      found = this.#read(caller, message.table, message.ids);
     } catch (error) {
       return peer.send({ t: "error", error: this.#wireError(error) });
     }
@@ -293,7 +410,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       upsert: { columns: found.columns, ids: found.ids, rows: found.rows },
       remove: message.ids.filter((id) => !shown.has(id)),
     };
-    for (const tables of split([change], MAX_DELTA_ROWS)) peer.send({ t: "delta", from: found.version, to: found.version, tables, applied: [] });
+    for (const tables of this.#split([change])) peer.send({ t: "delta", from: found.version, to: found.version, tables, applied: [] });
   }
 
   // ---- Catching up ----------------------------------------------------------
@@ -303,9 +420,10 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
    * then `visible` for each table whose `dependsOn` was written (`unlogged`
    * adds dependencies without a change log); an `own()` dependency counts
    * only when some of its written rows were the caller's. When the log no longer reaches
-   * `from`, or a device's catch-up (`onSync`) is longer than
+   * `from`, or a device's catch-up (`onSync`) has more rows than
    * `MAX_CATCH_UP_ROWS`, it sends `visible` for every table the role holds
-   * instead. A device's catch-up always ends at the current version, with
+   * instead. One with more entries than that and fewer rows gets each row
+   * once, as it is now. A device's catch-up always ends at the current version, with
    * an empty delta when nothing changed. `changed`, after a commit: the
    * notice the pass's last delta carries, sent empty when no delta was.
    */
@@ -314,8 +432,9 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const { version } = syncState(sql);
     const held = heldTables(rules, caller.role);
     const counts = logReaches(sql, from) ? this.#counts(from, version, pass) : null;
-    if (!counts || (onSync && counts.reduce((total, count) => total + count.n, 0) > MAX_CATCH_UP_ROWS)) {
-      for (const table of held) peer.send(visibleMessage(visibleIds(this.#source, caller, table)));
+    const long = onSync && counts !== null && counts.reduce((total, count) => total + count.n, 0) > this.#limits.catchUpRows;
+    if (!counts || (long && countChangedRows(sql, from, version) > this.#limits.catchUpRows)) {
+      for (const table of held) peer.send(this.#list(caller, table, pass));
       // After the lists: a device that has nothing to ask for learns from it that this was all.
       peer.send({ t: "delta", from: version, to: version, tables: [], applied: [], ...(changed ? { changed } : {}) });
       return this.#keep(peer, { v: version, role: caller.role });
@@ -323,7 +442,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const written = new Set(unlogged);
     const mine = new Set<string>();
     const reconcile = new Set<string>();
-    const spans = ranges(counts, from, version, MAX_DELTA_ROWS);
+    const spans: [number, number][] = long ? [[from, version]] : ranges(counts, from, version, this.#limits.deltaRows);
     spans.forEach(([start, end], index) => {
       const changes = this.#changes(start, end, pass);
       for (const table of changes.keys()) {
@@ -337,7 +456,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     if (changed && spans.length === 0) peer.send({ t: "delta", from: version, to: version, tables: [], applied: [], changed });
     for (const table of tablesDependingOn(rules, written, mine)) reconcile.add(table);
     for (const table of held) {
-      if (reconcile.has(table)) peer.send(visibleMessage(visibleIds(this.#source, caller, table)));
+      if (reconcile.has(table)) peer.send(this.#list(caller, table, pass));
     }
     this.#keep(peer, { v: version, role: caller.role });
   }
@@ -362,12 +481,22 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   ): Set<string> {
     const tables: SyncTableChanges[] = [];
     const reconcile = new Set<string>();
+    const span = `${caller.role}\n${from}:${to}`;
+    /** Whether every table in it is the same for the whole role. */
+    let shared = true;
     for (const [table, { written, deleted }] of changes) {
       // A role that holds nothing of the table gets nothing of it, not even IDs.
       if (!held.has(table)) continue;
       const rule = this.#source.rules.tables.get(table)!;
       const role = rule.roles.get(caller.role)!;
-      const found = visibleRows(this.#source, caller, table, { ids: written });
+      const whole = seesWholeTable(rule, caller.role);
+      const key = `${span}\n${table}`;
+      const known = whole ? pass.shared.changes.get(key) : undefined;
+      if (known !== undefined) {
+        if (known) tables.push(known);
+        continue;
+      }
+      const found = this.#read(caller, table, written);
       const shown = new Set(found.ids);
       const gone = [...deleted, ...written.filter((id) => !shown.has(id))];
       let remove: string[] = [];
@@ -380,17 +509,43 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       } else if (gone.length) {
         reconcile.add(table);
       }
-      if (found.ids.length === 0 && remove.length === 0) continue;
-      tables.push({ table, upsert: { columns: found.columns, ids: found.ids, rows: found.rows }, remove });
+      const change = found.ids.length || remove.length ? { table, upsert: { columns: found.columns, ids: found.ids, rows: found.rows }, remove } : null;
+      if (whole) pass.shared.changes.set(key, change);
+      else shared = false;
+      if (change) tables.push(change);
     }
     const applied = appliedReceipts(this.#source.sql, caller.identity, from, to, Date.now());
-    const parts = split(tables, MAX_DELTA_ROWS);
+    const parts = (shared && pass.shared.parts.get(span)) || this.#split(tables);
+    if (shared) pass.shared.parts.set(span, parts);
     // A part after the first carries more rows of the same version (from = to); `applied` and `changed` come with the last.
     parts.forEach((part, index) => {
       const last = index === parts.length - 1;
       peer.send({ t: "delta", from: index === 0 ? from : to, to, tables: part, applied: last ? applied : [], ...(last && changed ? { changed } : {}) });
     });
     return reconcile;
+  }
+
+  #read(caller: SyncCaller, table: string, ids?: readonly string[]) {
+    const found = visibleRows(this.#source, caller, table, { ids });
+    this.counters.rowsRead += found.ids.length;
+    return found;
+  }
+
+  /** A table's visible rows by ID and version. */
+  #list(caller: SyncCaller, table: string, pass: Pass): SyncReply {
+    const whole = seesWholeTable(this.#source.rules.tables.get(table)!, caller.role);
+    const key = `${caller.role}\n${table}`;
+    let list = whole ? pass.shared.lists.get(key) : undefined;
+    if (!list) {
+      list = visibleIds(this.#source, caller, table);
+      this.counters.rowsRead += list.rows.length;
+      if (whole) pass.shared.lists.set(key, list);
+    }
+    return { t: "visible", version: list.version, table, rows: list.rows };
+  }
+
+  #split(tables: readonly SyncTableChanges[]): SyncTableChanges[][] {
+    return split(tables, this.#limits.deltaRows, this.#limits.deltaSize);
   }
 
   /** The tables some rule depends on with `own()`. */
@@ -441,6 +596,43 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   }
 
   // ---- Sockets and callers --------------------------------------------------
+
+  #peer(ws: WebSocket, n: number | undefined, failed: string | undefined): Peer<C> {
+    return {
+      socket: true,
+      n,
+      send: (message) => {
+        const text = encode(n === undefined || message.t === "error" || message.t === "reload" ? message : { ...message, n });
+        try {
+          ws.send(text);
+        } catch (cause) {
+          // Closed: its close handler forgets it.
+          if (ws.readyState === CLOSING || ws.readyState === CLOSED) return;
+          if (message.t !== "error" && message.t !== "reload") throw new UnsentMessageError(message, text.length, keyOf(message), cause);
+          // Not even that it isn't synced can be said: a new socket starts over.
+          return closeUnsent(ws);
+        }
+        this.#count(message, text.length);
+        if (failed !== undefined && keyOf(message) === failed) {
+          failed = undefined;
+          const { unsent: _, ...rest } = attachmentOf<C>(ws)!;
+          ws.serializeAttachment(rest);
+        }
+      },
+      attachment: () => attachmentOf<C>(ws),
+      store: (attachment) => ws.serializeAttachment(attachment),
+    };
+  }
+
+  #count(message: SyncReply, size: number) {
+    if (message.t === "delta") {
+      this.counters.deltas++;
+      this.counters.deltaSize += size;
+    } else if (message.t === "visible") {
+      this.counters.lists++;
+      this.counters.listSize += size;
+    } else if (message.t === "snapshot") this.counters.snapshots++;
+  }
 
   #callerOf(caller: C, pass?: Pass): SyncCaller | null {
     const cached = pass?.callers.get(caller.identity);
@@ -493,7 +685,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   #keep(peer: Peer<C>, { v, role }: { v: number; role: string }) {
     const attachment = peer.attachment();
     if (!attachment) return;
-    const state: SocketSyncState = { v, role, ...(peer.n === undefined ? {} : { n: peer.n }) };
+    const state: SocketSyncState = { v, role, ...(peer.n === undefined ? {} : { n: peer.n }), ...(attachment.sync?.check ? { check: true } : {}) };
     // A request keeps nothing after its answer; only a socket gets later deltas.
     if (peer.socket) (this.#synced ??= this.#scan()).add(attachment.socketId);
     if (attachment.sync?.v === v && attachment.sync.role === role && attachment.sync.n === peer.n) return;
@@ -504,13 +696,14 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     }
   }
 
-  #unsync(peer: Peer<C>) {
+  /** Stops the socket's deltas. `unsent`: the message that failed, to know it by. */
+  #unsync(peer: Peer<C>, unsent?: string) {
     const attachment = peer.attachment();
     if (!attachment) return;
     this.#synced?.delete(attachment.socketId);
-    if (!attachment.sync) return;
+    if (!attachment.sync && unsent === undefined) return;
     try {
-      peer.store({ ...attachment, sync: null } satisfies SyncAttachment<C>);
+      peer.store({ ...attachment, sync: null, ...(unsent === undefined ? {} : { unsent }) } satisfies SyncAttachment<C>);
     } catch {
       // Closed.
     }
@@ -578,46 +771,99 @@ export function ranges(counts: readonly LogCount[], from: number, to: number, ma
   return found;
 }
 
-/** Splits table changes into parts of at most `max` rows (upserts and removals); always at least one part. */
-export function split(tables: readonly SyncTableChanges[], max: number): SyncTableChanges[][] {
+/**
+ * Splits table changes into parts of at most `max` rows (upserts and
+ * removals) and about `maxSize` characters; always at least one part, and a
+ * larger row in a part of its own.
+ */
+export function split(tables: readonly SyncTableChanges[], max: number, maxSize = Number.POSITIVE_INFINITY): SyncTableChanges[][] {
   const parts: SyncTableChanges[][] = [];
   let part: SyncTableChanges[] = [];
+  let count = 0;
   let size = 0;
+  /** Whether a row of this size starts a new part. */
+  const next = (row: number) => {
+    const full = count > 0 && (count >= max || size + row > maxSize);
+    count = full ? 1 : count + 1;
+    size = full ? row : size + row;
+    return full;
+  };
   for (const change of tables) {
+    const { columns, ids, rows } = change.upsert;
     let upserted = 0;
     let removed = 0;
-    while (upserted < change.upsert.ids.length || removed < change.remove.length) {
-      if (size >= max) {
-        parts.push(part);
-        part = [];
-        size = 0;
-      }
-      const room = max - size;
-      const ids = change.upsert.ids.slice(upserted, upserted + room);
-      const rows = change.upsert.rows.slice(upserted, upserted + room);
-      const remove = change.remove.slice(removed, removed + room - ids.length);
-      upserted += ids.length;
-      removed += remove.length;
-      part.push({ table: change.table, upsert: { columns: change.upsert.columns, ids, rows }, remove });
-      size += ids.length + remove.length;
-    }
+    /** The rows of the change up to these, less those in earlier parts. */
+    const close = (upsertedTo: number, removedTo: number) => {
+      if (upsertedTo === upserted && removedTo === removed) return;
+      const whole = upsertedTo - upserted === ids.length && removedTo - removed === change.remove.length;
+      const upsert = { columns, ids: ids.slice(upserted, upsertedTo), rows: rows.slice(upserted, upsertedTo) };
+      part.push(whole ? change : { table: change.table, upsert, remove: change.remove.slice(removed, removedTo) });
+      upserted = upsertedTo;
+      removed = removedTo;
+    };
+    const startPart = (upsertedTo: number, removedTo: number) => {
+      close(upsertedTo, removedTo);
+      parts.push(part);
+      part = [];
+    };
+    ids.forEach((id, index) => {
+      if (next(sizeOf(id) + (rows[index] ?? []).reduce<number>((total, value) => total + sizeOf(value), 0))) startPart(index, 0);
+    });
+    change.remove.forEach((id, index) => {
+      if (next(sizeOf(id))) startPart(ids.length, index);
+    });
+    close(ids.length, change.remove.length);
   }
   if (part.length || parts.length === 0) parts.push(part);
   return parts;
 }
 
-function visibleMessage({ table, version, rows }: VisibleIds): SyncReply {
-  return { t: "visible", version, table, rows };
+/** About how much text a value is in a message; escapes and other characters than ASCII make it more. */
+const sizeOf = (value: Json) => (typeof value === "string" ? value.length + 3 : 12);
+
+/** The text of a table's changes or list, for the sockets it goes to unchanged. */
+const texts = new WeakMap<object, string>();
+
+function textOf(value: object): string {
+  let text = texts.get(value);
+  if (text === undefined) {
+    text = JSON.stringify(value);
+    texts.set(value, text);
+  }
+  return text;
 }
 
-function socketPeer<C>(ws: WebSocket, n: number | undefined): Peer<C> {
-  return {
-    socket: true,
-    n,
-    send: (message) => send(ws, n === undefined || message.t === "error" || message.t === "reload" ? message : { ...message, n }),
-    attachment: () => attachmentOf<C>(ws),
-    store: (attachment) => ws.serializeAttachment(attachment),
-  };
+/** The message as `JSON.stringify` writes it, its rows written out once per pass. */
+function encode(message: SyncReply): string {
+  if (message.t !== "delta" && message.t !== "visible") return JSON.stringify(message);
+  const rows = message.t === "delta" ? `[${message.tables.map(textOf).join(",")}]` : textOf(message.rows);
+  const fields = Object.entries(message).flatMap(([key, value]) => {
+    if (value === undefined) return [];
+    return `${JSON.stringify(key)}:${key === "tables" || key === "rows" ? rows : JSON.stringify(value)}`;
+  });
+  return `{${fields.join(",")}}`;
+}
+
+const tableOf = (message: SyncReply) =>
+  message.t === "visible" ? ` of ${message.table}` : message.t === "delta" && message.tables[0] ? ` of ${message.tables[0].table}` : "";
+
+/** Which message it is, short enough for an attachment. */
+function keyOf(message: SyncReply): string {
+  const [change] = message.t === "delta" ? message.tables : [];
+  const id = change ? (change.upsert.ids[0] ?? change.remove[0] ?? "") : "";
+  return `${message.t}${tableOf(message)} ${id.slice(0, 200)}`;
+}
+
+/** `WebSocket.readyState`s. */
+const CLOSING = 2;
+const CLOSED = 3;
+
+function closeUnsent(ws: WebSocket) {
+  try {
+    ws.close(1011, "send failed");
+  } catch {
+    // Closed after all.
+  }
 }
 
 function attachmentOf<C>(ws: WebSocket): SyncAttachment<C> | null {
@@ -625,13 +871,5 @@ function attachmentOf<C>(ws: WebSocket): SyncAttachment<C> | null {
     return ws.deserializeAttachment() as SyncAttachment<C> | null;
   } catch {
     return null;
-  }
-}
-
-function send(ws: WebSocket, message: SyncReply) {
-  try {
-    ws.send(JSON.stringify(message));
-  } catch {
-    // The socket closed; its close handler forgets it.
   }
 }

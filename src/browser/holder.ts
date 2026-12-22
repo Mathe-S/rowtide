@@ -70,7 +70,8 @@ export type SnapshotOutcome =
 /**
  * `writes`: the hub's writes waiting for the object, run again in the copy
  * once it opens. `adopt`: the link's first opening, so the writes the copy
- * saved are taken up too, as `caller`, but for those made before `oldest`.
+ * saved are taken up too, as `caller`, but for those made before `oldest`
+ * or larger than `maxBytes`.
  */
 export type OpenArgs<Caller = unknown> = {
   person: string;
@@ -79,6 +80,7 @@ export type OpenArgs<Caller = unknown> = {
   writes?: CopyWrite<Caller>[];
   adopt?: boolean;
   oldest?: number;
+  maxBytes?: number;
   caller?: Caller | null;
 };
 export type ForgetArgs = CopyArgs & { ids: string[] };
@@ -112,7 +114,7 @@ export class CopyHolder<Caller> {
     return { saved: store.saved, fallback: store.saved ? null : (store.fallback ?? "the private file system stayed busy") };
   }
 
-  async open({ person, object, mode, writes = [], adopt, oldest, caller }: OpenArgs<Caller>): Promise<OpenedCopy<Caller>> {
+  async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, caller }: OpenArgs<Caller>): Promise<OpenedCopy<Caller>> {
     const store = await this.#store(mode);
     // Without device code (it failed to load), the writes wait with no effect in the copy.
     const runner = await this.#runner(object.kind).catch(() => null);
@@ -127,7 +129,7 @@ export class CopyHolder<Caller> {
       },
     });
     // Leftover undo entries first, then the hub's writes, all before anything can read the copy.
-    const listed = this.#writesOf(copy).replace(runner, writes, { adopt, oldest, caller });
+    const listed = this.#writesOf(copy).replace(runner, writes, { adopt, oldest, maxBytes, caller });
     let id = this.#ids.get(copy);
     if (id === undefined || copy.closed) {
       id = this.#next++;
@@ -163,10 +165,11 @@ export class CopyHolder<Caller> {
   }
 
   /** Every message waiting for the copy, in one rebase with the instant writes. */
-  async drain({ id, items }: DrainArgs): Promise<DrainResult> {
+  async drain({ id, items }: DrainArgs): Promise<DrainResult & { whole: boolean }> {
     const runner = await this.#runnerOf(this.#copy(id));
     const copy = this.#copy(id);
-    return this.#writesOf(copy).drain(runner, items);
+    const result = this.#writesOf(copy).drain(runner, items);
+    return { ...result, whole: copy.whole };
   }
 
   /** Runs a new instant write in the copy. The hub decides whether it is local before calling. */

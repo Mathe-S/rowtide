@@ -75,8 +75,8 @@ WebKit and Firefox. A nightly run simulates for an hour on new seeds.
 server code in one process, under a clock, timers, random IDs and a network
 of its own: they stand in for the globals, so the engine's source knows
 nothing of it. A seed decides who writes what, and which faults happen:
-dropped and silent connections, closed tabs and browsers, failing disks, a
-server that sleeps, is pruned, wiped or restored, expired tokens, changed
+dropped and silent connections, closed tabs and browsers, failing disks, messages
+too large to send, a server that sleeps, is pruned, wiped or restored, expired tokens, changed
 roles. It checks that:
 
 - a replica that says it is current holds exactly the rows its person may

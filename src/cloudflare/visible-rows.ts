@@ -57,6 +57,12 @@ function ruleOf<Sql, Db>(rules: VisibilityRules<Sql, Db>, table: string) {
   return rule;
 }
 
+/** Whether everyone of the role sees the same rows and values: all rows, nothing masked and no history, each of which may ask who it is. */
+export function seesWholeTable(rule: TableRule<unknown, unknown, unknown>, role: string): boolean {
+  const entry = rule.roles.get(role);
+  return entry !== undefined && entry.rows === all && !entry.scoped && entry.masked.size === 0 && !rule.history;
+}
+
 /** The WHERE conditions for the caller, or null when their role may hold none of the table. */
 function conditions<Sql, Db>(
   { sql, raw }: SqlBuilder<Sql>,
@@ -88,17 +94,42 @@ function select<Sql>(
   rule: TableRule<Sql, unknown, unknown>,
   columns: readonly string[],
   where: Sql[],
-  ids?: readonly string[],
+  among?: { ids: readonly string[]; key: string | null },
   masked?: ReadonlyMap<string, Sql>,
 ): Sql {
   const table = quote(rule.name);
   const id = rowIdSql(rule.key, `${table}.`);
   const all = [...where];
-  if (ids) all.push(sql`${raw(id)} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`);
+  if (among) {
+    const ids = JSON.stringify(among.ids);
+    // The key first, which its index finds: the row ID, an expression over it, would read every row.
+    if (among.key) all.push(sql`${raw(among.key)}${ids}))`);
+    all.push(sql`${raw(id)} IN (SELECT value FROM json_each(${ids}))`);
+  }
   const list = join([raw(id), ...columns.map((column) => masked?.get(column) ?? raw(`${table}.${quote(column)}`))], raw(", "));
   const order = rule.key.map((column) => `${table}.${quote(column)}`).join(", ");
   const filter = all.length ? sql` WHERE ${and(...all)}` : sql``;
   return sql`SELECT ${list} FROM ${raw(table)}${filter} ORDER BY ${raw(order)}`;
+}
+
+/** The start of a condition on the key's own columns for rows with these IDs, up to their JSON, or null when only the row ID can tell. */
+function keyAmong(storage: SqlStorage, { name, key }: { name: string; key: readonly string[] }, ids: readonly string[]): string | null {
+  const columns = key.map((column) => `${quote(name)}.${quote(column)}`);
+  if (key.length === 1) {
+    // An ID is text; an INTEGER or TEXT column compares it as its own values, another might not.
+    const [column] = storage.exec<{ type: string }>("SELECT type FROM pragma_table_info(?) WHERE name = ?", name, key[0]!).toArray();
+    return column && /INT|CHAR|CLOB|TEXT/i.test(column.type) ? `${columns[0]} IN (SELECT value FROM json_each(` : null;
+  }
+  // Null equals nothing, and a fraction may not survive its JSON.
+  const plain = ids.every((id) => {
+    try {
+      const parts: unknown = JSON.parse(id);
+      return Array.isArray(parts) && parts.length === key.length && parts.every((part) => typeof part === "string" || Number.isSafeInteger(part));
+    } catch {
+      return false;
+    }
+  });
+  return plain ? `(${columns.join(", ")}) IN (SELECT ${key.map((_, at) => `json_extract(value, '$[${at}]')`).join(", ")} FROM json_each(` : null;
 }
 
 function toJson(value: unknown, table: string): Json {
@@ -122,7 +153,8 @@ export function visibleRows<Sql, Db extends AnyDb<Sql>>(
   const { version } = syncState(storage);
   const visible = caller ? conditions(build, rule, caller, db) : null;
   if (!visible || options.ids?.length === 0) return { table, version, columns: visible ? [...visible.columns] : [], ids: [], rows: [] };
-  const found = db.values<unknown[]>(select(build, rule, visible.columns, visible.where, options.ids, visible.masked));
+  const among = options.ids && { ids: options.ids, key: keyAmong(storage, rule, options.ids) };
+  const found = db.values<unknown[]>(select(build, rule, visible.columns, visible.where, among, visible.masked));
   return {
     table,
     version,

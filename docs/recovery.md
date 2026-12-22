@@ -17,6 +17,8 @@ and where to look when a replica doesn't behave.
   - `retrying`: the socket dropped, or the server asked to try later.
   - `stalled`: the replica may be behind without knowing it; reads and
     writes go to the server.
+  - `too-large`: stopped, because the server couldn't send the replica a
+    row ([below](#a-message-too-large-to-send)).
   - `forbidden`, `schema-mismatch`, `reload`, `signed-out`: stopped.
 - **The tab's state** (`DeviceSyncState`), from `DeviceSync.subscribe` or
   `useSyncState`: `status` (`starting`, `ready`, `waiting`, `elsewhere`,
@@ -32,7 +34,13 @@ and where to look when a replica doesn't behave.
 - **Inspection.** `DeviceCopyHandle.inspect()` returns the replica's label,
   version, saved version, rows per table, the writes its undo log holds, and
   the link's state (`link`): sockets opened, whether one is open, holder
-  generation, waiting write IDs and `lost`.
+  generation, waiting write IDs, `lost`, and `counters` since the hub
+  started: syncs, messages that didn't follow on, snapshots, resets,
+  failures, checks and mismatches.
+- **The server's counters.** `SocketSync.counters` counts since the object
+  woke: syncs, snapshots, lists and deltas with their size in characters,
+  rows read for devices, messages that couldn't be sent, and checks. Add
+  them to your own metrics.
 
 ## What Rowtide recovers from
 
@@ -74,7 +82,7 @@ if no tab can give it one, the replica answers `not-ready` until one can.
 The server keeps the change log for its catch-up window
 (`CATCH_UP_WINDOW_MS`, seven days, pruned by `pruneChanges` on the host's
 schedule). When the log no longer reaches the replica's version, or the
-catch-up would replay more than 5,000 logged rows (`MAX_CATCH_UP_ROWS`), the
+catch-up would replay more than 5,000 different rows (`MAX_CATCH_UP_ROWS`), the
 server sends a `visible` list for every table the role holds instead of
 deltas. The replica asks for the rows it lacks or holds older (`rows`) and
 drops the IDs not listed. No snapshot is needed.
@@ -82,6 +90,34 @@ drops the IDs not listed. No snapshot is needed.
 A full snapshot comes when the replica has none yet, when its label (schema
 version and role) differs from the caller's now, or when its version is
 ahead of the server's (the server's data was reset).
+
+### A message too large to send
+
+A commit's rows go out in deltas of at most 500 rows or about 256 KB
+(`MAX_DELTA_ROWS`, `MAX_DELTA_SIZE`, `SocketSyncHost.limits`). One row larger
+than that travels alone. When the socket doesn't take a message, it doesn't
+count as sent: `report` hears an `UnsentMessageError` with the table and the
+size, never the row, and the device asks again from what it has. When the
+same message fails twice in a row, the server answers `too_large` and the
+replica stops in the phase `too-large` instead of asking for ever. It keeps
+its rows and tries again after ten minutes, since the row may have shrunk.
+Read from the server until then.
+
+### A replica that differs from the server
+
+Nothing above should leave a replica that says it is `current` with rows
+that differ from the server's. To find out if one ever does, set
+`SocketSyncHost.checks` to a share from 0 to 1. After that share of
+catch-ups the server offers the device a check: once every row the device
+asked for has come, it asks for the count and a checksum of each table its
+role may hold, and compares them with its own rows, without its waiting
+writes. Each check reads every row the person may see, so start low (0.01).
+
+`DeviceSyncOptions.onChecked(object, { version, mismatches })` hears each
+result. A mismatch names the table and how many rows each side holds, and
+nothing about the rows; report it, and open an issue. The replica is then
+fetched whole. If the next check finds a difference too, the hub leaves it:
+the two sides read the table differently, which another fetch won't mend.
 
 ### A schema change
 
@@ -180,7 +216,7 @@ receipts long enough. See
 
 A saved replica holds them. The next visit that opens the object runs them
 again in the replica, sends them under their first IDs, and reports any that
-the server refused or that were too old to send as late outcomes. See
+the server refused or that were too old or too large to send as late outcomes. See
 [writes](./writes.md#writes-that-outlive-the-browser).
 
 ## Troubleshooting
@@ -191,6 +227,8 @@ the server refused or that were too old to send as late outcomes. See
 | Queries answer `local: false` | `not-ready`: no snapshot yet, rows still out, no holder, or no token. `unruled`: the query read a table with no rule for the role. `history`: it read history rows. `no-method`: the device code has no such query. `unavailable`: stalled or failed. | The `reason`. The rules for each table the query reads. The replica's phase. |
 | Writes answer `not-ready` | The tab isn't `ready`, the replica has no snapshot, a snapshot is downloading, the replica is `stalled`, or no tab can give the hub a token (offline, once the last one is about to expire). | `DeviceSyncState.status` and the replica's phase. What `getToken` does without a connection. Send a confirmed write meanwhile. |
 | Writes answer `lost` | With the socket down: 1,000 writes already wait in a saved replica (`savedWrites.maxWaiting`), or, in a memory one, 200 writes or two minutes have passed. | Why the socket is down. `inspect()` shows the waiting IDs. |
+| Writes answer `too-large` | The write's message is over `HubApp.maxWriteBytes`. | What the arguments hold. Send it over HTTP, or store the large part elsewhere ([limits](./writes.md#limits)). |
+| A replica stops in `too-large` | A row is larger than the server's socket takes. | The table and size in the server's `report`. Keep large values out of ruled tables, or out of the columns a role is sent. |
 | A second tab stays `waiting` or `elsewhere` | Another tab holds the replicas. `elsewhere`: no `SharedWorker`, so only the holding tab reads replicas. A long `waiting`: the holding tab's worker is starting or failed, or a tab of another build holds them and [didn't let go](./limitations.md#upgrades-and-deploys). | `useHeldTooLong(state.status, ms)`, then read from the server. |
 | A write settled as `unavailable`, and its rows are on the server | The link stopped or closed, or the tab stopped, while the write waited. The server had it, or the hub sent it later. | [How a write ends](./writes.md#how-a-write-ends). |
 | A write made offline is gone, though the browser stayed open | A memory replica's object was closed for over two minutes with the write waiting: its tab heard `unavailable` and the write was dropped. | `saved` in the tab's state. Keep the handle open until its writes settle ([limits](./writes.md#limits)). |

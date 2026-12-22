@@ -12,6 +12,7 @@ import {
   restartVersions,
   SocketSync,
   syncState,
+  UnsentMessageError,
   writeTooOld,
 } from "../../src/cloudflare/index.ts";
 import { CATCH_UP_WINDOW_MS, parseSyncClientMessage } from "../../src/core/index.ts";
@@ -38,6 +39,8 @@ export class SimObject {
   sockets = new Set();
   /** How often each write ran, in the rows as they are now. */
   ran = new Map();
+  /** Every write that ever ran, also in rows that are gone (a wipe, a restore). */
+  everRan = new Set();
   /** Writes refused because their receipts may be gone: they may have run. */
   tooOld = new Set();
   /** What went wrong, for the run to end with. */
@@ -49,17 +52,24 @@ export class SimObject {
   #asked = new Map();
   #visible = new Map();
   #sockets = 0;
+  #messages = 0;
   /** Rises when the rows change without a new version (a restore, a wipe). */
   life = 0;
   /** What was asked of the object, in order, and what it sent for each: for a real one to answer the same (trace.mjs). */
   trace = [];
 
-  constructor(world, sqlite3, { skew = 0, numbers = true, counts }) {
+  constructor(world, sqlite3, { skew = 0, numbers = true, limits, checks = 0, unsent = [], counts }) {
     this.world = world;
     this.sqlite3 = sqlite3;
     this.skew = skew;
     /** Off for an object of a build that doesn't number what it sends. */
     this.numbers = numbers;
+    /** What a delta and a catch-up may hold, small enough for a run to reach. */
+    this.limits = limits;
+    this.checks = checks;
+    /** Which of the messages sent, counted from the first, the socket doesn't take; the same row isn't refused twice, which stops a replica. */
+    this.unsent = new Set(unsent);
+    this.refusedOnce = new Set();
     this.counts = counts;
     this.path = `/live/${definition.kind}/home`;
     this.#open(null);
@@ -110,7 +120,10 @@ export class SimObject {
         isExpired: (caller) => this.#expired(caller),
         closeExpired: (ws) => ws.end(CLOSE_TOKEN_EXPIRED, "token expired"),
         wireError: (error) => ({ code: error?.code ?? "internal" }),
-        report: (error, phase) => this.problems.push(["object", `${phase}: ${error?.stack ?? error}`]),
+        checks: this.checks,
+        random: () => 0,
+        limits: this.limits,
+        report: (error, phase) => error instanceof UnsentMessageError || this.problems.push(["object", `${phase}: ${error?.stack ?? error}`]),
       });
     });
   }
@@ -166,6 +179,7 @@ export class SimObject {
         return { error: { code: error instanceof Refusal ? error.code : "conflict" } };
       }
       this.ran.set(id, (this.ran.get(id) ?? 0) + 1);
+      this.everRan.add(id);
       if (this.ran.get(id) > 1) this.problems.push(["ran-twice", `${name} ${id} ran ${this.ran.get(id)} times`]);
       this.#committed(done.version, [...tracked.written]);
       return done;
@@ -257,12 +271,22 @@ export class SimObject {
       const caller = this.#tokenCaller(protocols.find((protocol) => protocol.startsWith(TOKEN_PROTOCOL_PREFIX))?.slice(TOKEN_PROTOCOL_PREFIX.length));
       if (!caller) return null;
       let attachment = null;
+      const object = this;
       const ws = {
         tag: `socket-${++this.#sockets}`,
         send: (data) => {
           if (!this.sockets.has(ws)) throw new Error("The socket is closed");
           if (data === PONG) return down(data);
           const message = JSON.parse(data);
+          if (["delta", "visible"].includes(message.t) && this.unsent.has(++this.#messages)) {
+            const [change] = message.tables ?? [message];
+            const same = `${message.t} ${change?.table} ${change?.upsert?.ids[0] ?? change?.remove?.[0]}`;
+            if (!this.refusedOnce.has(same)) {
+              this.refusedOnce.add(same);
+              this.counts.unsent++;
+              throw new Error("The message is too large (simulated)");
+            }
+          }
           this.#check(attachment.caller, message);
           this.trace.at(-1).sent.push([ws.tag, data]);
           if (this.numbers) return down(data);
@@ -273,6 +297,10 @@ export class SimObject {
           attachment = structuredClone(value);
         },
         deserializeAttachment: () => structuredClone(attachment),
+        get readyState() {
+          return object.sockets.has(ws) ? 1 : 3;
+        },
+        close: (code, reason) => ws.end(code, reason),
         end: (code, reason) => {
           if (!this.sockets.delete(ws)) return;
           this.sync?.forget(ws.tag);

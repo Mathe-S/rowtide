@@ -23,6 +23,8 @@
  * build), and a `sync`'s catch-up names nothing.
  */
 
+import { checksumOf } from "../../../src/core/index.ts";
+
 export const FAKE_COLUMNS = ["id", "owner", "body", "archived"];
 const FAKE_SCHEMA = "2.00000000000000aa";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -65,6 +67,9 @@ export class FakeObject {
   namesChanges = true;
   /** What it sends carries the number of the `sync` it answers; off for an object of an older build. */
   numbersSyncs = true;
+  /** Offers each `sync` a check of its rows and answers it from `cards`; `misread` answers as if the table held another row. */
+  checks = false;
+  misread = false;
 
   constructor(kind, name, cards = []) {
     this.kind = kind;
@@ -126,6 +131,14 @@ export class FakeObject {
         applied: [],
       });
     }
+    if (message.t === "check") {
+      const rows = [...this.cards.values(), ...(this.misread ? [["other", null, "", 0]] : [])];
+      return this.#sync(connection, {
+        t: "check",
+        version: this.version,
+        tables: [{ table: "cards", columns: FAKE_COLUMNS, ...checksumOf(rows.map((row) => String(row[0])), rows) }],
+      });
+    }
     if (message.t !== "sync") return;
     connection.synced = null;
     connection.n = message.n;
@@ -135,6 +148,7 @@ export class FakeObject {
       return answer.t === "error" ? connection.send(answer) : this.#sync(connection, answer);
     }
     this.#answerSync(connection, message);
+    if (this.checks && connection.synced !== null) this.#sync(connection, { t: "checks" });
   }
 
   /** What a catch-up request gets: the messages a socket's `sync` would, keeping nothing. */

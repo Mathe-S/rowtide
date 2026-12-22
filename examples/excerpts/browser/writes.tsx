@@ -12,6 +12,7 @@ export function limits(rest: Omit<HubApp<Caller>, "savedWrites">): HubApp<Caller
     ...rest,
     // #endhide
     savedWrites: { maxAgeMs: 7 * 24 * 60 * 60_000, maxWaiting: 1_000 },
+  maxWriteBytes: 512 * 1024,
   };
   // #endregion
   return app;
@@ -25,7 +26,7 @@ export function LateWrites({ handle }: { handle: DeviceCopyHandle | null }) {
     <section>
       {outcomes.map(({ id, method, madeAt, outcome, error }) => (
         <p key={id}>
-          {method} from {new Date(madeAt).toLocaleString()} {outcome === "expired" ? "was too old to send." : `was refused: ${error?.code}.`}
+          {method} from {new Date(madeAt).toLocaleString()} {outcome === "refused" ? `was refused: ${error?.code}.` : `was ${outcome === "expired" ? "too old" : "too large"} to send.`}
         </p>
       ))}
       <button type="button" onClick={() => clear()}>

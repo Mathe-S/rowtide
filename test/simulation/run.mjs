@@ -38,6 +38,11 @@ export function plan(seed, length = 300) {
   // The second person twice: two devices of one person.
   const devices = PEOPLE.concat("bob").slice(0, 1 + Math.floor(r() * 4));
   const setup = { seed, devices, faults, skew: r() < 0.3 ? Math.round((r() - 0.5) * 6 * MINUTE) : 0, numbers: r() < 0.8 };
+  // From numbers of its own, so that what a seed's steps are stays as it was.
+  const more = random(seed ^ 0x11317);
+  setup.limits = more() < 0.5 ? { deltaRows: 1 + Math.floor(more() * 4), deltaSize: 20 + Math.floor(more() * 200), catchUpRows: 2 + Math.floor(more() * 12) } : undefined;
+  setup.checks = more() < 0.5 ? 1 : 0;
+  setup.unsent = more() < 0.4 ? Array.from({ length: 4 }, () => 1 + Math.floor(more() * 120)) : [];
   const steps = [];
   let marks = 0;
   const device = () => Math.floor(r() * devices.length);
@@ -109,7 +114,7 @@ export async function trace(seed, length) {
   const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace"].includes(name));
   // A sleep every so often, and all of the log pruned: which entries are old depends on the clock.
   const played = kept.flatMap((step, at) => [...(step.do === "prune" ? [{ do: "pass", ms: 1 }, { ...step, window: 0 }] : [step]), ...(at % 40 === 39 ? [{ do: "sleep" }] : [])]);
-  const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true }, steps: played });
+  const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true, limits: undefined, checks: 0, unsent: [] }, steps: played });
   if (result.problem) throw new Error(`Seed ${seed}: ${result.problem.join(": ")}`);
   return result.counts.expired ? null : { seed, steps: result.trace };
 }
@@ -118,7 +123,7 @@ export async function trace(seed, length) {
 export async function simulate({ setup, steps }, { log = null } = {}) {
   const sqlite3 = await loadSqlite();
   const counts = Object.fromEntries(
-    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired"].map(
+    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent"].map(
       (name) => [name, 0],
     ),
   );
@@ -128,7 +133,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
   let object;
   let devices = [];
   try {
-    object = new SimObject(world, sqlite3, { skew: setup.skew, numbers: setup.numbers, counts });
+    object = new SimObject(world, sqlite3, { ...setup, counts });
     let ids = 0;
     const nextId = (kind) => `${kind}-${++ids}`;
     object.mutate(ADMIN, "members.set", { identity: ROOT.identity, role: "editor" }, nextId("role"));
