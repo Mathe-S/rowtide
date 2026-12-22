@@ -11,8 +11,10 @@ with no Worker code and no build step. Nothing here is in the npm package.
   place on the page is a position in a story (`storyAt`), and the camera
   and the tables follow it.
 - [main.js](public/main.js) starts the scene and runs the buttons.
-- [_headers](public/_headers) allows only the site's own files, so scripts,
-  styles and fonts from elsewhere, and inline ones, don't load.
+- [_headers](public/_headers) allows only the site's own files and one
+  script from elsewhere: Cloudflare Web Analytics, which counts visits
+  without cookies. Cloudflare adds that script to the page itself, so it
+  isn't in index.html. Inline scripts and styles don't load.
 
 ## Change it
 
