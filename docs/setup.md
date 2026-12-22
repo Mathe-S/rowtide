@@ -195,7 +195,8 @@ openStore: (mode) =>
   records the previous one for a wipe.
 - **Web Locks.** One tab holds the replicas at a time, under the
   `holderLock`, and runs the SQLite worker. Other tabs wait on the lock; the
-  browser hands it to the next when that tab goes. Tabs and the hub hold
+  browser hands it to the next when that tab goes, or when a page of
+  [another build](./recovery.md#two-builds-open-at-once) is opened. Tabs and the hub hold
   locks under `tabLockPrefix` and `hubLockPrefix`, so each learns when the
   other closes. Without Web Locks or workers the tab state is
   `unsupported`.

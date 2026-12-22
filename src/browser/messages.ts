@@ -15,7 +15,7 @@ export type DeviceObjectSpec = CopyObject & {
 
 /** Where an object's copy stands, as tabs see it. */
 export type CopyPhase =
-  /** No tab holds the copies yet (none has taken the holder lock, or it is starting). */
+  /** No tab of this build holds the copies: one is starting, or a tab of another build holds them. */
   | "waiting"
   /** The holder is opening the copy, or the socket is opening. */
   | "connecting"
@@ -121,6 +121,8 @@ export type TabMessage =
   | { t: "holder"; generation: string }
   /** This tab is giving the copies up (it stops syncing); it closes its worker after `holder-released`. */
   | { t: "holder-release"; generation: string }
+  /** A tab of another build waits for the copies: the hub lets this holder go once no write waits, answered with `holder-yielded`. */
+  | { t: "holder-yield"; generation: string }
   | { t: "call"; id: number; op: "inspect"; object: CopyObject }
   /** Runs a client query over the copy as the hub's token's person; answered with a `CopyAnswer`. */
   | { t: "call"; id: number; op: "query"; object: CopyObject; method: string; args: Json }
@@ -188,6 +190,8 @@ export type HubMessage =
   /** Copies of these people were deleted: forget them in the sign-out record. */
   | { t: "wiped"; persons: string[] }
   | { t: "holder-released"; generation: string }
+  /** The hub let the holder go as asked (`holder-yield`): the tab closes its worker and lets the lock go. */
+  | { t: "holder-yielded"; generation: string }
   | { t: "answer"; id: number; value?: unknown; error?: string }
   | { t: "signed-out"; id: number; wiped: boolean }
   /** A channel on a link's socket is open: the tab's client may send. */

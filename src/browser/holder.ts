@@ -262,6 +262,8 @@ export class CopyHolder<Caller> {
       query: (args: CopyQueryArgs<Caller>) => this.query(args),
       wipeCopy: (args: WipeCopyArgs) => this.wipeCopy(args),
       wipePerson: (args: WipePersonArgs) => this.wipePerson(args),
+      // Answered in turn, so once the calls before it have ended.
+      settle: () => null,
     };
   }
 

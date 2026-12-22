@@ -400,8 +400,13 @@ export class ObjectLink<Caller> {
     this.#drive();
   }
 
-  /** A holder attached or went away: the copy opens again from its file under the new one. */
-  holderChanged() {
+  /**
+   * A holder attached or went away: the copy opens again from its file under
+   * the new one. `yielded`: it was let go for another build's hub, which may
+   * save writes in the copy, so the next opening takes up what is there.
+   */
+  holderChanged({ yielded = false }: { yielded?: boolean } = {}) {
+    if (yielded) this.#adopted = false;
     this.#copy = null;
     this.#opening = false;
     this.#broken = false;

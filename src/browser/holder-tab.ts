@@ -11,6 +11,9 @@ import { RpcClient, type RpcPort } from "./rpc.js";
  * stores, which pauses the SAH pool so the next holder can open the files,
  * and only then lets the lock go. A worker that fails to start gives the
  * lock up at once, so another tab can try.
+ *
+ * The lock is one for every build, so after a deploy a tab of the older
+ * build may hold it: `hand-over.ts` asks that tab to let go.
  */
 
 export type HoldOptions = {
@@ -26,6 +29,8 @@ export type HoldOptions = {
 };
 
 export type Hold = {
+  /** What the hub knows this tab's running SQLite worker by; null while the tab waits for the lock or the worker starts. */
+  readonly generation: string | null;
   /** Gives the hub a new port to the running SQLite worker (a restarted hub lost the last one). */
   reattach(): void;
   stop(): Promise<void>;
@@ -78,6 +83,9 @@ export function holdCopies(options: HoldOptions): Hold {
     })
     .catch(() => undefined);
   return {
+    get generation() {
+      return running?.generation ?? null;
+    },
     reattach() {
       const now = running as { worker: Worker; generation: string } | null;
       if (now && !stopped) attach(now.worker, now.generation);

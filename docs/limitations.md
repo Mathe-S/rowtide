@@ -149,10 +149,17 @@ shared worker from either build.
 - **Tabs and hub.** Bump `transportVersion` when a build changes the
   messages between tabs and the hub. A tab whose version differs from the
   hub's reads `other-build` and uses the server until it reloads.
-- **One holder for every build.** The holder lock is shared by all builds,
-  so only one hub at a time has replicas. Tabs of the other build read
+- **One build has the replicas.** The holder lock is shared by all builds,
+  so only one hub at a time has replicas. The build whose page was opened
+  last gets them, usually within a second: the other build's tabs let go
+  once none of their instant writes waits. From then on those tabs read
   `waiting`, and their queries and instant writes answer `not-ready`, until
-  the tabs of the build that holds have closed.
+  the tabs of the build that holds have closed or a page of their own build
+  is opened. See [recovery](./recovery.md#two-builds-open-at-once).
+- **When the other build doesn't let go.** The newer tab reads `waiting` and
+  uses the server until the older tabs close when one of them runs
+  0.2.0-alpha.1 or earlier, which don't know the request, is frozen by the
+  browser while it holds, or is offline with writes waiting.
 - **Older peers.** A device accepts a write's answer without a version and
   deltas without `changed`, which older servers send.
 
