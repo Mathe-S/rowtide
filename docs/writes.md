@@ -235,9 +235,10 @@ maxWriteBytes: 512 * 1024,
 
 ### Late outcomes
 
-A write whose tab has closed has nobody waiting for its `settled`. If the
-server refuses it, or it was too old or too large to send, the replica
-keeps a record until the person has seen it:
+A write whose tab closes before the hub has taken it is sent by the hub, as
+long as another tab is open. A write whose tab has closed has nobody waiting
+for its `settled`. If the server refuses it, or it was too old or too large to
+send, the replica keeps a record until the person has seen it:
 
 <!-- excerpt: examples/excerpts/browser/writes.tsx#writes-late -->
 ```tsx

@@ -178,6 +178,9 @@ type SnapshotMessage = Extract<LinkServerMessage, { t: "snapshot" }>;
 type InboxEntry = { item: CopyInboxItem | SnapshotMessage; asked?: number };
 type Holder = HolderHandle;
 
+/** One try to run a tab's write in the copy: `stamped` once it has its time, `taken` once the link sends it for a tab that closed. */
+type WriteAttempt<Caller> = { stamped?: PendingWrite<Caller>; taken: boolean };
+
 export class ObjectLink<Caller> {
   readonly key: string;
   readonly spec: DeviceObjectSpec;
@@ -278,6 +281,8 @@ export class ObjectLink<Caller> {
    * stay here for the next saved one.
    */
   #leaveOut = new Set<string>();
+  /** The session's caller, as of the last copy opened: a link serves one person. */
+  #caller: Caller | null = null;
   /** Writes let go when the holder stalled, that it may still run and that are then undone. */
   #undoing = 0;
   /** Ended writes to clear from the copy once one is open. */
@@ -601,9 +606,22 @@ export class ObjectLink<Caller> {
    * as a confirmed write). Not ready without a copy with rows, or while a
    * snapshot downloads; `lost` past the drop limits. A holder that doesn't
    * answer in time leaves the write to the object too, and undoes it if it
-   * runs it after all.
+   * runs it after all. A tab that closed meanwhile can't send it: the link does.
    */
   async write(write: TabWrite, caller: Caller | null, tab: string | null): Promise<WriteAnswer> {
+    const attempt: WriteAttempt<Caller> = { taken: false };
+    const answer = await this.#runInCopy(write, caller, tab, attempt);
+    if (answer.local || tab === null || this.#host.hasTab(tab)) return answer;
+    if (answer.reason === "lost" || answer.reason === "too-large" || this.pending.has(write.id) || this.#stopped || this.#closed) return answer;
+    attempt.taken = true;
+    this.#leaveOut.delete(write.id);
+    const as = caller ?? this.#caller;
+    await this.resend(attempt.stamped ?? this.#writes.stamp(write, as, null), as, null);
+    return answer;
+  }
+
+  /** Runs a tab's write in the copy and keeps it, or says why not: then someone else sends it. */
+  async #runInCopy(write: TabWrite, caller: Caller | null, tab: string | null, attempt: WriteAttempt<Caller>): Promise<WriteAnswer> {
     const holder = this.#host.holder();
     const copy = this.#copy;
     if (
@@ -622,6 +640,7 @@ export class ObjectLink<Caller> {
     const refusal = this.#writes.refusal(write.id);
     if (refusal) return { local: false, reason: refusal };
     const pending = this.#writes.stamp(write, caller, tab);
+    attempt.stamped = pending;
     if (sizeOfWrite(pending) > this.#maxWriteBytes) return { local: false, reason: "too-large" };
     let result: CopyWriteResult | "stalled";
     try {
@@ -631,8 +650,8 @@ export class ObjectLink<Caller> {
         this.#undoing++;
         void run
           .then(
-            (late) => (late.local ? this.#undoLate(holder, copy.id, write.id) : undefined),
-            () => void this.#leaveOut.add(write.id),
+            (late) => (late.local && !attempt.taken ? this.#undoLate(holder, copy.id, write.id) : undefined),
+            () => void (attempt.taken || this.#leaveOut.add(write.id)),
           )
           .finally(() => {
             this.#undoing--;
@@ -661,7 +680,8 @@ export class ObjectLink<Caller> {
   }
 
   /**
-   * A write a tab made through a hub that restarted (WebKit, `hub.ts`):
+   * A write a tab made through a hub that restarted (WebKit, `hub.ts`), or
+   * that its tab closed on before it was answered (no `tab` hears of it):
    * kept under its first ID and `now`, run in the copy if one is open (and
    * kept even if it doesn't run there), and sent.
    */
@@ -670,12 +690,17 @@ export class ObjectLink<Caller> {
     if (this.pending.has(write.id)) return this.pending.claim(write.id, tab);
     if (this.#stopped || this.#closed) return;
     const pending: PendingWrite<Caller> = { ...write, caller, tab };
+    this.#writes.keep(pending);
+    if (this.#status.version !== null) await this.#listInCopy(pending);
+  }
+
+  /** Has the open copy list a write this link already sends, and run it if it can. */
+  async #listInCopy(write: PendingWrite<Caller>) {
     const holder = this.#host.holder();
     const copy = this.#copy;
-    this.#writes.keep(pending);
-    if (!holder || !copy || copy.generation !== holder.generation || this.#status.version === null) return;
+    if (!holder || !copy || copy.generation !== holder.generation) return;
     try {
-      const result = await holder.call<CopyWriteResult>("write", { id: copy.id, write: copyWrite(pending), keep: true } satisfies WriteArgs<Caller>);
+      const result = await holder.call<CopyWriteResult>("write", { id: copy.id, write: copyWrite(write), keep: true } satisfies WriteArgs<Caller>);
       if (result.local && "value" in result && result.tables.length)
         this.#host.notify({ t: "changed", object: this.key, tables: result.tables, version: this.#status.version, notice: [] });
     } catch {
@@ -714,6 +739,7 @@ export class ObjectLink<Caller> {
     this.#opening = false;
     if (this.#closed || this.#stopped) return;
     if (token === null) return this.#host.signedOut();
+    if (caller) this.pending.madeBy((this.#caller = caller as Caller));
     const session = this.#host.session();
     const holder = this.#host.holder();
     if (!session || !holder || this.#closed || this.#stopped) return;
@@ -1289,6 +1315,9 @@ export class ObjectLink<Caller> {
     if (!this.#admitted) this.#writes.hold();
     this.#writes.adopt(over.length ? writes.filter((write) => !over.includes(write.id)) : writes);
     this.#forget(over);
+    // Taken while the copy was opening, after it was given the list: it has to know them to record a refusal.
+    const listed = new Set(writes.map((write) => write.id));
+    if (opened.writes) for (const write of this.pending.all()) if (!listed.has(write.id)) void this.#listInCopy(write);
     // Seen by the person, or heard by a tab, while no copy was open.
     const cleared = [...this.#clearLater];
     void this.#clearEnded(cleared);

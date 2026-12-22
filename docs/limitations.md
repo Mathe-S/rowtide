@@ -52,6 +52,14 @@ A refusal counts as told once it was sent to the tab that made the write. If
 that tab closes or crashes in the moment before it reads it, no other tab
 hears of it.
 
+A write made in the moment a tab closes goes out as long as another tab of the
+same person is open. It can be lost without a word:
+
+- when it was the last tab, and it closed before the replica had saved the
+  write;
+- when the hub had just answered that the replica can't take the write, and the
+  tab closed before it sent it another way.
+
 While no tab holds the replicas, waiting writes go out without asking what
 the server is, also to one the deploy hasn't reached.
 
