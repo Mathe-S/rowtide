@@ -34,6 +34,7 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
     return { outcome, read: [...tracked.read].sort(), written: [...tracked.written].sort() };
   };
   const methods = Object.entries(definition.methods);
+  // #region quickstart-copy-runner
   return createCopyRunner<Caller>({
     kind: definition.kind,
     schemaVersion: schemaVersionOf(definition),
@@ -62,4 +63,5 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
     },
     refusal: (error) => (error instanceof Refusal ? { code: error.code, ...(error.message !== error.code ? { data: error.message } : {}) } : null),
   });
+  // #endregion quickstart-copy-runner
 }

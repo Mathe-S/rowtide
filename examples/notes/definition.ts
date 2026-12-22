@@ -1,6 +1,8 @@
+// #region quickstart-definition
 import { asc, eq } from "drizzle-orm";
 import { integer, sqliteTable, text as textColumn } from "drizzle-orm/sqlite-core";
 import { all, defineSync, migrations, Refusal, text, visibility, type MethodContext, type ObjectDefinition } from "../shared/define";
+// #endregion quickstart-definition
 
 /**
  * A shared board of notes: one object, `notes/<board>`. Anyone signed in
@@ -11,6 +13,7 @@ import { all, defineSync, migrations, Refusal, text, visibility, type MethodCont
  * so a write runs the same handler in a replica and on the server.
  */
 
+// #region quickstart-definition
 export const notes = sqliteTable("notes", {
   id: textColumn("id").primaryKey(),
   author: textColumn("author").notNull(),
@@ -34,6 +37,7 @@ const NOTE_ID = /^[a-z0-9-]{8,40}$/;
 function moderate(ctx: Ctx, body: string) {
   if (ctx.onServer && /\bspam\b/i.test(body)) throw new Refusal("invalid_args", "The board doesn't take that word.");
 }
+// #endregion quickstart-definition
 
 const noteOf = (ctx: Ctx, id: string) => {
   const note = ctx.db.select().from(notes).where(eq(notes.id, id)).get();
@@ -41,6 +45,7 @@ const noteOf = (ctx: Ctx, id: string) => {
   return note;
 };
 
+// #region quickstart-definition
 export const notesDefinition: ObjectDefinition<NotesSchema> = {
   kind: "notes",
   schema,
@@ -80,6 +85,7 @@ export const notesDefinition: ObjectDefinition<NotesSchema> = {
         return id;
       },
     },
+    // #endregion quickstart-definition
     edit: {
       type: "mutation",
       instant: true,
@@ -101,5 +107,7 @@ export const notesDefinition: ObjectDefinition<NotesSchema> = {
         return null;
       },
     },
+    // #region quickstart-definition
   },
 };
+// #endregion quickstart-definition

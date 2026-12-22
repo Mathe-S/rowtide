@@ -1,12 +1,16 @@
 import { StrictMode, useEffect, useState, type FormEvent } from "react";
+// #region quickstart-board
 import { createRoot } from "react-dom/client";
+// #endregion quickstart-board
 import { useLateOutcomes } from "@rowtide/sync/react";
 import { refusalText, useLiveQuery, useReplica, useSync, write, type Replica } from "../../shared/browser/react";
 import { Page, SignIn, SyncStatus } from "../../shared/browser/shell";
+// #region quickstart-board
 import type { Note } from "../definition";
 import { app } from "./app";
 
 const BOARD = { kind: "notes" as const, name: "board" };
+// #endregion quickstart-board
 
 function NoteRow({ note, me, replica, report }: { note: Note; me: string; replica: Replica | null; report(problem: string | null): void }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -131,6 +135,7 @@ function Board({ person }: { person: string }) {
   );
 }
 
+// #region quickstart-page
 function App() {
   const [person, setPerson] = useState(() => app.session.person()?.sub ?? null);
   const signOut = () => {
@@ -149,3 +154,4 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </StrictMode>,
 );
+// #endregion quickstart-page

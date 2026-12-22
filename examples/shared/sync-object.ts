@@ -85,6 +85,7 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
     );
     // Answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+    // #region quickstart-start
     void ctx.blockConcurrencyWhile(async () => {
       this.#name ||= (await ctx.storage.get<string>("name")) ?? "";
       ctx.storage.transactionSync(() => {
@@ -93,6 +94,7 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
         reconcileTriggers(ctx.storage, definition.sync);
       });
     });
+    // #endregion quickstart-start
     const source: SyncSource<SQL, Db<S>> = { db: this.#db, sql: ctx.storage.sql, rules: definition.sync, build: drizzleSql };
     this.#sync = new SocketSync<SQL, Db<S>, Caller>({
       ctx,
@@ -290,6 +292,7 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
     try {
       const method = this.#method(name);
       if (method.type !== "mutation") throw new Refusal("unknown_method");
+      // #region quickstart-mutate
       const recorded = readReceipt(sql, caller.identity, id);
       if (recorded) return { ok: true, value: recorded.value, version: syncState(sql).version };
       const serverNow = Date.now();
@@ -308,13 +311,16 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
           this.#tracked = null;
         }
       }));
+      // #endregion quickstart-mutate
     } catch (error) {
       if (!(error instanceof Refusal)) console.error(`${this.#definition.kind}.${name} failed`, error instanceof Error ? error.message : "unknown error");
       return { ok: false, error: wireError(error) };
     }
     // After the commit and before the caller's answer: every synced socket gets what its role may see.
+    // #region quickstart-mutate
     const written = [...tracked.written].filter((table) => this.#tables.includes(table));
     this.#sync.afterCommit(new Map(written.map((table) => [table, { table }])), version, written.sort());
+    // #endregion quickstart-mutate
     void this.#schedulePrune();
     return { ok: true, value, version };
   }
@@ -325,12 +331,14 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + this.#definition.sync.catchUpWindowMs);
   }
 
+  // #region setup-alarm
   async alarm() {
     const window = this.#definition.sync.catchUpWindowMs;
     const { more } = pruneChanges(this.ctx.storage, Date.now(), window);
     const delay = nextPruneDelay(this.ctx.storage.sql, Date.now(), window, more);
     if (delay !== null) await this.ctx.storage.setAlarm(Date.now() + delay);
   }
+  // #endregion setup-alarm
 }
 
 function send(ws: WebSocket, message: Record<string, unknown>) {

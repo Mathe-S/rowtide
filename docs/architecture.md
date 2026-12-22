@@ -13,8 +13,9 @@ Rowtide owns and what the host application owns.
 | `@rowtide/sync/cloudflare` | core and `cloudflare:workers` | Workers and Durable Objects |
 | `@rowtide/sync/react` | core, types of browser, optional React peer | browser tabs |
 
-The package's check enforces these rules on source and emitted
-declarations, including type references and dynamic imports. Core holds
+The package's check enforces the import rules on source and emitted
+declarations, including type references and dynamic imports. It doesn't
+check that the React entry's browser imports are types only. Core holds
 the protocol, visibility compiler, schema version and `createCopyRunner`,
 so the server and the device read the same rules. The browser entry never
 imports SQLite itself: the host's SQLite worker does, through
@@ -25,23 +26,24 @@ imports SQLite itself: the host's SQLite worker does, through
 ```text
 tab ──┐ port                          ┌─ one WebSocket per object ─ Durable Object
 tab ──┼── hub (shared worker) ────────┤                              change log, visibility,
-tab ──┘   session, tokens, links,     └─ snapshot / catch-up HTTP    receipts, socket sync
+tab ──┘   session, tokens, links,     └─ catch-up HTTP               receipts, socket sync
   │       waiting writes
   └─ holding tab ─ SQLite worker: holder → replica store → replicas (OPFS)
+                                  └─ snapshot HTTP
 ```
 
 Browser ([`src/browser`](../src/browser/index.ts)):
 
-- **Replica store** (`CopyStore`): opens, builds and deletes one person's
+- **Replica store** (`CopyStore`): opens, builds and deletes each person's
   replicas in the private file system or memory. A replica (`DeviceCopy`)
-  holds the object's tables, a header and an undo log, and applies
-  snapshots, deltas and `visible` lists, each in one transaction.
+  holds the object's tables, a header, an undo log and the waiting writes,
+  and applies each snapshot, delta and `visible` list in a transaction.
 - **Holder** (`CopyHolder`): runs in the SQLite worker of the one tab that
   holds the Web Lock (`holdCopies`). It runs queries and instant writes
   over replicas and fetches snapshots. It never opens a socket.
-- **Hub** (`SyncHub`): one per origin, in a shared worker or in the holding
-  tab. It keeps the session (person, saved or memory), asks tabs for
-  tokens, and keeps one object link per object for every tab.
+- **Hub** (`SyncHub`): one per origin and build, in a shared worker or in
+  the holding tab. It keeps the session (person, saved or memory), asks tabs
+  for tokens, and keeps one object link per object for every tab.
 - **Object link** (`ObjectLink`): one object's socket, its message inbox and
   its waiting writes (`LinkWrites`). It decides when to send `sync`, fetch
   a snapshot or retry.
@@ -74,9 +76,10 @@ Cloudflare ([`src/cloudflare`](../src/cloudflare/index.ts)):
    caller the hub derived from its token (`callerOf`), with the role the
    replica was built for.
 4. The runner judges the tables the handler read. If each has a rule for
-   the role and keeps no history out, the answer is local, with the
-   replica's version and the tables read. Otherwise it is
-   `{ local: false, reason }` and the host asks its server.
+   the role and keeps no history out (or the host's `complete` check finds
+   the value whole without it), the answer is local, with the replica's
+   version and the tables read. Otherwise it is `{ local: false, reason }`
+   and the host asks its server.
 5. When a later change touches a table the answer read, `watchCopy` runs
    the query again. `useCopyQuery` never shows an older local answer than
    the one shown.
@@ -90,7 +93,8 @@ snapshot.
 is sent to the replica's role.
 
 1. The tab picks the write's ID. The holder runs the handler in a
-   savepoint, records how to undo it, and answers the value at once.
+   savepoint, records how to undo it, and answers the value at once. If the
+   handler refuses, it answers the error, and nothing is written or sent.
 2. The link sends `mut` with the ID, method, arguments and the device's
    corrected `now`, and keeps the write until it settles. On a new socket
    it sends it again under the same ID.
@@ -101,7 +105,9 @@ is sent to the replica's role.
    gets `mutResult`.
 4. The holder drains what arrived in one transaction: it undoes the
    waiting writes, applies the server's rows, and runs the rest again with
-   their original ID and time. `settled` resolves `{ ok: true }`.
+   their original ID and time. When the rows sent already equal the
+   replica's, it confirms the write in place instead. `settled` resolves
+   `{ ok: true }`.
 5. A refusal undoes the write and resolves `{ ok: false, error }`. Past the
    waiting limit, new writes answer `local: false, reason: "lost"`.
 6. A saved replica keeps each waiting write in its file until it settles.
@@ -110,23 +116,27 @@ is sent to the replica's role.
 
 **Confirmed.** Any other write answers `local: false` and leaves the
 replica unchanged. The host sends it to its own server with a mutation ID,
-then waits for `reader.reached(version)` so the replica shows it.
+then waits for `reader.reached(version)` so the replica shows it. The wait
+ends after 10 seconds, or when the replica stops syncing.
 
 ## A sync session
 
 1. **Open.** The holder opens the replica and the link opens the socket,
    side by side. When the hub has `fetch`, a returning replica also asks
-   for a catch-up over HTTP while the socket opens.
+   for a catch-up over HTTP while the socket opens. It takes only deltas and
+   `visible` lists from the answer.
 2. **Sync.** The device sends `sync` with the protocol, its label
    (`<schema version>:<role>`) and version. A device whose protocol the
    server no longer speaks gets `reload`.
 3. **Snapshot.** No replica, another label, or a version ahead of the
    server's: the server sends `snapshot` with a path. The holder fetches
-   it with the token in `Authorization`, applies it and sends `sync` again.
+   it with the token in `Authorization` and applies it, and the link sends
+   `sync` again.
 4. **Catch-up.** If the log reaches the device's version and holds at most
    5,000 entries since, the server sends deltas of at most 500 rows each.
    Otherwise it sends `visible` (row IDs and versions) per table, and the
-   device asks for the rows it lacks with `rows`.
+   device asks for the rows it lacks with `rows`. A `visible` also follows
+   deltas for a table whose `dependsOn` was written.
 5. **Current.** Deltas of each later commit follow until the socket
    closes. A role change sends a new snapshot; no role sends `forbidden`,
    and the replica is deleted.
@@ -148,5 +158,6 @@ A replica's phase is one of `waiting`, `connecting`, `catching-up`,
 | URLs, routes and the socket protocol (`LinkWire`) | The sync messages on that socket |
 | Sign-in, sessions and tokens | Deleting replicas on sign-out and loss of access |
 
-A device never supplies its role. What a tab reads from a token only
-chooses local state; the server checks every write again.
+The server derives the role from its own rows. The one in a device's label
+only chooses between a snapshot and a catch-up. What a tab reads from a token
+only chooses local state; the server checks every write again.

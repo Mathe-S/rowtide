@@ -20,6 +20,7 @@ export type ObjectRef<Kind extends string = string> = { kind: Kind; name: string
 /** Starts sync for `person` after the page is up. The sync code arrives by dynamic import. */
 export function useSync<Kind extends string>(app: SyncApp<Kind>, person: string | null): DeviceSync | null {
   const [sync, setSync] = useState<DeviceSync | null>(null);
+  // #region setup-use-sync
   useEffect(() => {
     if (!person) return;
     let stopped = false;
@@ -35,6 +36,7 @@ export function useSync<Kind extends string>(app: SyncApp<Kind>, person: string 
       void started?.stop();
     };
   }, [app, person]);
+  // #endregion setup-use-sync
   return sync;
 }
 

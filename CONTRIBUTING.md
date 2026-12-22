@@ -63,6 +63,30 @@ The browser checks need Playwright's browsers:
 CI runs all of them on every pull request, the browser ones in Chromium,
 WebKit and Firefox.
 
+## Code in the guides
+
+Every `ts` and `tsx` block in the README and `docs/` is a region of a file
+that is type-checked: one under [examples/excerpts/](examples/excerpts/), or
+an example itself. Change the file, not the block:
+
+```sh
+pnpm excerpts
+```
+
+```sh
+pnpm excerpts:types
+```
+
+- `excerpts` writes each block from its region. `pnpm check` fails when a
+  block differs from its region, or when a `ts` block names no region.
+- `excerpts:types` type-checks the excerpt files against `src/`.
+  `verify:examples` checks them again against the packed tarball.
+
+The line before a block names its region
+(`<!-- excerpt: examples/excerpts/worker/writes.ts#receipt -->`).
+[scripts/excerpts.mjs](scripts/excerpts.mjs) says how regions are marked and
+how to hide lines that must compile but aren't shown.
+
 ## What a change needs
 
 - A test that fails without it, for a fix or a changed rule. Test what a

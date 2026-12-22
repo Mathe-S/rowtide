@@ -1,9 +1,9 @@
 # Auth and visibility
 
-Rowtide does not authenticate anyone. The host's server verifies every
-token, derives every caller's role from its own rows and authorizes every
-write. Rowtide then filters what leaves the server by that role, so each
-replica holds only the rows and columns its person may see.
+Rowtide does not authenticate anyone. Your server verifies every token,
+derives every caller's role from its own rows and authorizes every write.
+Rowtide then filters the rows and columns it sends by that role. The filter
+is as good as the caller you give it.
 
 The examples below come from the
 [workspace example](../examples/workspace/definition.ts): an owner, members,
@@ -12,23 +12,26 @@ is removed.
 
 ## The trust model
 
-- **Tokens are opaque.** Rowtide never parses or verifies a token. The host
-  tells it when one expires (`TokenClock.expiryOf`, `LinkWire.expiryOf`), and
-  that only schedules refreshes.
+- **Tokens are opaque.** Rowtide never parses or verifies a token. You tell
+  it when one expires (`TokenClock.expiryOf`, `LinkWire.expiryOf`). It uses
+  that to decide when to reuse a token and when to send a fresh one.
 - **The device's reading of a token selects local state.** `HubApp.tokenFacts`
-  and `HubApp.callerOf` read a token without verifying it. They choose which
-  person's replicas to open, whether replicas stay in memory, and the caller
-  a replica's queries run as. A wrong answer here can only expose rows that
-  are already on the device.
-- **The server alone decides access.** It verifies the token when a socket
+  and `HubApp.callerOf` read a token without verifying it. They decide
+  whether the token still belongs to the person whose replicas are open,
+  whether replicas stay in memory, and the caller a replica's queries run as.
+  A wrong answer gets no extra rows from the server. It can mix up what is
+  on the device: show a person rows another person's replica holds, or save
+  a replica that should have stayed in memory.
+- **The server alone decides access.** You verify the token when a socket
   opens and on every HTTP route. `SocketSyncHost.callerOf` returns the
   verified caller with the role the object derives from its own rows, or
   null for no access. `syncCallerOf` builds that value:
 
+<!-- excerpt: examples/excerpts/worker/auth-and-visibility.ts#caller -->
 ```ts
 import { syncCallerOf } from "@rowtide/sync/core";
 
-// `verified` comes from the server's own token check.
+// `verified` comes from the server's own token check, or is null.
 const caller = syncCallerOf(["owner", "member"], verified, (who) =>
   db.select({ role: members.role }).from(members)
     .where(eq(members.userId, who.userId)).get()?.role ?? null,
@@ -36,10 +39,18 @@ const caller = syncCallerOf(["owner", "member"], verified, (who) =>
 ```
 
 `syncCallerOf` returns null when there is no verified caller, when `roleOf`
-returns null, or when it returns a role not in the list. A device never
-supplies a role. The replica label it sends back in `sync` (schema version
-and role) only chooses between a snapshot and a catch-up; everything sent is
-filtered for the verified role.
+returns null, or when it returns a role not in the list. It does not verify
+anything itself.
+
+A verified caller has two IDs, `userId` and `identity`. Rowtide keeps
+receipts per `identity`, and after a commit it asks `callerOf` once per
+`identity` and uses the answer for every socket with it. So an `identity`
+must stand for one person, and `callerOf` must not give two sockets with the
+same `identity` different roles.
+
+A device never supplies a role. The replica label it sends in `sync` (schema
+version and role) only chooses between a snapshot and a catch-up; everything
+sent is filtered for the verified role.
 
 ## Who does what
 
@@ -48,56 +59,74 @@ What you must do:
 - Verify the token on the socket upgrade, on every `auth` message with a
   fresh token, and on the snapshot, catch-up and call routes. The examples do
   this in [sync-object.ts](../examples/shared/sync-object.ts).
-- Close a socket whose fresh token names another person. Close a socket whose
-  token expired (`SocketSyncHost.isExpired` and `closeExpired`).
+- Put only a verified caller in the socket's attachment (`caller`).
+  `SocketSync` reads it from there and trusts it.
+- Close a socket whose fresh token names another person.
+- Refuse messages on a socket whose token expired. Rowtide asks
+  `SocketSyncHost.isExpired`, and calls `closeExpired`, only before it sends
+  after a commit or a `notice`. It doesn't check in `receive`, `catchUp` or
+  `readSnapshot`.
 - Derive the role on the server from the object's rows (`callerOf`,
   `syncCallerOf`). Never accept a role, user ID or replica label from a
   device as proof of anything.
+- Accept the socket of a verified person who has no role, and let `sync`
+  answer `forbidden`. A refused upgrade looks like a network failure to the
+  device, so it keeps its replica and tries again.
+- Call `SocketSync.afterCommit` after every commit that writes a ruled
+  table, a table a rule depends on, or a table roles come from. Without it,
+  an open socket hears of neither new rows nor a revoked role until its
+  device next sends `sync` or `rows`.
 - Authorize every mutation inside the method, on the server. An instant write
   runs in the replica first, but the server runs it again and its answer is
   the one that counts. The replica's check is a preview.
+- Authorize every query your server answers, and filter its rows and columns.
+  Visibility rules filter only replicas, not your own routes.
 - Pass the verified identity as `caller` to `readReceipt` and
   `recordReceipt`.
 - Return null from `HubApp.snapshotUrl` for any path a token must not go to.
   Use `sameOriginUrl`.
 - Carry the token in WebSocket subprotocols (`LinkWire.protocols`), never in
   a URL.
-- Give every table a visibility entry, and keep row data and credentials out
-  of `report`, `wireError` data and `onProblem` messages.
-- Call `signOut()` when the person signs out.
+- Keep row data and credentials out of your logs and of `wireError`'s
+  `data`. `report` hears the error as it was thrown; `data` is sent to the
+  device.
+- Call `DeviceSync.signOut()` when the person signs out.
 
 What Rowtide does:
 
-- Refuses to compile rules unless every table has an entry. Nothing is sent
-  by default.
-- Filters every snapshot, delta and `visible` list by the receiving socket's
-  verified role. A table the role has no entry for sends nothing, not even
-  IDs to remove.
-- Checks the caller's role again at every commit, on `sync` and on `rows`.
-  A new role replaces the replica; no role answers `forbidden`.
+- Refuses to compile rules unless every table of the schema you pass has an
+  entry. Nothing is sent by default.
+- Filters every snapshot, delta and `visible` list by the caller's role. A
+  table the role has no entry for sends no rows and no IDs.
+- Asks for the caller's role again on `sync`, on `rows` and in every
+  `afterCommit`. A new role replaces the replica; no role answers
+  `forbidden`.
 - Deletes a replica the server answered `forbidden` for.
 - Keeps receipts per caller, so another person's write under the same ID is
   their own.
-- Passes every server-named path through your `snapshotUrl` before it sends
-  a token there.
+- Passes every snapshot path the server names, and its own catch-up path,
+  through your `snapshotUrl` before it sends a token there.
 - Deletes a person's replicas on sign-out, and when another person's token or
-  tab appears.
+  tab appears ([with one exception](#sign-out)).
 
 ## Visibility rules
 
-`compileVisibility(schema, roles, entries, reader)` turns one entry per table
-into plain data that the server and the device code both read. Each entry is
-a rule or `notSent(reason)`. A table without an entry throws, so does an
-entry for something that isn't a table of the schema, a rule that names an
-unknown role or column, and a rule on a table whose name starts with `_`
-(those are Rowtide's own). `notSent` needs a non-empty reason, for review.
+`compileVisibility(schema, roles, entries, reader)` compiles one entry per
+table; the server and the device code both read the result. Each entry is a
+rule or `notSent(reason)`. A table without an entry throws. So does an entry
+for something that isn't a table of the schema, a rule that names an unknown
+role or column, and a rule on a table whose name starts with `_` (those are
+Rowtide's own). `notSent` needs a non-empty reason, for review.
 
 A rule names, per role:
 
-- `rows`: `all`, or a condition evaluated for the caller.
+- `rows`: `all`, or a condition evaluated for the caller. A condition that
+  returns `undefined` sends nothing.
 - `columns`: the columns sent, by their key in the table. The primary key is
-  always sent first. Without `columns`, every column is sent.
-- `scoped`: the role holds only rows whose scope column is the caller's.
+  always sent, first, whether or not you list it. Without `columns`, every
+  column is sent, including one you add later.
+- `scoped`: the role holds only rows whose scope column is the caller's,
+  whatever `rows` says.
 - `masked`: sent columns that are sent as an expression instead of their
   value.
 
@@ -108,16 +137,19 @@ and, for the whole table:
 - `dependsOn`: tables whose writes change which rows of this table a caller
   sees. Wrap one in `own()` when its writes change visibility only for the
   people its written rows belong to; that table needs a rule with a `scope`.
-- `history`: rows kept out of replicas.
+- `history`: a condition for rows kept out of every role's replicas.
+
+A role a rule doesn't name holds nothing of the table.
 
 The workspace rules, written with the examples' `visibility()` helper
 ([define.ts](../examples/shared/define.ts)):
 
+<!-- excerpt: examples/excerpts/worker/auth-and-visibility.ts#rules -->
 ```ts
 documents: visibility(documents, {
   roles: {
     owner: { rows: all },
-    // A member's replica has no `owner_note` column at all.
+    // `owner_note` is never sent to a member.
     member: { rows: () => eq(documents.shared, true), columns: ["id", "title", "shared"] },
   },
 }),
@@ -141,7 +173,45 @@ assignments: visibility(assignments, {
 
 One commit that adds a shared document, a task and its assignment reaches
 three replicas as three sets of rows: the owner gets all three, the assignee
-gets all three, and another member gets only the document.
+gets all three, and another member gets only the document. No member gets the
+owner's note ([the check](../examples/verify/workspace.mjs)).
+
+### When a rule is applied again
+
+Rowtide applies a rule to the rows a commit wrote, and to the whole table
+when a table in `dependsOn` was written. It can't see other reasons for the
+answer to change:
+
+- **Something the rule doesn't declare**, such as the time or a table missing
+  from `dependsOn`. A row that should have left stays in replicas until it is
+  written or its table is reconciled.
+- **A rule you edit.** Changing `rows`, `scoped`, `scope`, `history`,
+  `dependsOn` or a masked column's expression doesn't change the
+  [schema version](./schema-and-migrations.md#the-schema-version), so
+  existing replicas keep the rows they hold. To take rows back, ship the
+  change with a new migration entry, which replaces every replica. Removing a
+  role's column or table, or masking another column, does change the version.
+
+### What rules don't hide
+
+Rules keep rows and column values from a role. These still reach it:
+
+- **The schema.** The device code carries the migrations, and a replica's
+  tables are built from all of them. A member's replica has an `owner_note`
+  column, but null in every row. Put no private data in a migration, even in a
+  statement marked `-- objects only`: it is skipped on the device, but its
+  text is still sent.
+- **Table names.** A snapshot lists every ruled table, empty where the role
+  holds nothing. The `changed` names you pass to `afterCommit` and `notice`
+  go to every synced socket as they are.
+- **That something changed.** Every commit's version reaches every synced
+  socket. A write to a column a role isn't sent sends that role the row
+  again, without the column.
+- **Some IDs of rows a role can't hold.** A row ID is the primary key, all
+  parts of it. When a row changes, a role with `rows: all` can be told the
+  ID of a `history` row, and a scoped role the ID of a row in the caller's
+  scope that its `rows` condition leaves out. Keep private data out of
+  primary keys.
 
 ## How rows reach a replica
 
@@ -149,96 +219,144 @@ gets all three, and another member gets only the document.
   table in one synchronous turn and reports the version it read at. It
   throws `forbidden` for a caller with no role. A table the role holds
   nothing of comes back empty, so the device clears it.
-- **Deltas.** After each commit, `SocketSync.afterCommit` sends each synced
-  socket the rows its role may hold. A changed row the caller may no longer
-  hold is named for removal only when they could have held it: their role
-  sees the whole table, or it is scoped and the row was theirs before or
-  after the change. Otherwise the table is reconciled with a `visible` list,
-  and the device drops the IDs not listed.
+- **Deltas.** `SocketSync.afterCommit` sends each synced socket the written
+  rows its role may hold. A changed row the caller may not hold is named for
+  removal only when the role's `rows` is `all` or, for a scoped role, when
+  the row was in the caller's scope before or after the change. Otherwise
+  the table is reconciled with a `visible` list of the IDs the caller may
+  hold, and the device drops the rows not listed.
+- **Rows asked for.** After a `visible` list the device asks for the rows it
+  lacks (`rows`). The answer goes through the rules too. An ID the person may
+  not hold and an ID that doesn't exist get the same answer. A table without
+  a rule is refused with `invalid_args`.
 - **Dependencies.** A write to a table in `dependsOn` sends `visible` for the
   dependent table. Reassigning a task in the workspace moves the task from
   one member's replica to another's though no task row was written.
-- **History.** Rows matched by `history` never leave the server. A query
-  that reads such a table answers `local: false` with reason `history`, and
-  the host asks the server. Instant writes may still touch these tables,
-  since the server runs them again.
+- **History.** Sync never sends a row that `history` matches. A query that
+  reads such a table can't be sure the replica has every row, so the device
+  code's `verdict` returns `history`, the query answers `local: false`, and
+  the host asks the server ([device.ts](../examples/shared/device.ts)). A
+  method that can tell its value is whole says so with `complete`. Instant
+  writes may still touch these tables, since the server runs them again.
 
 ## Role changes and revoked access
 
-The role is derived again at every commit for every synced socket.
+`afterCommit` derives the role again for every synced socket, whatever the
+commit wrote.
 
 - **A new role** replaces the replica with a snapshot. Roles hold different
-  columns, so a kept row could keep the old role's columns.
+  columns, so a kept row could keep the old role's columns. The old rows stay
+  until the snapshot is applied.
 - **No role** answers `forbidden`. The link stops in phase `forbidden`, its
-  waiting writes end refused with `forbidden`, and the replica is deleted.
-  If no holder tab is alive at that moment, the file stays until the server
-  refuses again, and nothing reads it meanwhile. The link tries again when a
-  tab opens the object anew.
-- **Rows leaving.** When the owner makes a document private, it leaves the
-  members' replicas with the next delta.
+  waiting writes end refused with `forbidden`, and the replica is deleted
+  with the writes saved in it. The link tries again once every tab has closed
+  the object and one opens it anew.
+- **Rows leaving.** When the owner makes a document private, the `visible`
+  list sent after that commit removes it from the members' replicas.
+
+If the role comes from anything but a commit in this object, Rowtide finds
+the change at the next commit, `sync` or `rows`. Close the person's sockets
+to make their devices reconnect and `sync`.
+
+**Revoking access reaches a device only when the device reaches the
+server.** A saved replica opens before the server has answered, and offline
+it keeps answering. A person whose access ended while their browser was
+closed or offline can read the rows they already had until the server
+answers `forbidden`. The same holds when no tab holds the replicas at the
+moment of the refusal: the file stays until the server refuses again.
 
 The workspace's `removeMember` deletes the member's assignments and
-membership in one transaction. The removed member's replica empties, the
-page shows no access, and the server answers their calls with 403
-([the check](../examples/verify/workspace.mjs)). The example opens the replica
-again with a new `attempt` after access changes, because a replica stopped
-for `forbidden` stays stopped until a tab opens it anew.
+membership in one transaction. The removed member's page shows no access,
+their replica holds no rows, and the server answers their calls with 403
+([the check](../examples/verify/workspace.mjs)). A replica stopped for
+`forbidden` stays stopped, so the example opens it again, with a new
+`attempt`, after the person creates the workspace.
 
 ## Paths, tokens and the wire
 
-The server names the snapshot path in its `snapshot` message (by default
-`/live/<kind>/<name>/snapshot`). The returning-visit catch-up goes to
+The server names the snapshot path in its `snapshot` message: the socket's
+own path (`path` in its attachment, else `/live/<kind>/<name>`) and
+`/snapshot`. The returning-visit catch-up goes to
 `/live/<kind>/<name>/catch-up`, and only when the hub has `fetch`. Both go
-through `HubApp.snapshotUrl` first. When it returns null the link refuses to
-fetch, and the token is not sent.
+through `HubApp.snapshotUrl` first. When it returns null, nothing is fetched
+and the token is not sent.
 
+<!-- excerpt: examples/excerpts/browser/auth-and-visibility.ts#paths -->
 ```ts
-import { objectPath, sameOriginUrl, socketUrl } from "@rowtide/sync/browser";
+import { objectPath, sameOriginUrl, socketUrl, type HubApp } from "@rowtide/sync/browser";
 
-const app = {
+const app: HubApp<Caller> = {
   socketUrl: (object, origin) => socketUrl(objectPath(object), origin),
-  // A token goes only to `/live/...` on this page's own origin.
+  // A token goes only to this page's own origin.
   snapshotUrl: (path, origin) => sameOriginUrl(path, origin),
-  // ...
+  // …
 };
 ```
 
 `sameOriginUrl(path, origin, prefix = "/live/")` returns an absolute URL
 only when the path starts with the prefix and resolves to the page's own
 origin. A server message is data: a bug or a misrouted object could name
-another host, and the token would go with the request. The holder fetches
-snapshots with the token in `Authorization`, `credentials: "omit"` and
-`cache: "no-store"`. `socketUrl` accepts a `host` the application trusts,
-always over `wss:`.
+another host, and the token would go with the request. Rely on it for the
+origin only. The prefix is compared before `..` is resolved, so
+`/live/../api/x` gives `/api/x` on your origin.
+
+The holder fetches snapshots with the token in `Authorization`,
+`credentials: "omit"` and `cache: "no-store"`. The catch-up request carries
+the token in `Authorization` too. `socketUrl` uses `ws:` for an `http:` page
+and `wss:` otherwise. It accepts a `host` you trust, always over `wss:`; the
+socket's token goes to that host.
 
 ## Token refresh and expiry
 
-- `TokenSource` keeps one token for every connection and asks the host once
-  however many connections want one. Its first ask is forced, so the host
-  can set its clock from a newly issued token (`TokenClock.fresh`). A kept
-  token is reused while it has more than `REUSE_TOKEN_WHILE_LEFT_MS` (90
-  seconds) left.
+- `TokenSource` keeps one token for every connection and asks you once
+  however many connections want one. Its first ask is forced, so you can set
+  your clock from a newly issued token (`TokenClock.fresh`). A kept token is
+  reused while it has more than `REUSE_TOKEN_WHILE_LEFT_MS` (90 seconds)
+  left.
 - `TokenRefresh` sends a socket a fresh token (`auth`)
   `refreshBeforeExpiryMs` before expiry. When no tab answers, it asks again
-  after `refreshAtLeastAfterMs`. A null token means signed out.
-- The close codes are the host's, in `LinkWire.close`. `tokenExpired`
-  reconnects at once with a forced fresh token. `otherPerson` ends the
-  session and deletes that person's replicas. `noKeepalive` is a dropped
-  socket. The examples use 4001, 4002 and 4000
+  after `refreshAtLeastAfterMs`. When `expiryOf` returns null, no refresh is
+  scheduled.
+- A null token means signed out, and deletes the person's replicas. When
+  `getToken` fails for another reason, such as the network, throw instead.
+- The close codes are yours, in `LinkWire.close`. `tokenExpired` reconnects
+  at once with a forced fresh token. `otherPerson` ends the session and
+  deletes that person's replicas. `noKeepalive` is a dropped socket. The
+  examples use 4001, 4002 and 4000
   ([protocol.ts](../examples/shared/protocol.ts)).
 - A `token_expired` error on the socket reconnects the same way, at most once
-  every 10 seconds. A second one sooner is passed on, so nothing loops.
+  every 10 seconds. A second one sooner is handled as any other error, so
+  nothing loops.
 
 ## Sign-out
 
-`DeviceSync.signOut()` deletes the person's replicas, then stops. It first
-records the sign-out in `localStorage` (`signOuts(config)`), then asks the
-hub's holder to delete the files. Without a holder it removes the pool's
-folder itself. It resolves `"holder"`, `"folder"` or `"later"`; with
-`"later"`, the next hub that gets a holder finishes the wipe from the record.
+`DeviceSync.signOut()` deletes the person's replicas, then stops. It doesn't
+end your own session or revoke the token.
 
-The same wipe runs when the host's token source returns null, and when a tab
-or token for another person appears. `notePerson` records the previous
-person as owed a wipe even if no hub saw the change. A session started with
-`viewAs` keeps every replica in memory and never writes a file. Replica file
-names hold SHA-256 digests of the person and object names, not the names.
+It first records the sign-out in `localStorage` (`signOuts(config)`), then
+asks the hub's holder to delete the files. Without an answer from a holder it
+removes the pool's folder itself, which deletes everyone's replicas. It
+resolves `"holder"`, `"folder"` or `"later"`; with `"later"`, the next hub
+that gets a holder finishes the wipe from the record. Without `localStorage`
+there is no record, so nothing finishes it.
+
+The hub also deletes the person's replicas when your token source returns
+null, and when a tab or token for another person appears. With no holder at
+that moment it does so when one attaches, but only while that hub lives, so
+call `signOut()` as well. When sync starts for a different person than the
+last one on this device, `notePerson` records the last one as owed a wipe,
+even if no hub saw the change.
+
+A session started with `viewAs`, or whose token says so (`tokenFacts`), keeps
+every replica in memory and never saves one. When a null token or another
+person ends such a session, only the replicas in memory are deleted. Files
+the same person saved in an earlier, ordinary session can stay on the device
+until `signOut()` runs for them or the files have been unused for
+`CopyStoreConfig.unusedMs`.
+
+A replica file is not encrypted. Its name holds SHA-256 digests of the person
+and object names, but inside it are the rows, the person's ID, the object's
+name, and waiting writes with their arguments and caller. `localStorage`
+holds the ID of the last person and of those still owed a wipe. Treat every
+row and column a role is sent as readable by whoever can use that browser
+profile.

@@ -1,0 +1,11 @@
+{
+  // Type-checks the guides' Worker excerpts against src/, without a packed tarball: `node scripts/excerpts.mjs --types`.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["@cloudflare/workers-types"],
+    "allowImportingTsExtensions": true,
+    "paths": { "@rowtide/sync/*": ["../../src/*/index.ts"] }
+  },
+  "include": ["worker"]
+}
