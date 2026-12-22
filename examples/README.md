@@ -77,4 +77,4 @@ the rest; these examples keep theirs in [shared/](shared/):
 
 The folder is about 1,300 lines of TypeScript, the demo's sign-in and page
 included: what an application writes before its first table. A kit that
-shrinks it is [not planned before the beta](../ROADMAP.md).
+shrinks it is [not planned yet](../ROADMAP.md).

@@ -1,6 +1,6 @@
 # Limitations and stability
 
-Rowtide is alpha software. This page lists what it doesn't do, what it
+Rowtide is beta software. This page lists what it doesn't do, what it
 needs from the browser and the server, how its API may change before 1.0,
 and how to report a problem.
 

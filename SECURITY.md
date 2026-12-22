@@ -23,7 +23,7 @@ advisory is published and credits you unless you ask otherwise.
 
 ## Supported versions
 
-Rowtide is in alpha. Only the latest published version gets fixes.
+Rowtide is in beta. Only the latest published version gets fixes.
 
 ## What counts
 
