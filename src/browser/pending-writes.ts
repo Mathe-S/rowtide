@@ -126,6 +126,11 @@ export class PendingWrites<Caller> {
     if (write && write.tab === null && tab !== null) this.#writes.set(id, { ...write, tab });
   }
 
+  /** Writes kept before anyone could say who made them (no tab gave a token) are the session's person's. */
+  madeBy(caller: Caller) {
+    for (const [id, write] of this.#writes) if (write.caller === null) this.#writes.set(id, { ...write, caller });
+  }
+
   /** In the order they were made. */
   all(): PendingWrite<Caller>[] {
     return [...this.#writes.values()];

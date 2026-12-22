@@ -198,6 +198,9 @@ type SnapshotMessage = Extract<LinkServerMessage, { t: "snapshot" }>;
 type InboxEntry = { item: ReplicaInboxItem | SnapshotMessage; asked?: number };
 type Holder = HolderHandle;
 
+/** One try to run a tab's write in the replica: `stamped` once it has its time, `taken` once the link sends it for a tab that closed. */
+type WriteAttempt<Caller> = { stamped?: PendingWrite<Caller>; taken: boolean };
+
 export class ObjectLink<Caller> {
   readonly key: string;
   readonly spec: DeviceObjectSpec;
@@ -313,6 +316,8 @@ export class ObjectLink<Caller> {
    * stay here for the next saved one.
    */
   #leaveOut = new Set<string>();
+  /** The session's caller, as of the last replica opened: a link serves one person. */
+  #caller: Caller | null = null;
   /** Writes let go when the holder stalled, that it may still run and that are then undone. */
   #undoing = 0;
   /** Ended writes to clear from the replica once one is open. */
@@ -756,9 +761,24 @@ export class ObjectLink<Caller> {
    * as a confirmed write). Not ready without a replica with rows, or while a
    * snapshot downloads; `lost` past the drop limits. A holder that doesn't
    * answer in time leaves the write to the object too, and undoes it if it
-   * runs it after all.
+   * runs it after all. A tab that closed meanwhile can't send it: the link does.
    */
   async write(write: TabWrite, caller: Caller | null, tab: string | null): Promise<WriteAnswer> {
+    const attempt: WriteAttempt<Caller> = { taken: false };
+    const answer = await this.#runInReplica(write, caller, tab, attempt);
+    if (answer.local || tab === null || this.#host.hasTab(tab)) return answer;
+    if (answer.reason === "lost" || answer.reason === "too-large" || this.pending.has(write.id) || this.#stopped || this.#closed) return answer;
+    attempt.taken = true;
+    this.#leaveOut.delete(write.id);
+    const as = caller ?? this.#caller;
+    // What the replica saved of it isn't known here, as for one a tab sends again.
+    const { sent: _sent, ...made } = attempt.stamped ?? this.#writes.stamp(write, as, null);
+    await this.resend(made, as, null);
+    return answer;
+  }
+
+  /** Runs a tab's write in the replica and keeps it, or says why not: then someone else sends it. */
+  async #runInReplica(write: TabWrite, caller: Caller | null, tab: string | null, attempt: WriteAttempt<Caller>): Promise<WriteAnswer> {
     const holder = this.#host.holder();
     const replica = this.#replica;
     if (
@@ -777,6 +797,7 @@ export class ObjectLink<Caller> {
     const refusal = this.#writes.refusal(write.id);
     if (refusal) return { local: false, reason: refusal };
     const pending = this.#writes.stamp(write, caller, tab);
+    attempt.stamped = pending;
     if (sizeOfWrite(pending) > this.#maxWriteBytes) return { local: false, reason: "too-large" };
     let result: HolderWriteResult | "stalled";
     try {
@@ -786,8 +807,8 @@ export class ObjectLink<Caller> {
         this.#undoing++;
         void run
           .then(
-            (late) => (late.local ? this.#undoLate(holder, replica.id, write.id) : undefined),
-            () => void this.#leaveOut.add(write.id),
+            (late) => (late.local && !attempt.taken ? this.#undoLate(holder, replica.id, write.id) : undefined),
+            () => void (attempt.taken || this.#leaveOut.add(write.id)),
           )
           .finally(() => {
             this.#undoing--;
@@ -817,7 +838,8 @@ export class ObjectLink<Caller> {
   }
 
   /**
-   * A write a tab made through a hub that restarted (WebKit, `hub.ts`):
+   * A write a tab made through a hub that restarted (WebKit, `hub.ts`), or
+   * that its tab closed on before it was answered (no `tab` hears of it):
    * kept under its first ID and `now`, run in the replica if one is open (and
    * kept even if it doesn't run there), and sent.
    */
@@ -826,12 +848,17 @@ export class ObjectLink<Caller> {
     if (this.pending.has(write.id)) return this.pending.claim(write.id, tab);
     if (this.#stopped || this.#closed) return;
     const pending: PendingWrite<Caller> = { ...write, schemaVersion: this.spec.schemaVersion, caller, tab };
+    this.#writes.keep(pending);
+    await this.#listInReplica(pending);
+  }
+
+  /** Has the open replica list a write this link already sends, and run it if it can. One without rows yet runs it over the snapshot. */
+  async #listInReplica(write: PendingWrite<Caller>) {
     const holder = this.#host.holder();
     const replica = this.#replica;
-    this.#writes.keep(pending);
-    if (!holder || !replica || replica.generation !== holder.generation || this.#status.version === null) return;
+    if (!holder || !replica || replica.generation !== holder.generation) return;
     try {
-      const result = await holder.call<HolderWriteResult>("write", { id: replica.id, write: replicaWrite(pending), keep: true } satisfies WriteArgs<Caller>);
+      const result = await holder.call<HolderWriteResult>("write", { id: replica.id, write: replicaWrite(write), keep: true } satisfies WriteArgs<Caller>);
       if (result.local && "value" in result && result.tables.length)
         this.#host.notify({ t: "changed", object: this.key, tables: result.tables, version: this.#status.version, notice: [] });
     } catch {
@@ -870,6 +897,7 @@ export class ObjectLink<Caller> {
     this.#opening = false;
     if (this.#closed || this.#stopped) return;
     if (token === null) return this.#host.signedOut();
+    if (caller) this.pending.madeBy((this.#caller = caller as Caller));
     const session = this.#host.session();
     const holder = this.#host.holder();
     if (!session || !holder || this.#closed || this.#stopped) return;
@@ -1222,9 +1250,17 @@ export class ObjectLink<Caller> {
       if (item.t === "refused" && !settled.has(item.id)) settled.set(item.id, { id: item.id, ok: false, error: item.error });
       if (item.t === "delta") for (const id of item.applied) if (!settled.has(id)) settled.set(id, { id, ok: true });
     }
+    const waited = new Map(this.pending.all().map((write) => [write.id, write]));
     const heard = this.#writes.settle([...settled.values()]);
     if (!this.#saves) for (const id of heard) if (settled.get(id)?.ok === false) this.#leaveOut.add(id);
     this.#ended(result.ended, heard);
+    this.#unrecorded(
+      [...settled.values()].flatMap((outcome) => {
+        const write = waited.get(outcome.id);
+        if (outcome.ok || !write || heard.has(outcome.id) || result.ended?.some(({ id }) => id === outcome.id)) return [];
+        return [{ id: write.id, method: write.method, madeAt: write.now, endedAt: Date.now(), outcome: "refused" as const, error: outcome.error }];
+      }),
+    );
     this.#whole = result.status === "applied" && result.whole === true;
     if (result.checked && this.#checked(result.checked)) return false;
     this.#askCheck();
@@ -1478,6 +1514,9 @@ export class ObjectLink<Caller> {
     if (this.#saves) this.#leaveOut.clear();
     const joined = this.#writes.adopt(over.length ? writes.filter((write) => !over.includes(write.id)) : writes);
     this.#forget(over);
+    // Taken while the replica was opening, after it was given the list: it has to know them to record a refusal.
+    const listed = new Set(writes.map((write) => write.id));
+    if (opened.writes) for (const write of this.pending.all()) if (!listed.has(write.id)) void this.#listInReplica(write);
     // On a socket that takes writes already these follow. Otherwise they go with the others, in the replica's order.
     if (joined && this.#admitted) void this.#writes.flush();
     // Seen by the person, or heard by a tab, while no replica was open.
@@ -1551,6 +1590,13 @@ export class ObjectLink<Caller> {
     void this.#clearEnded(ended.filter((outcome) => heard.has(outcome.id)).map((outcome) => outcome.id));
     const unheard = ended.filter((outcome) => !heard.has(outcome.id));
     if (unheard.length) this.#setLate([...this.#late, ...unheard]);
+  }
+
+  /** Refusals no tab heard, of writes the replica couldn't list (its disk failed): told for as long as this hub lives. */
+  #unrecorded(refused: readonly LateOutcome[]) {
+    if (!refused.length) return;
+    this.#unsaved = [...this.#unsaved, ...refused];
+    this.#setLate([...this.#late, ...refused]);
   }
 
   /** A write its tab sent to the object instead ran in the replica after all: it is undone there. */

@@ -63,10 +63,12 @@ export function plan(seed, length = 300) {
   const steps = [];
   let marks = 0;
   const device = () => Math.floor(r() * devices.length);
+  // Half the closed tabs crash. The others leave, most of them right after a write.
+  const leaving = () => (more() < 0.5 ? {} : { leaves: true, ...(more() < 0.7 ? { last: { id: pick(more, CARDS), mark: `l${++marks}` } } : {}) });
   const fault = {
     cut: () => ({ do: "cut", device: device() }),
     silent: () => ({ do: "silent", device: device() }),
-    tabs: () => pick(r, [() => ({ do: "close-tab", device: device(), tab: Math.floor(r() * 2) }), () => ({ do: "new-tab", device: device() })])(),
+    tabs: () => pick(r, [() => ({ do: "close-tab", device: device(), tab: Math.floor(r() * 2), ...leaving() }), () => ({ do: "new-tab", device: device() })])(),
     browser: () => ({ do: "browser", device: device() }),
     disk: () => ({ do: "disk", device: device(), after: Math.floor(r() * 40) }),
     requests: () => ({ do: "requests", device: device(), fail: 1 + Math.floor(r() * 2) }),
@@ -255,7 +257,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     // What a person made and the replica took: run, or its end told or kept to be told.
     for (const device of devices) {
       for (const write of device.writes.values()) {
-        if (!write.accepted || object.ran.has(write.id) || write.undone || write.cancelled || write.cancelling) continue;
+        if (!(write.accepted || write.left) || object.ran.has(write.id) || write.undone || write.cancelled || write.cancelling) continue;
         // One on its way to a tab that closed is the tab's to have shown (docs/limitations.md).
         const left = device.tabs.includes(write.tab) ? (write.heard?.outcome !== "kept" && write.heard) || write.late : ((write.heard?.outcome !== "kept" && write.heard) || write.late || device.posted.has(write.id));
         // What someone without access is told lasts as long as the browser is open (docs/limitations.md).
@@ -319,7 +321,8 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           return true;
         case "close-tab": {
           if (!device.hub || device.tabs.length < 2) return false;
-          if (device.closeTab(step.tab % device.tabs.length)) device.hold(0);
+          if (step.last) device.write(step.tab, "cards.append", step.last, nextId("write"));
+          if (device.closeTab(step.tab % device.tabs.length, step.leaves)) device.hold(0);
           return true;
         }
         case "browser":

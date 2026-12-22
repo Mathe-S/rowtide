@@ -128,7 +128,7 @@ export class LinkWrites<Caller> {
   }
 
   /** A tab's write as it waits, with the device's `now` as the object sees it. `sent`: it goes straight out once it ran. */
-  stamp(write: TabWrite, caller: Caller, tab: string | null): PendingWrite<Caller> {
+  stamp(write: TabWrite, caller: Caller | null, tab: string | null): PendingWrite<Caller> {
     const stamped = { ...write, now: this.objectNow(), sent: this.#flushed, caller, tab };
     return this.#offset === null ? stamped : { ...stamped, clockOffset: this.#offset };
   }

@@ -28,6 +28,12 @@ to 8.
 - **A replica is built again for a new schema in one transaction.** The old
   file was deleted first, so a full disk or a crash in that moment lost the
   writes in it. Fixed in 0.2.0-beta.4 too.
+- **A write goes out though its tab closed right after making it.** The hub left
+  it to that tab when the replicas went with the tab. Another tab of the person
+  has to be open ([limits](docs/limitations.md#waiting-writes)). Fixed in
+  0.2.0-beta.5 too.
+- **A call posted just before another person signed in is turned down.** It
+  could run as that person. Fixed in 0.2.0-beta.5 too.
 - **Offline goes on past the token**, for the same person and up to
   `HubApp.offlineMs` (seven days), in saved replicas
   ([the rules](docs/writes.md#offline-past-the-token)).

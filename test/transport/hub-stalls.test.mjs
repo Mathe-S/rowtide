@@ -80,6 +80,28 @@ describe("a holder that stops answering", () => {
     expect(f.muts()).toEqual([]);
   });
 
+  it("sends a write itself when its tab closed on a frozen holder, and doesn't undo it when it runs after all", async () => {
+    f.restart({ stallMs: 50 });
+    const frozen = freezable();
+    const on = f.tab();
+    f.hold(on, frozen.given);
+    on.open();
+    await f.current(on);
+    const closing = f.tab();
+    closing.open();
+    await f.current(closing);
+
+    frozen.freeze();
+    closing.send({ t: "call", id: 900, op: "write", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "house!" } } });
+    closing.send({ t: "bye" });
+    await until(() => expect(f.board.ran).toEqual(["w1"]));
+    frozen.thaw();
+    await f.current(on);
+    expect(await on.query("cards.get", { id: "a" })).toMatchObject({ local: true, value: { body: "house!" } });
+    await until(async () => expect(await on.inspect()).toMatchObject({ writes: [], link: { pending: [] } }));
+    expect(f.board.ran).toEqual(["w1"]);
+  });
+
   it("ends a tab's query the holder isn't answering, and its watch runs again", async () => {
     f.restart({ stallMs: 50 });
     const frozen = freezable();

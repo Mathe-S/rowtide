@@ -49,6 +49,14 @@ not kept:
 - when the object was wiped while they waited: they are refused with
   `conflict`, since the rows they were made over are gone.
 
+A write made in the moment a tab closes goes out as long as another tab of the
+same person is open. It can be lost without a word:
+
+- when it was the last tab, and it closed before the replica had saved the
+  write;
+- when the hub had just answered that the replica can't take the write, and the
+  tab closed before it sent it another way.
+
 Three gaps in what a person is told:
 
 - A refusal counts as told once it was sent to the tab that made the write. If
