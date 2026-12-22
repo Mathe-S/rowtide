@@ -50,6 +50,21 @@ jobs:
         env:
           TRACES: 1000
 
+  live:
+    name: Devices against a local copy of the test Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm live --local --probe cost --probe log --probe fanout
+      - run: pnpm live --local --soak 10 --every-ms 500 --rest-minutes 1
+
   browsers:
     name: Workers and two builds (${{ matrix.browser }})
     runs-on: ubuntu-latest

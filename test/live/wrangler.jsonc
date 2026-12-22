@@ -1,0 +1,14 @@
+{
+  // The deployed test Worker (README.md). Its two secrets are set with `wrangler secret put`; without them it answers nothing.
+  "name": "rowtide-live-test",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-01",
+  "alias": {
+    "@rowtide/sync/core": "../../src/core/index.ts",
+    "@rowtide/sync/cloudflare": "../../src/cloudflare/index.ts"
+  },
+  "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "LiveObject" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveObject"] }],
+  "version_metadata": { "binding": "BUILD" },
+  "observability": { "enabled": true }
+}

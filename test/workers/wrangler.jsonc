@@ -10,10 +10,11 @@
       { "name": "CARDS", "class_name": "CardsObject" },
       { "name": "NOTES", "class_name": "NotesObject" },
       { "name": "PLAIN", "class_name": "PlainObject" },
-      { "name": "SIMULATED", "class_name": "SimulatedObject" }
+      { "name": "SIMULATED", "class_name": "SimulatedObject" },
+      { "name": "LIVE", "class_name": "LiveObject" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CardsObject", "NotesObject", "PlainObject", "SimulatedObject"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CardsObject", "NotesObject", "PlainObject", "SimulatedObject", "LiveObject"] }],
   // Test value only.
   "vars": { "TOKEN_SECRET": "server-test-secret" }
 }
