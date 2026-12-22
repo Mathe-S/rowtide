@@ -24,9 +24,11 @@ import { quote, rowIdSql, userTables, type TableShape } from "./copy-tables.js";
  * - Undo runs newest first, and each step must change exactly one row;
  *   otherwise `UndoConflictError`, and the copy is emptied for a snapshot.
  *
- * Not covered: BLOB columns (`json_object` refuses them, so a write to one
- * fails in the copy and goes to the object as a confirmed write) and tables
- * with more columns than SQLite's function argument limit.
+ * Not covered: rows that hold a BLOB (`old` is JSON, which has none, and the
+ * object can't send one either) and tables with more columns than SQLite's
+ * function argument limit. A write that changes or deletes such a row fails
+ * in the copy and goes to the object as a confirmed write; one that inserts
+ * it runs, since undoing that needs no old row.
  */
 
 /** Undo met a row that isn't as its write left it: the copy can't be trusted and is emptied for a snapshot. */
@@ -61,13 +63,15 @@ export function installUndoLog(db: Database, shapeOf: (table: string) => TableSh
     const shape = shapeOf(table);
     const columns = [...shape.columns.keys()];
     const json = (ref: string) => `json_object(${columns.map((column) => `${literal(column)}, ${ref}.${quote(column)}`).join(", ")})`;
+    // Said outright: `json_object` refuses most BLOBs, but reads one that happens to be valid JSONB as the JSON it encodes.
+    const noBlobs = `SELECT RAISE(ABORT, 'a row that holds a BLOB can''t be undone') WHERE 'blob' IN (${columns.map((column) => `typeof(OLD.${quote(column)})`).join(", ")});`;
     const log = (op: string, pk: string, old: string) =>
       `INSERT INTO _undo (write_id, tbl, op, pk, old) SELECT write_id, ${literal(table)}, '${op}', ${pk}, ${old} FROM _undo_state;`;
     const trigger = (op: string, event: string, body: string) =>
       db.exec(`CREATE TRIGGER ${quote(`_undo_${table}_${op}`)} AFTER ${event} ON ${quote(table)} WHEN ${RECORDING} BEGIN ${body} END`);
     trigger("i", "INSERT", log("i", rowIdSql(shape.key, "NEW"), "NULL"));
-    trigger("u", "UPDATE", log("u", rowIdSql(shape.key, "NEW"), json("OLD")));
-    trigger("d", "DELETE", log("d", rowIdSql(shape.key, "OLD"), json("OLD")));
+    trigger("u", "UPDATE", noBlobs + log("u", rowIdSql(shape.key, "NEW"), json("OLD")));
+    trigger("d", "DELETE", noBlobs + log("d", rowIdSql(shape.key, "OLD"), json("OLD")));
   }
 }
 

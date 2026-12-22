@@ -109,6 +109,8 @@ export class FakeServer {
   fetches = 0;
   /** Snapshot answers to give instead of the object's, in order. */
   snapshotAnswers = [];
+  /** Every catch-up request's path. */
+  catchUpRequests = [];
   /** Catch-up answers to give instead of the object's, in order. */
   catchUpAnswers = [];
   /** Tokens the objects refuse at the upgrade, as a real object refuses one expired on its clock. */
@@ -159,6 +161,7 @@ export class FakeServer {
     const token = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "");
     const person = personOf(token);
     if (url.pathname.endsWith("/catch-up")) {
+      this.catchUpRequests.push(url.pathname);
       const given = this.catchUpAnswers.shift();
       if (given) return given;
       const object = this.objects.get(url.pathname.replace(/\/catch-up$/, ""));

@@ -50,6 +50,21 @@ describe("an independent runner", () => {
   });
 });
 
+describe("a row that holds a BLOB", () => {
+  // Any bytes, and bytes SQLite would take for its binary JSON (0x00 is JSONB's null).
+  for (const bytes of ["ff00ff", "00"]) {
+    it(`is left to the server when a write changes or deletes it (x'${bytes}')`, () => {
+      copy.db.exec(`UPDATE items SET title = x'${bytes}' WHERE id = 'a'`);
+      expect(writes.write(runner, rename("a", "oat milk"))).toEqual({ local: false, reason: "unavailable" });
+      expect(writes.write(runner, write("items.remove", { id: "a" }))).toEqual({ local: false, reason: "unavailable" });
+      expect(copy.db.selectValue("SELECT hex(title) FROM items WHERE id = 'a'")).toBe(bytes.toUpperCase());
+      expect(copy.undo.writes()).toEqual([]);
+      // Other rows of the table are written as ever.
+      expect(writes.write(runner, write("items.add", { title: "tea" }))).toMatchObject({ local: true });
+    });
+  }
+});
+
 describe("settling", () => {
   it("confirms in place when the server's rows equal the copy's", () => {
     const first = rename("a", "oat milk");

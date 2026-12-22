@@ -1,7 +1,7 @@
 import type { CopyObject } from "../core/index.js";
 import type { LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
 import type { CopyMode, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage } from "./messages.js";
-import { objectKeyOf } from "./endpoints.js";
+import { objectKeyOf, objectPath } from "./endpoints.js";
 import { ObjectLink, type HolderHandle, type LinkHost } from "./object-link.js";
 import { HOLDER_GONE, RpcClient, RpcError } from "./rpc.js";
 import { TokenSource, type TokenClock } from "./session-tokens.js";
@@ -82,6 +82,12 @@ export type HubApp<Caller> = {
   socketUrl(object: CopyObject, origin: string): string;
   /** The absolute URL of a path the object named, or null when a token must not go to it. */
   snapshotUrl(path: string, origin: string): string | null;
+  /**
+   * Where a returning copy asks for its catch-up while its socket opens: an
+   * absolute URL, sent the session's token, or null for the socket alone.
+   * When left out, `snapshotUrl` of `/live/<kind>/<name>/catch-up`.
+   */
+  catchUpUrl?(object: CopyObject, origin: string): string | null;
   tokenClock: TokenClock;
   /** The person a token names and whether it is a read-only view, read without verifying: they choose local state only. */
   tokenFacts(token: string): { person: string | null; viewAs: boolean };
@@ -581,6 +587,10 @@ export class SyncHub<Caller> {
       channels: () => this.#app.channels(tell),
       socketUrl: (spec) => this.#app.socketUrl(spec, this.#deps.origin),
       snapshotUrl: (path) => this.#app.snapshotUrl(path, this.#deps.origin),
+      catchUpUrl: (spec) => {
+        const { origin } = this.#deps;
+        return this.#app.catchUpUrl ? this.#app.catchUpUrl({ kind: spec.kind, name: spec.name }, origin) : this.#app.snapshotUrl(`${objectPath(spec)}/catch-up`, origin);
+      },
       openSocket: this.#deps.openSocket,
       fetch: this.#deps.fetch,
       random: this.#deps.random,

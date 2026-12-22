@@ -164,6 +164,9 @@ describe("endpoints", () => {
     expect(sameOriginUrl("//evil.example/live/x", origin)).toBeNull();
     expect(sameOriginUrl("/api/auth/x", origin)).toBeNull();
     expect(sameOriginUrl("/sync/x", origin, "/sync/")).toBe("https://app.example/sync/x");
+    // A path that climbs out of the prefix once resolved is another path.
+    for (const path of ["/live/../api/x", "/live/list/../../api/x", "/live/%2e%2e/api/x", "/live/..\\api/x"]) expect(sameOriginUrl(path, origin)).toBeNull();
+    expect(sameOriginUrl("/live/list/../board/x", origin)).toBe("https://app.example/live/board/x");
   });
 });
 

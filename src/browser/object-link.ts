@@ -123,6 +123,8 @@ export type LinkHost = {
   socketUrl(spec: DeviceObjectSpec): string;
   /** The absolute snapshot URL for a path the object named, or null when it isn't a same-origin `/live/` path. */
   snapshotUrl(path: string): string | null;
+  /** The absolute URL of the object's catch-up over HTTP, or null for none; without it, only the socket catches up. */
+  catchUpUrl?(spec: DeviceObjectSpec): string | null;
   openSocket?: OpenSocket;
   /** For a returning copy's catch-up over HTTP before its socket opens; without it, only the socket catches up. */
   fetch?: typeof fetch;
@@ -646,7 +648,8 @@ export class ObjectLink<Caller> {
       if (this.#socket && !this.#syncQueued) await this.#sendSync(holder, opened.id);
       else {
         // The socket isn't there yet: catch up over the page's connection meanwhile. Its `sync` waits in the queue behind this.
-        if (!this.#socket) await this.#catchUpByRequest(holder, opened.id, sayVersion);
+        // A copy without a version has nothing to catch up from: its snapshot comes with the socket.
+        if (!this.#socket && opened.version !== null) await this.#catchUpByRequest(holder, opened.id, sayVersion);
         this.#drive();
       }
       sayVersion();
@@ -940,7 +943,7 @@ export class ObjectLink<Caller> {
 
   /**
    * A returning copy's catch-up over HTTP while its socket opens
-   * (`POST /live/<kind>/<name>/catch-up`, the messages the socket's `sync`
+   * (a POST to the host's `catchUpUrl`, for the messages the socket's `sync`
    * would get): Cloudflare takes 0.55–1.2 s for a WebSocket upgrade about
    * half the time, and the browser opens one per IP at a time, while this
    * rides the page's connection. Only deltas
@@ -952,7 +955,7 @@ export class ObjectLink<Caller> {
    */
   async #catchUpByRequest(holder: Holder, id: number, asked?: () => void) {
     const fetcher = this.#host.fetch;
-    const url = this.#host.snapshotUrl(`/live/${this.spec.kind}/${encodeURIComponent(this.spec.name)}/catch-up`);
+    const url = this.#host.catchUpUrl?.(this.spec) ?? null;
     if (!fetcher || !url) return;
     const token = await this.#host.token({}).catch(() => null);
     if (!token || this.#closed || this.#stopped) return;
