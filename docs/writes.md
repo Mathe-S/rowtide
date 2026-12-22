@@ -104,12 +104,14 @@ server the host makes a repeated ID harmless:
 
 <!-- excerpt: examples/excerpts/worker/writes.ts#writes-receipt -->
 ```ts
-import { raiseVersion, readReceipt, RECEIPT_KEEP_MS, recordReceipt, syncState, writeTooOld } from "@rowtide/sync/cloudflare";
+import { raiseVersion, readReceipt, RECEIPT_KEEP_MS, recordReceipt, syncState, writeOfAnotherLife, writeTooOld } from "@rowtide/sync/cloudflare";
 
 const recorded = readReceipt(sql, caller.identity, id);
 if (recorded) return { ok: true, value: recorded.value, version: syncState(sql).version };
 // No receipt, but old enough that one may have been dropped: it may have run.
 if (writeTooOld(deviceNow, Date.now(), RECEIPT_KEEP_MS)) throw new Refusal("conflict");
+// Made over the rows of an object that was wiped since.
+if (writeOfAnotherLife(sql, life)) throw new Refusal("conflict");
 const { version, value } = ctx.storage.transactionSync(() => {
   const version = raiseVersion(sql, Date.now());
   const value = method.run(context, args);
@@ -139,6 +141,10 @@ all of this holds:
   `conflict`. The check goes by the device's time, so a clock that runs
   ahead makes a write look newer than it is. A write sent without a time, as
   the examples' confirmed writes are, passes it.
+- **A write made in another life of the object is refused**
+  (`writeOfAnotherLife`), not run: the object was wiped since, and its
+  receipts with it ([more](./recovery.md#an-object-that-started-over)). The
+  device sends the life as `life` in `mut`. A write without one passes.
 
 Receipts are per caller. Pass the verified identity, so another person's
 write under the same ID is their own. Confirmed writes use the same receipts

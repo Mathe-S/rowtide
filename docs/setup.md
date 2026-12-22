@@ -168,7 +168,9 @@ async alarm() {
 ```
 
 - **Routes.** The server names a snapshot at the socket's path plus
-  `/snapshot`. A returning replica asks for a catch-up with a `POST` to
+  `/snapshot`. A device asks for it in pages, with an `Accept` header:
+  when `acceptsPages(accept)` says so, answer with `snapshotStream`, else
+  with `readSnapshot`. A returning replica asks for a catch-up with a `POST` to
   `/live/<kind>/<name>/catch-up` while its socket opens, or to the address
   `HubApp.catchUpUrl` gives; without that route, or without `fetch` in the
   hub, the socket catches up alone. `objectPath` builds

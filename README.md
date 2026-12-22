@@ -26,7 +26,7 @@ in any 0.x minor version. Read [the limitations](docs/limitations.md) first.
   is as it is lives in the [guides](#guides), not in the log.
 
 ```sh
-pnpm add @rowtide/sync @sqlite.org/sqlite-wasm@3.54.1-build1
+pnpm add @rowtide/sync@next @sqlite.org/sqlite-wasm@3.54.1-build1
 ```
 
 The SQLite version is the one Rowtide is built and tested against; a newer
@@ -57,6 +57,8 @@ one may not type-check.
 | [Writes](docs/writes.md) | Optimistic writes, replay, receipts and their limits |
 | [Recovery](docs/recovery.md) | What mends itself, and troubleshooting |
 | [Limitations](docs/limitations.md) | Limits, supported browsers, stability and upgrades |
+| [Protocol](docs/protocol.md) | The messages and the files, and [why](docs/decisions/README.md) |
+| [Moving to 0.3](docs/migrating-to-0.3.md) | What a host on 0.2 changes |
 | [Examples](examples/README.md) | Two applications that run from the tarball |
 
 [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) ·

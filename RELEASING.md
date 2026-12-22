@@ -45,7 +45,12 @@ was reviewed and what the registry serves.
    npm publish rowtide-sync-<version>.tgz --access public --tag beta
    ```
 
-   A release goes out under `beta` first. `latest`, which a plain install
+   A release from the `next` branch, where 0.3 is built, goes out under
+   `--tag next` and stays there: skip the step that moves `latest`. Its
+   install lines say `@rowtide/sync@next`, and the landing page keeps the
+   release that `latest` serves.
+
+   Any other release goes out under `beta` first. `latest`, which a plain install
    takes, moves only once the registry's copy is checked (below).
 
 ## After

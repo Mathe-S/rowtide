@@ -4,6 +4,46 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## 0.3.0-alpha.0
+
+The breaking release before 1.0, in the making, under the npm tag `next`
+([#18](https://github.com/Mathe-S/rowtide/issues/18)). **Read
+[Moving from 0.2 to 0.3](docs/migrating-to-0.3.md).** More breaking changes
+may follow in the next alphas.
+
+- **A device could keep or miss rows for good while it said it was
+  current.** It took a catch-up of over 500 rows, a table that needs a list of
+  IDs after it (its rule has a `dependsOn`, or a condition for the role), and
+  a connection or browser that closed between the changes and that list. The device had saved a version
+  it hadn't fully received. A catch-up now moves the version once, at its
+  end ([why](docs/decisions/0005-a-catch-up-moves-the-version-once.md)).
+  0.2 has this fault; the fix is in the server.
+- **"Copy" is "replica" in every public name.** No aliases: the guide has a
+  table of the old and the new.
+- **Sync protocol 2.** The server speaks 1 and 2, and a device asks a server
+  of 0.2 in 1, so the two may be deployed in any order
+  ([the protocol](docs/protocol.md)).
+- **Snapshots come in pages.** The server reads and sends 500 rows or 256 KB
+  at a time and answers others in between, instead of holding a whole
+  replica in memory. The host's snapshot route has to offer it:
+  `acceptsPages`, `snapshotStream`. While one comes, the replica is empty and
+  reads go to the server.
+- **An object has a life.** One that was wiped and starts over gets another,
+  so a replica of the old one takes a snapshot, and
+  `writeOfAnotherLife` lets the host refuse a write made over rows that are
+  gone. In a new table, `_sync_meta`.
+- **`on()`** in `dependsOn`: a written row sends the list of the rows under
+  it, not of the whole table
+  ([how](docs/auth-and-visibility.md#dependencies-on-one-row)).
+- **A long list of IDs comes in parts** of 256 KB.
+- **Replica format 4.** Formats 2 and 3 are upgraded in place with their
+  waiting writes. **0.2 can't read format 4**: after a rollback it builds the
+  replica again, and instant writes that waited in it are lost.
+- The messages between tabs, hub and holder changed: raise your
+  `transportVersion`.
+- Reserved for parts of an object: the messages `follow` and `followed`, and
+  `scopes` in `sync`. Every server refuses them for now.
+
 ## 0.2.0-beta.2
 
 Stated sizes for what is sent, and ways to see what a replica does

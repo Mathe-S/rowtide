@@ -138,6 +138,8 @@ and, for the whole table:
 - `dependsOn`: tables whose writes change which rows of this table a caller
   sees. Wrap one in `own()` when its writes change visibility only for the
   people its written rows belong to; that table needs a rule with a `scope`.
+  Wrap one in `on()` when each row depends on [one row](#dependencies-on-one-row)
+  of it.
 - `history`: a condition for rows kept out of every role's replicas.
 
 A role a rule doesn't name holds nothing of the table.
@@ -176,6 +178,34 @@ One commit that adds a shared document, a task and its assignment reaches
 three replicas as three sets of rows: the owner gets all three, the assignee
 gets all three, and another member gets only the document. No member gets the
 owner's note ([the check](../examples/verify/workspace.mjs)).
+
+### Dependencies on one row
+
+A write to a table in `dependsOn` sends each device the IDs of all the rows
+it may hold of the dependent table. That is 280 KB for 5,000 rows. When a
+row depends on one row of the other table, say which column names it:
+
+<!-- excerpt: examples/excerpts/worker/auth-and-visibility.ts#on -->
+```ts
+// A step is seen by whoever sees its task.
+steps: visibility(steps, {
+  roles: { owner: { rows: all }, member: { rows: (_caller, db) => inArray(steps.taskId, db.select({ id: tasks.id }).from(tasks)) } },
+  // A task written lists the steps with its ID in `taskId`, not every step.
+  dependsOn: [on(tasks, "taskId")],
+}),
+```
+
+The list is then only of the rows under the parents that were written. The
+other table needs a rule, and a key of one column. `on(own(tasks), "taskId")`
+is both.
+
+The list names those parents, so it goes only to someone who heard of each
+in the same commit: they got its row, or were told that it left. For anyone
+else the whole list goes. The same holds when the role isn't sent the column
+or gets it masked, when over 500 parents were written, and for a device from
+before 0.3. So a dependency can always be written with `on()`; it saves the
+most where people hold the parents, or with `own()`
+([why](decisions/0004-lists-among-parents.md)).
 
 ### When a rule is applied again
 
@@ -216,10 +246,12 @@ Rules keep rows and column values from a role. These still reach it:
 
 ## How rows reach a replica
 
-- **Snapshot.** `readSnapshot` reads the caller's visible rows of every ruled
-  table in one synchronous turn and reports the version it read at. It
-  throws `forbidden` for a caller with no role. A table the role holds
-  nothing of comes back empty, so the device clears it.
+- **Snapshot.** `snapshotStream` reads the caller's visible rows of every
+  ruled table in pages, for a device that asks for them (`acceptsPages`). It
+  asks for the caller's role again before each page and ends the answer when
+  it changed. `readSnapshot` reads them all in one synchronous turn, for any
+  other device. Both throw `forbidden` for a caller with no role. A table the
+  role holds nothing of comes back empty, so the device clears it.
 - **Deltas.** `SocketSync.afterCommit` sends each synced socket the written
   rows its role may hold. A changed row the caller may not hold is named for
   removal only when the role's `rows` is `all` or, for a scoped role, when
@@ -231,7 +263,8 @@ Rules keep rows and column values from a role. These still reach it:
   not hold and an ID that doesn't exist get the same answer. A table without
   a rule is refused with `invalid_args`.
 - **Dependencies.** A write to a table in `dependsOn` sends `visible` for the
-  dependent table. Reassigning a task in the workspace moves the task from
+  dependent table, whole or, with [`on()`](#dependencies-on-one-row), only
+  the rows under what was written. Reassigning a task in the workspace moves the task from
   one member's replica to another's though no task row was written.
 - **History.** Sync never sends a row that `history` matches. A query that
   reads such a table can't be sure the replica has every row, so the device
@@ -247,7 +280,7 @@ commit wrote.
 
 - **A new role** replaces the replica with a snapshot. Roles hold different
   columns, so a kept row could keep the old role's columns. The old rows stay
-  until the snapshot is applied.
+  until the snapshot begins to arrive.
 - **No role** answers `forbidden`. The link stops in phase `forbidden`, its
   waiting writes end refused with `forbidden`, and the replica is deleted
   with the writes saved in it. The link tries again once every tab has closed

@@ -88,8 +88,28 @@ deltas. The replica asks for the rows it lacks or holds older (`rows`) and
 drops the IDs not listed. No snapshot is needed.
 
 A full snapshot comes when the replica has none yet, when its label (schema
-version and role) differs from the caller's now, or when its version is
-ahead of the server's (the server's data was reset).
+version and role) differs from the caller's now, or when the object
+[started over](#an-object-that-started-over).
+
+### A snapshot that breaks off
+
+A snapshot comes in pages. Until the replica has caught up with the last of
+them, queries and instant writes answer `not-ready`. If the download breaks
+off, or the object restarts in the middle, what came is dropped and the
+snapshot is asked for again after a backoff. When the person's role changes
+meanwhile, the next one is for the new role.
+
+### An object that started over
+
+`createSyncTables` gives an object a random name, its life. When the object's
+storage is wiped and it starts again, it has another. A replica of the old
+life takes a snapshot, whatever its version, and an instant write that was
+made over the old rows is refused with `conflict` when the host checks
+`writeOfAnotherLife` ([writes](./writes.md#write-ids-receipts-and-retries)).
+
+An object restored from a backup keeps the life the backup had. Call
+`restartVersions` after a restore, so that no device holds a version it will
+use again.
 
 ### A message too large to send
 
@@ -132,8 +152,8 @@ the two sides read the table differently, which another fetch won't mend.
   version counts more migrations than the device's, every replica stops in
   `reload` instead and the hub asks every tab to reload (`onReload`).
 - **Protocol.** A device below the server's `MIN_SYNC_PROTOCOL` gets
-  `reload`. A device newer than the server gets `unavailable` and syncs again
-  later.
+  `reload`. A device newer than the server gets `unavailable` and asks once
+  more in the protocol before its own.
 
 ### A holder tab closing
 
@@ -161,7 +181,10 @@ older one after a rollback.
    no instant write waiting or running in any of its tabs. The other tabs of
    its build go to the end of the lock's queue then.
 3. The asking build's tab takes the lock and opens the replicas from their
-   files.
+   files. A file of an earlier release is upgraded in place, with the writes
+   that wait in it. A file of a later release is built again from a snapshot,
+   and the writes that waited in it are gone: that is what a rollback from
+   0.3 to 0.2 costs.
 
 Tabs that let go read `waiting`, their queries and instant writes answer
 `not-ready`, and the host uses the server. They don't ask for the replicas

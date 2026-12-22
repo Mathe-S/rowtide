@@ -61,7 +61,9 @@ pnpm test:two-builds
   visits and the fallbacks. `--chromium`, `--webkit` or `--firefox` picks
   one.
 - `test:two-builds` serves two builds of the harness in turn, with tabs of
-  both open: a deploy and a rollback, and which build has the replicas.
+  both open: a deploy and a rollback, and which build has the replicas. It
+  runs twice: with two builds of this source, and with the release before
+  as the older one.
 
 The browser checks need Playwright's browsers:
 `pnpm exec playwright install chromium webkit firefox`.
@@ -77,12 +79,15 @@ of its own: they stand in for the globals, so the engine's source knows
 nothing of it. A seed decides who writes what, and which faults happen:
 dropped and silent connections, closed tabs and browsers, failing disks, messages
 too large to send, a server that sleeps, is pruned, wiped or restored, expired tokens, changed
-roles. It checks that:
+roles. In some runs the server or a page is of the release before
+(`rowtide-0.2` in `package.json`), and a deploy or a rollback comes in the
+middle. It checks that:
 
 - a replica that says it is current holds exactly the rows its person may
   see at that version;
 - no message carries a row to a person who may not see it;
 - a write runs once, and is told its result once;
+- a write never runs in another life of the object than it was made in;
 - when the faults stop, everything becomes current.
 
 A failure prints its seed and the shortest steps that still show it, and

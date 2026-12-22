@@ -3,7 +3,8 @@ import { syncCallerOf } from "@rowtide/sync/core";
 // #endregion caller
 import type { SyncIdentity } from "@rowtide/sync/core";
 import { eq, inArray } from "drizzle-orm";
-import { all, defineSync, visibility, type Db } from "../../shared/define";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { all, defineSync, on, visibility, type Db } from "../../shared/define";
 import { assignments, documents, members, schema, tasks } from "../../workspace/definition";
 
 /** Compiled for docs/auth-and-visibility.md and docs/schema-and-migrations.md. */
@@ -18,6 +19,19 @@ export function callerFor(db: Db<typeof schema>, verified: SyncIdentity | null) 
   // #endregion caller
   return caller;
 }
+
+const steps = sqliteTable("steps", { id: text("id").primaryKey(), taskId: text("task_id").notNull(), done: integer("done").notNull() });
+
+export const stepRules = {
+  // #region on
+  // A step is seen by whoever sees its task.
+  steps: visibility(steps, {
+    roles: { owner: { rows: all }, member: { rows: (_caller, db) => inArray(steps.taskId, db.select({ id: tasks.id }).from(tasks)) } },
+    // A task written lists the steps with its ID in `taskId`, not every step.
+    dependsOn: [on(tasks, "taskId")],
+  }),
+  // #endregion on
+};
 
 export const rules = defineSync(schema, {
   roles: ["owner", "member"],

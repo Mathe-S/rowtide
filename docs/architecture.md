@@ -126,12 +126,15 @@ ends after 10 seconds, or when the replica stops syncing.
    for a catch-up over HTTP while the socket opens. It takes only deltas and
    `visible` lists from the answer.
 2. **Sync.** The device sends `sync` with the protocol, its label
-   (`<schema version>:<role>`) and version. A device whose protocol the
-   server no longer speaks gets `reload`.
-3. **Snapshot.** No replica, another label, or a version ahead of the
-   server's: the server sends `snapshot` with a path. The holder fetches
-   it with the token in `Authorization` and applies it, and the link sends
-   `sync` again. Each `sync` has a number, `n`, which the server puts on what
+   (`<schema version>:<role>`), version and the object's life. A device whose
+   protocol the server no longer speaks gets `reload`. One whose protocol the
+   server doesn't speak yet asks again in the one before.
+3. **Snapshot.** No replica, another label, a version ahead of the server's,
+   or an object that [started over](./recovery.md#an-object-that-started-over):
+   the server sends `snapshot` with a path. The holder fetches it with the
+   token in `Authorization` and applies it page by page, and the link sends
+   `sync` again. The rows may be read once the replica has caught up with the
+   last page. Each `sync` has a number, `n`, which the server puts on what
    it sends for it. Asking again takes the replica back to its saved version,
    so the link drops what carries an earlier number. A server from before
    0.2.0-beta.2 sends none: there the link asks again on a new socket.
@@ -145,6 +148,8 @@ ends after 10 seconds, or when the replica stops syncing.
 5. **Current.** Deltas of each later commit follow until the socket
    closes. A role change sends a new snapshot; no role sends `forbidden`,
    and the replica is deleted.
+
+[The protocol](./protocol.md) has every message, and the tables on both sides.
 
 A replica's phase is one of `waiting`, `connecting`, `catching-up`,
 `current`, `retrying`, `stalled`, or a stop: `forbidden`,

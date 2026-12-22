@@ -6,7 +6,7 @@ and how to report a problem.
 
 ## Status
 
-The API, the sync protocol and the replica format may still change. Pin the
+The API, the [sync protocol and the replica format](./protocol.md) may still change. Pin the
 version you use, and expect to change code when you move to a new minor
 version.
 
@@ -44,8 +44,10 @@ not kept:
   `unavailable` and are dropped;
 - when the replica is deleted: sign-out, another person signing in, access
   lost, or the browser evicting its files;
-- when a page of an older version of Rowtide opens the replica: it rebuilds
-  it without them.
+- when a page of an older version of Rowtide opens the replica, as after a
+  rollback from 0.3 to 0.2: it rebuilds it without them;
+- when the object was wiped while they waited: they are refused with
+  `conflict`, since the rows they were made over are gone.
 
 A refusal counts as told once it was sent to the tab that made the write. If
 that tab closes or crashes in the moment before it reads it, no other tab
@@ -141,8 +143,9 @@ Several versions meet during a deploy: old pages, a new server, and a
 shared worker from either build.
 
 - **Sync protocol.** Devices send `SYNC_PROTOCOL` with `sync`. A server
-  answers a device below `MIN_SYNC_PROTOCOL` with `reload`, and a device
-  newer than itself with `unavailable`, so it tries again later.
+  speaks every one from `MIN_SYNC_PROTOCOL` on and answers an older device
+  with `reload`. A device that meets an older server asks in the protocol
+  before its own ([the table](./protocol.md#which-protocol)).
 - **Schema version.** `syncSchemaVersion` changes when the migrations
   change, when a rule changes the roles, or the tables, keys, columns or
   masks a role is sent, or when `SYNC_REPLICA_FORMAT` changes. A row condition alone doesn't

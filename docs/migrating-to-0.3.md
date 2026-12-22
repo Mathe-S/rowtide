@@ -3,6 +3,44 @@
 0.3 is the one breaking release before 1.0. This page lists what a host
 changes. It grows until 0.3.0 is out.
 
+## Order of the deploy
+
+Any. The server speaks both protocols, a page of 0.3 speaks the older one to
+a server of 0.2, and a saved replica of 0.2 is upgraded in place with the
+writes that wait in it.
+
+**Going back costs something.** A page of 0.2 can't read a replica that 0.3
+has opened. It builds it again, and the instant writes that waited in it are
+lost. If that matters to you, ship the server first, and the pages once you
+are sure of it.
+
+## What a host changes
+
+1. The [names](#names), and the transport version of the hub and the tabs.
+2. **The snapshot route** answers in pages when asked. Without this
+   everything works, in one piece as before.
+
+   ```ts
+   // In the Worker: acceptsPages(request.headers.get("accept"))
+   const body = pages
+     ? snapshotStream(source, { caller, schemaVersion, report })
+     : JSON.stringify(readSnapshot(source, caller(), schemaVersion));
+   ```
+
+   `caller` is a function here: it is asked again before each page, so it
+   must read the role anew. The type stays `application/json`. If a proxy of
+   yours caches or keys by `Accept`, don't let it: `cache-control: no-store`.
+3. **A write names the object's life** in `life`, beside `now`. Pass it to
+   `writeOfAnotherLife(sql, life)` after the receipt check, and refuse with
+   `conflict` ([why](writes.md#write-ids-receipts-and-retries)). If your
+   object checks incoming messages against a schema, let `life` through.
+4. **Socket messages.** If your object checks or lists what a device may
+   send, add `follow`. If you make the sync tables in migrations of your own,
+   add `_sync_meta`; `reconcileTriggers` makes it when it is missing.
+5. **Optional: `on()`**, for a dependency where each row hangs on one row of
+   the other table ([how](auth-and-visibility.md#dependencies-on-one-row)).
+   It isn't part of the schema version, so no replica is replaced for it.
+
 ## Names
 
 Every public name now says "replica" where it said "copy". The names on the

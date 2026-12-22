@@ -218,8 +218,8 @@ Each case, and what happens:
   [gets them for its build](./recovery.md#two-builds-open-at-once). A tab whose `transportVersion` differs
   from its hub's sees `ended: "other-build"`.
 - **Sync protocol.** A device below the server's oldest protocol gets
-  `reload`. A device newer than the server gets `unavailable` and tries
-  again later.
+  `reload`. A device newer than the server asks again in the protocol before
+  its own ([the table](./protocol.md#which-protocol)).
 
 A rules change that changes the version but adds no migration keeps the
 migration count, so old pages stop their replicas without a reload prompt
