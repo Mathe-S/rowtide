@@ -11,17 +11,19 @@ import {
   type RowsMessage,
   type SyncMessage,
   type SyncSnapshot as ReplicaSnapshot,
+  type SnapshotLine,
+  type SnapshotTable,
   type SyncTableChanges,
   type VisibleMessage,
 } from "../core/index.js";
 import { quote, readShape, TableWriter, userTables, type TableShape } from "./replica-tables.js";
-import { addClockOffset, installSavedWrites, SavedWrites } from "./saved-writes.js";
+import { addWriteColumns, installSavedWrites, SavedWrites } from "./saved-writes.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
 import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
 
 /**
  * One person's replica of one object:
- * the object's tables, made by its migrations, and a header row in `_copy`.
+ * the object's tables, made by its migrations, and a header row in `_replica`.
  * It applies the object's sync messages, each in one transaction that also
  * saves the version a later `sync` resumes from. Messages come from the
  * transport in the order the socket delivered them.
@@ -29,7 +31,7 @@ import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
  * Versions:
  * - `version`: what the rows show, the last version received. Reads
  *   compare it with a loader's first result.
- * - `savedVersion`: what the next `sync` sends, saved in `_copy`. It trails
+ * - `savedVersion`: what the next `sync` sends, saved in `_replica`. It trails
  *   `version`: an object sends a commit's `delta` and then `visible` for
  *   tables depending on what it wrote, and a replica that saved the delta's
  *   version and closed before the `visible` would never be sent it again.
@@ -40,6 +42,10 @@ import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
  *   moves on once those rows are here.
  *   Replaying from a trailing version is harmless: deltas carry rows as
  *   they are now, removals of rows not held are ignored.
+ * - `shown`: `version`, or null while nothing may read the rows. A snapshot
+ *   in pages (`beginSnapshot`) holds rows read at different versions, the
+ *   first at `version` and the last at `wholeAt`, until the replica has
+ *   caught up to that one.
  */
 
 export type { ReplicaMigrations, ReplicaObject, ReplicaSnapshot, DeltaMessage, RowsMessage, SyncMessage, VisibleMessage };
@@ -54,9 +60,16 @@ export type ReplicaHeader = {
   label: string | null;
   /** The saved version; null before the first snapshot. */
   version: number | null;
+  /** The object's life the rows are of (`SyncSnapshot.life`), or null when it never said. */
+  life: string | null;
+  /** The version from which the rows show one state, after a snapshot in pages; null once they do. */
+  wholeAt: number | null;
   createdAt: number;
   usedAt: number;
 };
+
+export type SnapshotStart = Extract<SnapshotLine, { t: "start" }>;
+export type SnapshotEnd = Extract<SnapshotLine, { t: "end" }>;
 
 export type SnapshotResult =
   | { status: "applied"; version: number; tables: string[] }
@@ -78,17 +91,24 @@ export type VisibleResult =
   { status: "applied"; version: number; tables: string[]; rows: RowsMessage[] } | { status: "out-of-step"; version: number; expected: number | null };
 
 /**
- * The replica's own layout (`_copy`, `_undo`, `_undo_state`, the undo triggers,
- * and since 3 `_pending` and `_pending_ended`, `saved-writes.ts`). A replica of
- * layout 2 is upgraded in place when it opens (`upgradeReplica`); one of any
- * other layout is rebuilt. A column that code of the same layout can do
- * without (`_pending.clock_offset`) is added without a new number.
+ * The replica's own layout, written down in docs/protocol.md: `_replica`,
+ * `_scopes`, `_undo`, `_undo_state`, the undo triggers, `_pending` and
+ * `_pending_ended` (`saved-writes.ts`). A replica of layout 2 or 3 is
+ * upgraded in place when it opens (`upgradeReplica`), with the writes that
+ * wait in it; one of any other layout is rebuilt.
+ *
+ * 2: `_copy`, `_undo` and `_undo_state`. 3: saved writes. 4: the header is
+ * `_replica`, with `life` and `whole_at`; `_scopes`; a saved write says which
+ * schema version and life it was made for.
  */
-export const REPLICA_FORMAT = 3;
-/** The layout before saved writes: the same tables without them. */
-const UPGRADABLE_FORMAT = 2;
+export const REPLICA_FORMAT = 4;
+/** Earlier layouts, whose header is `_copy`. */
+const UPGRADABLE_FORMATS = [2, 3];
 
-const HEADER_TABLE = `CREATE TABLE _copy (
+/** The parts of the object's rows the replica holds, for tables the object sends in parts, and when each was last used. */
+const SCOPES_TABLE = "CREATE TABLE _scopes (scope TEXT NOT NULL, args TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY (scope, args)) WITHOUT ROWID";
+
+const HEADER_TABLE = `CREATE TABLE _replica (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   person TEXT NOT NULL,
   object TEXT NOT NULL,
@@ -96,7 +116,9 @@ const HEADER_TABLE = `CREATE TABLE _copy (
   label TEXT,
   version INTEGER,
   created_at INTEGER NOT NULL,
-  used_at INTEGER NOT NULL
+  used_at INTEGER NOT NULL,
+  life TEXT,
+  whole_at INTEGER
 )`;
 
 export const objectKey = (object: ReplicaObject) => `${object.kind}/${object.name}`;
@@ -107,23 +129,41 @@ export function labelSchemaVersion(label: string): string {
   return at < 0 ? label : label.slice(0, at);
 }
 
-/** Brings a replica of the layout before saved writes up to this one, in one transaction, and adds what this layout gained since; other layouts are left as they are. */
+/** Brings a replica of an earlier layout up to this one, in one transaction; other layouts are left as they are. */
 export function upgradeReplica(db: Database) {
   const format = Number(db.selectValue("PRAGMA user_version"));
-  if (format === REPLICA_FORMAT) return addClockOffset(db);
-  if (format !== UPGRADABLE_FORMAT) return;
+  if (!UPGRADABLE_FORMATS.includes(format)) return;
   db.transaction(() => {
+    db.exec("ALTER TABLE _copy RENAME TO _replica");
+    db.exec("ALTER TABLE _replica ADD COLUMN life TEXT");
+    db.exec("ALTER TABLE _replica ADD COLUMN whole_at INTEGER");
+    db.exec(SCOPES_TABLE);
     installSavedWrites(db);
+    // The writes waiting in it ran over tables of its schema version.
+    addWriteColumns(db, String(db.selectValue("SELECT schema_version FROM _replica WHERE id = 1")));
     db.exec(`PRAGMA user_version = ${REPLICA_FORMAT}`);
   });
 }
 
-/** The replica's header, or null when the database isn't a replica of this layout or of the one it upgrades from. */
+/** The replica's header, or null when the database isn't a replica of this layout or of one it upgrades from. */
 export function readHeader(db: Database): ReplicaHeader | null {
   const format = Number(db.selectValue("PRAGMA user_version"));
-  if (format !== REPLICA_FORMAT && format !== UPGRADABLE_FORMAT) return null;
-  const row = db.selectObject("SELECT person, object, schema_version, label, version, created_at, used_at FROM _copy WHERE id = 1") as
-    | { person: string; object: string; schema_version: string; label: string | null; version: number | null; created_at: number; used_at: number }
+  const now = format === REPLICA_FORMAT;
+  if (!now && !UPGRADABLE_FORMATS.includes(format)) return null;
+  const row = db.selectObject(
+    `SELECT person, object, schema_version, label, version, created_at, used_at, ${now ? "life, whole_at" : "NULL AS life, NULL AS whole_at"} FROM ${now ? "_replica" : "_copy"} WHERE id = 1`,
+  ) as
+    | {
+        person: string;
+        object: string;
+        schema_version: string;
+        label: string | null;
+        version: number | null;
+        created_at: number;
+        used_at: number;
+        life: string | null;
+        whole_at: number | null;
+      }
     | undefined;
   if (!row) return null;
   return {
@@ -132,6 +172,8 @@ export function readHeader(db: Database): ReplicaHeader | null {
     schemaVersion: row.schema_version,
     label: row.label,
     version: row.version,
+    life: row.life,
+    wholeAt: row.whole_at,
     createdAt: row.created_at,
     usedAt: row.used_at,
   };
@@ -159,7 +201,7 @@ export class ReplicaMigrationError extends Error {
  * A statement marked `OBJECT_ONLY` writes to a table only objects have (a
  * job in `_jobs`, say) and is left out here.
  */
-export function createReplica(db: Database, header: Omit<ReplicaHeader, "label" | "version" | "usedAt">, migrations: ReplicaMigrations) {
+export function createReplica(db: Database, header: Omit<ReplicaHeader, "label" | "version" | "life" | "wholeAt" | "usedAt">, migrations: ReplicaMigrations) {
   db.transaction(() => {
     for (const entry of migrations.journal.entries) {
       const text = migrations.migrations[`m${String(entry.idx).padStart(4, "0")}`];
@@ -175,8 +217,9 @@ export function createReplica(db: Database, header: Omit<ReplicaHeader, "label" 
     installUndoLog(db, (table) => readShape(db, table));
     installSavedWrites(db);
     db.exec(HEADER_TABLE);
+    db.exec(SCOPES_TABLE);
     db.exec({
-      sql: "INSERT INTO _copy (id, person, object, schema_version, label, version, created_at, used_at) VALUES (1, ?, ?, ?, NULL, NULL, ?, ?)",
+      sql: "INSERT INTO _replica (id, person, object, schema_version, label, version, created_at, used_at) VALUES (1, ?, ?, ?, NULL, NULL, ?, ?)",
       bind: [header.person, header.object, header.schemaVersion, header.createdAt, header.createdAt],
     });
     db.exec(`PRAGMA user_version = ${REPLICA_FORMAT}`);
@@ -214,6 +257,12 @@ export class Replica {
   #stream: number | null;
   /** Every message of every commit up to this version has been applied. */
   #proven: number | null;
+  #life: string | null;
+  #wholeAt: number | null;
+  /** A table's list that comes in parts, up to the last one received. */
+  #listing: Listing | null = null;
+  /** A snapshot's pages are coming: what it is of. */
+  #paging: { schema: string; version: number; life: string } | null = null;
   /** A `visible` that moved the version without deltas (a catch-up past the log): held rows are current only as of `from`. */
   #jump: { from: number; to: number } | null = null;
   /** Row IDs asked for with `rows` and not answered yet, per table. */
@@ -239,6 +288,8 @@ export class Replica {
     this.#saved = header.version;
     this.#stream = header.version;
     this.#proven = header.version;
+    this.#life = header.life;
+    this.#wholeAt = header.wholeAt;
   }
 
   /** The rows' label (`<schema version>:<role>`), or null before the first snapshot. */
@@ -246,9 +297,24 @@ export class Replica {
     return this.#label;
   }
 
-  /** The version the rows show. */
+  /** The last version received. */
   get version(): number | null {
     return this.#stream;
+  }
+
+  /** The version the rows show, or null while they show none: before the first snapshot, and after one in pages until the replica has caught up. */
+  get shown(): number | null {
+    return this.#wholeAt === null ? this.#stream : null;
+  }
+
+  /** The object's life the rows are of, or null when it never said. */
+  get life(): string | null {
+    return this.#life;
+  }
+
+  /** A list has come in part: what it leaves out isn't known yet. */
+  get listing(): boolean {
+    return this.#listing !== null;
   }
 
   /** The version saved for the next `sync`. */
@@ -293,6 +359,10 @@ export class Replica {
       saved: this.#saved,
       stream: this.#stream,
       proven: this.#proven,
+      life: this.#life,
+      wholeAt: this.#wholeAt,
+      listing: this.#listing,
+      paging: this.#paging,
       jump: this.#jump,
       pending: new Map([...this.#pending].map(([table, ids]) => [table, new Set(ids)])),
     };
@@ -303,6 +373,10 @@ export class Replica {
       this.#saved = saved.saved;
       this.#stream = saved.stream;
       this.#proven = saved.proven;
+      this.#life = saved.life;
+      this.#wholeAt = saved.wholeAt;
+      this.#listing = saved.listing;
+      this.#paging = saved.paging;
       this.#jump = saved.jump;
       this.#pending = saved.pending;
       throw error;
@@ -325,9 +399,10 @@ export class Replica {
     this.#assertOpen();
     this.#pending.clear();
     this.#jump = null;
+    this.#listing = null;
     this.#stream = this.#saved;
     this.#proven = this.#saved;
-    return { t: "sync", protocol: SYNC_PROTOCOL, schema: this.#label ?? this.schemaVersion, version: this.#label === null ? null : this.#saved };
+    return { t: "sync", protocol: SYNC_PROTOCOL, schema: this.#label ?? this.schemaVersion, version: this.#label === null ? null : this.#saved, life: this.#life };
   }
 
   /**
@@ -359,13 +434,56 @@ export class Replica {
           writer.finish();
         }
       }
-      this.#saveHeader(snapshot.schema, snapshot.version);
+      this.#saveHeader(snapshot.schema, snapshot.version, { life: snapshot.life ?? null, wholeAt: null });
     });
-    this.#label = snapshot.schema;
-    this.#saved = this.#stream = this.#proven = snapshot.version;
+    this.#take(snapshot.schema, snapshot.version);
+    return { status: "applied", version: snapshot.version, tables: [...changed] };
+  }
+
+  /**
+   * The first line of a snapshot in pages: every table is emptied, with the
+   * undo log, and the label and version forgotten, so that one cut off
+   * halfway starts again. Then `addPage` for each page and `endSnapshot`.
+   * Returns null, or the mismatch when the snapshot was built for other code.
+   */
+  beginSnapshot({ schema, version, life }: SnapshotStart): Extract<SnapshotResult, { status: "schema-mismatch" }> | null {
+    this.reset();
+    if (labelSchemaVersion(schema) !== this.schemaVersion) return { status: "schema-mismatch", schema, expected: this.schemaVersion };
+    this.#paging = { schema, version, life };
+    return null;
+  }
+
+  /** One page of a snapshot's rows. */
+  addPage(rows: SnapshotTable) {
+    this.#assertOpen();
+    if (!this.#paging) throw new Error("A page of a snapshot that didn't start");
+    this.#write(() => {
+      const writer = new TableWriter(this.#sqlite3, this.db, this.#shape(rows.table));
+      try {
+        writer.upsert(rows);
+      } finally {
+        writer.finish();
+      }
+    });
+  }
+
+  /** The last page has come, read at `version`: the replica holds the rows from the snapshot's version on, and shows them once it has caught up to this one. */
+  endSnapshot({ version: last }: SnapshotEnd) {
+    this.#assertOpen();
+    if (!this.#paging) throw new Error("The end of a snapshot that didn't start");
+    const { schema, version, life } = this.#paging;
+    this.#write(() => this.#saveHeader(schema, version, { life, wholeAt: last > version ? last : null }));
+    this.#take(schema, version);
+  }
+
+  /** The replica is as the snapshot has it. */
+  #take(label: string, version: number) {
+    this.#label = label;
+    this.#saved = this.#stream = this.#proven = version;
     this.#pending.clear();
     this.#jump = null;
-    return { status: "applied", version: snapshot.version, tables: [...changed] };
+    this.#listing = null;
+    this.#paging = null;
   }
 
   /**
@@ -379,7 +497,8 @@ export class Replica {
   applyDelta(delta: DeltaMessage, { rowsHeld = false }: { rowsHeld?: boolean } = {}): DeltaResult {
     this.#assertOpen();
     const moves = delta.from !== delta.to;
-    if (this.#stream === null || (moves && delta.from !== this.#stream)) return { status: "out-of-step", from: delta.from, expected: this.#stream };
+    // Nothing comes between a list's parts.
+    if (this.#stream === null || this.#listing || (moves && delta.from !== this.#stream)) return { status: "out-of-step", from: delta.from, expected: this.#stream };
     const changed = new Set<string>();
     const answered = new Map<string, string[]>();
     let proven = moves ? Math.max(this.#proven ?? delta.from, delta.from) : this.#proven;
@@ -392,7 +511,10 @@ export class Replica {
       landed = !moves && settled && this.#jump?.to === delta.to;
       if (landed) proven = delta.to;
       saved = settled ? proven : this.#saved;
-      this.#saveHeader(this.#label, saved);
+      // A replica from before the object had a life hears which one it is of.
+      const life = this.#life ?? delta.life ?? null;
+      const jumping = !moves && this.#jump !== null && !landed;
+      this.#saveHeader(this.#label, saved, { life, wholeAt: settled && !jumping ? this.#wholeFrom(delta.to) : this.#wholeAt });
     });
     if (moves) {
       this.#stream = delta.to;
@@ -411,43 +533,74 @@ export class Replica {
    * asked for before and not here yet stays asked for: a commit in between
    * makes the version look newer than the row held. The saved version stays
    * put until every asked row has come.
+   *
+   * A list in parts is applied with its last one. One `among` some parents
+   * says nothing of rows that name another, and comes after the deltas up to
+   * its version.
    */
   applyVisible(visible: VisibleMessage): VisibleResult {
     this.#assertOpen();
-    if (this.#stream === null || visible.version < this.#stream) return { status: "out-of-step", version: visible.version, expected: this.#stream };
+    const { among } = visible;
+    const rows = this.#wholeList(visible);
+    if (this.#stream === null || !rows || (among ? visible.version !== this.#stream : visible.version < this.#stream)) {
+      this.#listing = null;
+      return { status: "out-of-step", version: visible.version, expected: this.#stream };
+    }
+    if (rows === "more") return { status: "applied", version: this.#stream, tables: [], rows: [] };
     const shape = this.#shape(visible.table);
+    if (among && !shape.columns.has(among.column)) throw new Error(`A list of "${visible.table}" by a column it lacks`);
     // After a jump, rows held from before it are only known current as of where it started.
     const jump = visible.version > this.#stream ? { from: this.#jump?.from ?? this.#stream, to: visible.version } : this.#jump;
     const current = jump?.from ?? this.#stream;
-    const listed = new Map(visible.rows);
+    const listed = new Map(rows);
     const asked = this.#pending.get(visible.table) ?? new Set<string>();
     const changed: string[] = [];
     let need: string[] = [];
+    /** Asked for before, and not what this list is about. */
+    let still: string[] = [];
     let saved = this.#saved;
     this.#write(() => {
       const writer = new TableWriter(this.#sqlite3, this.db, shape);
-      if (writer.keepOnly([...listed.keys()])) changed.push(visible.table);
+      if (writer.keepOnly([...listed.keys()], among)) changed.push(visible.table);
       const held = writer.heldIds();
       need = [...listed].filter(([id, version]) => !held.has(id) || version > current || asked.has(id)).map(([id]) => id);
+      still = among ? [...asked].filter((id) => !listed.has(id)) : [];
       const others = [...this.#pending].some(([table, ids]) => table !== visible.table && ids.size > 0);
-      saved = !others && need.length === 0 ? this.#proven : this.#saved;
-      this.#saveHeader(this.#label, saved);
+      const settled = !others && need.length === 0 && still.length === 0;
+      saved = settled ? this.#proven : this.#saved;
+      this.#saveHeader(this.#label, saved, { wholeAt: settled && !jump ? this.#wholeFrom(visible.version) : this.#wholeAt });
     });
     const ask = need.filter((id) => !asked.has(id));
-    if (need.length) this.#pending.set(visible.table, new Set(need));
+    if (need.length || still.length) this.#pending.set(visible.table, new Set([...need, ...still]));
     else this.#pending.delete(visible.table);
     this.#stream = visible.version;
     this.#jump = jump;
     this.#saved = saved;
-    const rows: RowsMessage[] = [];
+    const requests: RowsMessage[] = [];
     for (let start = 0; start < ask.length; start += MAX_SYNC_ROW_IDS)
-      rows.push({ t: "rows", table: visible.table, ids: ask.slice(start, start + MAX_SYNC_ROW_IDS) });
-    return { status: "applied", version: visible.version, tables: changed, rows };
+      requests.push({ t: "rows", table: visible.table, ids: ask.slice(start, start + MAX_SYNC_ROW_IDS) });
+    return { status: "applied", version: visible.version, tables: changed, rows: requests };
+  }
+
+  /** The rows of the whole list a message completes, `more` when parts are still to come, or null when it isn't the part that follows. */
+  #wholeList({ table, version, rows, part }: VisibleMessage): VisibleMessage["rows"] | "more" | null {
+    const before = this.#listing;
+    if (!part) return before ? null : rows;
+    const [at, of] = part;
+    if (at === 1 ? before !== null : !before || before.table !== table || before.version !== version || before.of !== of || before.at !== at - 1) return null;
+    const listed = before ? [...before.rows, ...rows] : rows;
+    this.#listing = at < of ? { table, version, at, of, rows: listed } : null;
+    return at < of ? "more" : listed;
+  }
+
+  /** `wholeAt` once the replica has reached `version` with no row on its way. */
+  #wholeFrom(version: number): number | null {
+    return this.#wholeAt !== null && version >= this.#wholeAt ? null : this.#wholeAt;
   }
 
   /** Whether every row it asked for has come: only then do the rows show one version. */
   get whole(): boolean {
-    return this.#stream !== null && this.#pending.size === 0 && this.#jump === null;
+    return this.shown !== null && this.#pending.size === 0 && this.#jump === null && this.#listing === null;
   }
 
   /**
@@ -483,12 +636,14 @@ export class Replica {
     this.#write(() => {
       this.undo.clear();
       for (const table of userTables(this.db)) new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear();
-      this.#saveHeader(null, null);
+      this.#saveHeader(null, null, { life: null, wholeAt: null });
     });
     this.#label = null;
     this.#saved = this.#stream = this.#proven = null;
     this.#pending.clear();
     this.#jump = null;
+    this.#listing = null;
+    this.#paging = null;
   }
 
   /** Closes the replica; the store closes its file. Further calls throw `ReplicaClosedError`. */
@@ -525,7 +680,14 @@ export class Replica {
    * released; `inTransaction` puts them back if the whole rolls back.
    */
   #write(run: () => void) {
-    this.db.savepoint(() => run());
+    const [life, wholeAt] = [this.#life, this.#wholeAt];
+    try {
+      this.db.savepoint(() => run());
+    } catch (error) {
+      this.#life = life;
+      this.#wholeAt = wholeAt;
+      throw error;
+    }
   }
 
   #applyChange(change: SyncTableChanges, changed: Set<string>, answered: Map<string, string[]>, rowsHeld: boolean) {
@@ -559,7 +721,15 @@ export class Replica {
     }
   }
 
-  #saveHeader(label: string | null, version: number | null) {
-    this.db.exec({ sql: "UPDATE _copy SET label = ?, version = ?, used_at = ? WHERE id = 1", bind: [label, version, this.#now()] });
+  /** Inside `#write`. `life` and `wholeAt` are put back by it when that rolls back. */
+  #saveHeader(label: string | null, version: number | null, { life = this.#life, wholeAt = this.#wholeAt }: { life?: string | null; wholeAt?: number | null } = {}) {
+    this.db.exec({
+      sql: "UPDATE _replica SET label = ?, version = ?, used_at = ?, life = ?, whole_at = ? WHERE id = 1",
+      bind: [label, version, this.#now(), life, wholeAt],
+    });
+    this.#life = life;
+    this.#wholeAt = wholeAt;
   }
 }
+
+type Listing = { table: string; version: number; at: number; of: number; rows: VisibleMessage["rows"] };

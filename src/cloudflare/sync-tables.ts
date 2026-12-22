@@ -1,8 +1,14 @@
+/** Names the object's life, once. */
+export const LIFE_SQL: readonly string[] = [
+  "CREATE TABLE IF NOT EXISTS _sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
+  "INSERT OR IGNORE INTO _sync_meta (key, value) VALUES ('life', lower(hex(randomblob(16))))",
+];
+
 /**
  * The tables the sync runtime keeps in an object's SQLite: the change log
- * (`_changes`), the one-row version (`_sync_version`) and mutation receipts
- * (`_mutations`). An application with its own migrations may create them
- * there instead, in this shape.
+ * (`_changes`), the one-row version (`_sync_version`), mutation receipts
+ * (`_mutations`) and the runtime's own notes (`_sync_meta`). An application
+ * with its own migrations may create them there instead, in this shape.
  *
  * The first version is the time in milliseconds, and the log counts as
  * pruned through it. An object that was wiped and starts again is then past
@@ -37,6 +43,7 @@ export const SYNC_TABLES_SQL: readonly string[] = [
   pruned INTEGER NOT NULL
 )`,
   "INSERT OR IGNORE INTO _sync_version (id, v, at, pruned) SELECT 1, now, now, now FROM (SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now)",
+  ...LIFE_SQL,
 ];
 
 /**
@@ -46,4 +53,24 @@ export const SYNC_TABLES_SQL: readonly string[] = [
  */
 export function createSyncTables(sql: SqlStorage) {
   for (const statement of SYNC_TABLES_SQL) sql.exec(statement);
+}
+
+/**
+ * The ID of the object's life: made with its sync tables, so an object that
+ * was wiped and starts again has another. A replica of another life gets a
+ * snapshot, and a write made against one is refused (`writeOfAnotherLife`).
+ * An object restored from a backup keeps the life the backup had.
+ */
+export function objectLife(sql: SqlStorage): string {
+  return sql.exec<{ value: string }>("SELECT value FROM _sync_meta WHERE key = 'life'").one().value;
+}
+
+/**
+ * Whether a write was made over the rows of another life of the object
+ * (`life` of a `mut` message; absent from a device that doesn't know it).
+ * It was meant for rows that are gone: refuse it with `conflict`, once no
+ * receipt answers it.
+ */
+export function writeOfAnotherLife(sql: SqlStorage, life: unknown): boolean {
+  return typeof life === "string" && life !== objectLife(sql);
 }

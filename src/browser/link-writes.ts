@@ -45,8 +45,8 @@ export const DEFAULT_MAX_WRITE_BYTES = 512 * 1024;
 
 export type WriteLimits = { writes: number; ms: number };
 
-/** A write as the object receives it: the same ID and `now` on every send. */
-export type MutMessage = { t: "mut"; id: string; method: string; args: Json; now: number };
+/** A write as the object receives it: the same ID and `now` on every send. `life`: the object's life it was made in, when the replica knew; an object that has started over since refuses the write. */
+export type MutMessage = { t: "mut"; id: string; method: string; args: Json; now: number; life?: string };
 
 /** What a link tells tabs about its writes. */
 export type WritesMessage = Extract<HubMessage, { t: "settled" | "writes" }>;
@@ -232,5 +232,5 @@ export class LinkWrites<Caller> {
 }
 
 function mut(write: PendingWrite<unknown>): MutMessage {
-  return { t: "mut", id: write.id, method: write.method, args: write.args, now: write.now };
+  return { t: "mut", id: write.id, method: write.method, args: write.args, now: write.now, ...(write.life === undefined ? {} : { life: write.life }) };
 }

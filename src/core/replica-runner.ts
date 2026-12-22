@@ -96,6 +96,9 @@ export type ReplicaWrite<Caller> = {
   now: number;
   /** The offset `now` was corrected by: `now - clockOffset` is the device's own time. Left out before the socket's clock is known. */
   clockOffset?: number;
+  /** The schema version and the object's life of the replica it was made in; the life is left out when that replica never heard it. */
+  schemaVersion?: string;
+  life?: string;
   caller: Caller | null;
   /** The object answered it (`mutResult`) at this version: confirmed once the replica reaches it. */
   answeredAt?: number;

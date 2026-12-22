@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { syncState } from "@rowtide/sync/cloudflare";
+import { objectLife, syncState } from "@rowtide/sync/cloudflare";
 import { syncReplicaSchema } from "@rowtide/sync/core";
 import { expect } from "vitest";
 import { issueToken } from "../../examples/shared/auth";
@@ -29,6 +29,8 @@ export const label = (role, definition = cardsDefinition) => syncReplicaSchema(s
 
 export const inObject = (name, run, kind = "cards") => runInDurableObject(objectOf(name, kind), (_instance, state) => run(state));
 export const versionOf = (name, kind = "cards") => inObject(name, (state) => syncState(state.storage.sql).version, kind);
+
+export const lifeOf = (name, kind = "cards") => inObject(name, (state) => objectLife(state.storage.sql), kind);
 
 /** One query or confirmed mutation over the object's RPC, as the examples' `POST /api/<kind>/<name>/call` makes it. */
 export const call = async (name, userId, method, args, mutationId = crypto.randomUUID(), kind = "cards") =>

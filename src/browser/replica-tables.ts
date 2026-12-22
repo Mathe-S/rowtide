@@ -63,7 +63,7 @@ function filler(column: Column): string {
   }
 }
 
-/** The tables a replica holds rows in: everything but SQLite's own and the platform's (`_copy`, `_undo`, `_undo_state`). */
+/** The tables a replica holds rows in: everything but SQLite's own and the platform's (`_replica`, `_undo`, `_pending` and the rest). */
 export function userTables(db: Database): string[] {
   return db.selectValues(
     "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_%' ESCAPE '\\' ORDER BY name",
@@ -169,11 +169,12 @@ export class TableWriter {
     return this.#db.changes();
   }
 
-  /** Deletes every row whose ID isn't listed. Returns how many went. */
-  keepOnly(ids: readonly string[]): number {
+  /** Deletes every row whose ID isn't listed, `among` those whose `column` holds one of `ids` when it is given. Returns how many went. */
+  keepOnly(ids: readonly string[], among?: { column: string; ids: readonly string[] }): number {
+    const about = among ? ` AND CAST(${quote(among.column)} AS TEXT) IN (SELECT value FROM json_each(?))` : "";
     this.#db.exec({
-      sql: `DELETE FROM ${quote(this.#shape.name)} WHERE ${this.#shape.match} NOT IN (SELECT value FROM json_each(?))`,
-      bind: [JSON.stringify(ids)],
+      sql: `DELETE FROM ${quote(this.#shape.name)} WHERE ${this.#shape.match} NOT IN (SELECT value FROM json_each(?))${about}`,
+      bind: [JSON.stringify(ids), ...(among ? [JSON.stringify(among.ids)] : [])],
     });
     return this.#db.changes();
   }

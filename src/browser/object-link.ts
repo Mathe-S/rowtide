@@ -1,8 +1,8 @@
-import { CATCH_UP_WINDOW_MS, type ReplicaWriteResult, type Json } from "../core/index.js";
+import { CATCH_UP_WINDOW_MS, SYNC_PROTOCOL, type Json } from "../core/index.js";
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
 import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./replica.js";
-import type { ReplicaState, DrainArgs, ForgetArgs, OpenArgs, OpenedReplica, SnapshotOutcome, WriteArgs } from "./holder.js";
+import type { ReplicaState, DrainArgs, ForgetArgs, HolderWriteResult, OpenArgs, OpenedReplica, SnapshotOutcome, WriteArgs } from "./holder.js";
 import type { ReplicaInboxItem, DrainResult, WriteSettled } from "./instant-writes.js";
 import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
@@ -17,6 +17,7 @@ import type {
   DeviceObjectSpec,
   HubMessage,
   LinkCounters,
+  MadeWrite,
   TabWrite,
   WriteAnswer,
 } from "./messages.js";
@@ -60,6 +61,10 @@ import { TokenRefresh } from "./session-tokens.js";
  *   its notice. An object of an older build numbers nothing: a second
  *   `sync` goes to it on a new socket, unless the first ended in a
  *   `snapshot`, after which it sends nothing more.
+ * - **An older object.** One that doesn't speak this build's protocol yet
+ *   answers its first `sync` with `unavailable`: it is asked again in the
+ *   protocol before, for as long as the socket is open. All it can say in
+ *   that one is still understood here.
  * - **Socket**: the
  *   token in the subprotocol list only, a keepalive every 30 s and as a tab
  *   wakes, a fresh
@@ -242,6 +247,10 @@ export class ObjectLink<Caller> {
   #asked = 0;
   /** The number of the last `sync` sent on the current socket. */
   #socketAsked = 0;
+  /** The protocol the current socket's object is asked in. */
+  #speaks = SYNC_PROTOCOL;
+  /** The current socket's object has answered a `sync` with rows or a snapshot. */
+  #answered = false;
   /** The object puts the `sync`'s number on what it sends. Per socket: its build may change between two. */
   #numbered = false;
   /** The object sends no rows until the next `sync`: the socket has sent none, or its last one ended in a `snapshot`. An error doesn't say so: it may answer something else. */
@@ -620,9 +629,9 @@ export class ObjectLink<Caller> {
     if (refusal) return { local: false, reason: refusal };
     const pending = this.#writes.stamp(write, caller, tab);
     if (sizeOfWrite(pending) > this.#maxWriteBytes) return { local: false, reason: "too-large" };
-    let result: ReplicaWriteResult | "stalled";
+    let result: HolderWriteResult | "stalled";
     try {
-      const run = this.#watched(() => holder.call<ReplicaWriteResult>("write", { id: replica.id, write: replicaWrite(pending) } satisfies WriteArgs<Caller>));
+      const run = this.#watched(() => holder.call<HolderWriteResult>("write", { id: replica.id, write: replicaWrite(pending) } satisfies WriteArgs<Caller>));
       result = await this.#unlessStalled(run);
       if (result === "stalled") {
         this.#undoing++;
@@ -653,8 +662,9 @@ export class ObjectLink<Caller> {
       return { local: false, reason: "unavailable" };
     }
     if (result.tables.length) this.#host.notify({ t: "changed", object: this.key, tables: result.tables, version: this.#status.version, notice: [] });
-    this.#writes.keep(pending);
-    return { local: true, value: result.value, now: pending.now };
+    const { life, schemaVersion } = result;
+    this.#writes.keep({ ...pending, ...(life === undefined ? {} : { life }), ...(schemaVersion === undefined ? {} : { schemaVersion }) });
+    return { local: true, value: result.value, now: pending.now, ...(life === undefined ? {} : { life }) };
   }
 
   /**
@@ -662,7 +672,7 @@ export class ObjectLink<Caller> {
    * kept under its first ID and `now`, run in the replica if one is open (and
    * kept even if it doesn't run there), and sent.
    */
-  async resend(write: TabWrite & { now: number }, caller: Caller | null, tab: string | null) {
+  async resend(write: MadeWrite, caller: Caller | null, tab: string | null) {
     // One the replica saved and this link took up: the tab that made it hears how it ends.
     if (this.pending.has(write.id)) return this.pending.claim(write.id, tab);
     if (this.#stopped || this.#closed) return;
@@ -672,7 +682,7 @@ export class ObjectLink<Caller> {
     this.#writes.keep(pending);
     if (!holder || !replica || replica.generation !== holder.generation || this.#status.version === null) return;
     try {
-      const result = await holder.call<ReplicaWriteResult>("write", { id: replica.id, write: replicaWrite(pending), keep: true } satisfies WriteArgs<Caller>);
+      const result = await holder.call<HolderWriteResult>("write", { id: replica.id, write: replicaWrite(pending), keep: true } satisfies WriteArgs<Caller>);
       if (result.local && "value" in result && result.tables.length)
         this.#host.notify({ t: "changed", object: this.key, tables: result.tables, version: this.#status.version, notice: [] });
     } catch {
@@ -751,7 +761,7 @@ export class ObjectLink<Caller> {
       else {
         // The socket isn't there yet: catch up over the page's connection meanwhile. Its `sync` waits in the queue behind this.
         // A replica without a version has nothing to catch up from: its snapshot comes with the socket.
-        if (!this.#socket && opened.version !== null) await this.#catchUpByRequest(holder, opened.id, sayVersion);
+        if (!this.#socket && opened.savedVersion !== null) await this.#catchUpByRequest(holder, opened.id, sayVersion);
         this.#drive();
       }
       sayVersion();
@@ -783,6 +793,8 @@ export class ObjectLink<Caller> {
       this.#socket = socket;
       this.#socketSynced = false;
       this.#numbered = false;
+      this.#speaks = SYNC_PROTOCOL;
+      this.#answered = false;
       this.#quiet = true;
       this.#sockets++;
       this.#step("socket-open");
@@ -888,6 +900,7 @@ export class ObjectLink<Caller> {
         this.#live.fromSync(message);
         if (this.#handedOff && message.t === "delta") this.#noticeAlone(message);
         if (typeof message.n === "number") this.#numbered = true;
+        this.#answered = true;
         if (message.t === "snapshot") this.#quiet = true;
         return this.#take(message, message.n ?? this.#socketAsked);
       case "checks":
@@ -1086,8 +1099,12 @@ export class ObjectLink<Caller> {
         this.#status = { ...this.#status, version: null };
         this.stop("schema-mismatch");
         return this.#host.schemaMismatch(labelSchemaVersion(outcome.schema), this.spec.schemaVersion);
+      case "cut":
+        this.#changed([], null, "catching-up", undefined);
+        throw new Error(outcome.reason);
       case "refused":
         if (outcome.code === "forbidden") return this.#forbidden();
+        if (outcome.emptied) this.#changed([], null, "catching-up", undefined);
         if (outcome.code === "token_expired" || outcome.code === "unauthenticated") {
           await this.#host.token({ force: true });
         }
@@ -1099,7 +1116,12 @@ export class ObjectLink<Caller> {
     if (this.#stopped || this.#closed) return;
     if (code === "forbidden") return this.#forbidden();
     if (code === "too_large") return this.stop("too-large");
-    // `unavailable`: a device newer than the object, during a deploy; anything else: send `sync` again.
+    // A device newer than the object, during a deploy: it may speak the protocol before. It has sent nothing yet, so nothing of it is on its way.
+    if (code === "unavailable" && this.#socketSynced && !this.#answered && this.#speaks === SYNC_PROTOCOL) {
+      this.#speaks = SYNC_PROTOCOL - 1;
+      this.#quiet = true;
+      return this.#withReplica((holder, id) => this.#sendSync(holder, id));
+    }
     this.#setPhase("retrying");
     this.#resyncLater();
   }
@@ -1125,7 +1147,7 @@ export class ObjectLink<Caller> {
     this.#step("sync-asked");
     const message = await holder.call<SyncMessage>("syncMessage", { id });
     if (this.#host.holder() !== holder) return;
-    if (this.#socket !== socket || !this.#send({ ...message, n })) return;
+    if (this.#socket !== socket || !this.#send({ ...message, protocol: this.#speaks, n })) return;
     this.#socketAsked = n;
     this.#quiet = false;
     this.#socketSynced = true;
@@ -1157,14 +1179,14 @@ export class ObjectLink<Caller> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CATCH_UP_WAIT_MS);
     try {
-      this.#asked++;
+      const n = ++this.#asked;
       const message = await holder.call<SyncMessage>("syncMessage", { id });
       this.#step("catch-up-asked");
       asked?.();
       const response = await fetcher(url, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify(message),
+        body: JSON.stringify({ ...message, n }),
         signal: controller.signal,
       });
       if (!response.ok) return;

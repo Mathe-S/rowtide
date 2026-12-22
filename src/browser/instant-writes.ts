@@ -1,6 +1,6 @@
 import type { ReplicaInboxItem, ReplicaRunner, ReplicaWrite, ReplicaWriteResult, Json, WriteSettled } from "../core/index.js";
 import { bindable, quote } from "./replica-tables.js";
-import type { CheckResult, ReplicaSnapshot, DeltaMessage, Replica, RowsMessage, SnapshotResult } from "./replica.js";
+import type { CheckResult, ReplicaSnapshot, SnapshotEnd, SnapshotStart, DeltaMessage, Replica, RowsMessage, SnapshotResult } from "./replica.js";
 import { sizeOfWrite, type LateOutcome } from "./saved-writes.js";
 import { UndoConflictError } from "./undo-log.js";
 
@@ -112,9 +112,13 @@ export class ReplicaWrites<Caller> {
   /**
    * Runs a new write in the replica, in its own transaction. `keep`: list it
    * even if it doesn't run here (a write the hub already sent, handed over
-   * from a restarted hub), so later rebases try it again.
+   * from a restarted hub), so later rebases try it again. The list has it
+   * with the schema version and life of the replica (`listed`).
    */
-  write(runner: ReplicaRunner<Caller> | null, write: ReplicaWrite<Caller>, { keep = false }: { keep?: boolean } = {}): ReplicaWriteResult {
+  write(runner: ReplicaRunner<Caller> | null, given: ReplicaWrite<Caller>, { keep = false }: { keep?: boolean } = {}): ReplicaWriteResult {
+    const { schemaVersion, life } = this.#replica;
+    // One handed over was made earlier: its life is the one it says.
+    const write = { schemaVersion, ...(life === null || keep ? {} : { life }), ...given };
     if (this.#writes.some((listed) => listed.id === write.id)) return { local: false, reason: "unavailable" };
     let listed = false;
     const result = this.#replica.inTransaction(() => {
@@ -142,20 +146,17 @@ export class ReplicaWrites<Caller> {
     if (adopt) {
       const given = new Set(writes.map((write) => write.id));
       const taken: ReplicaWrite<Caller>[] = [];
-      const offsets = new Map<string, number | undefined>();
+      const listed = new Map<string, ReplicaWrite<Caller>>();
       for (const write of replica.savedWrites.all<Caller>()) {
-        offsets.set(write.id, write.clockOffset);
+        listed.set(write.id, write);
         if (given.has(write.id)) continue;
         // `now` is the object's time: the device may be days from it, and `oldest` is the device's.
         if (oldest !== undefined && write.now - (write.clockOffset ?? 0) < oldest) expired.push(write);
         else if (maxBytes !== undefined && sizeOfWrite(write) > maxBytes) tooLarge.push(write);
         else taken.push(caller ? { ...write, caller } : write);
       }
-      // A tab that sends its write again doesn't say how its clock was corrected; the saved one does.
-      const known = writes.map((write) => {
-        const clockOffset = write.clockOffset ?? offsets.get(write.id);
-        return clockOffset === undefined ? write : { ...write, clockOffset };
-      });
+      // A tab that sends its write again doesn't say how its clock was corrected or what it was made for; the saved one does.
+      const known = writes.map((write) => ({ ...listed.get(write.id), ...write }));
       list = [...taken, ...known];
     }
     const save = () => {
@@ -211,6 +212,24 @@ export class ReplicaWrites<Caller> {
       const tables = new Set([...result.tables, ...undone]);
       for (const write of this.#writes) if (!this.#contains(write)) this.#runInto(runner, write, tables);
       return { ...result, tables: [...tables] };
+    });
+  }
+
+  /** A write as the list has it. */
+  listed(id: string): ReplicaWrite<Caller> | undefined {
+    return this.#writes.find((write) => write.id === id);
+  }
+
+  /** The first line of a snapshot in pages (`Replica.beginSnapshot`). The waiting writes stay listed. */
+  beginSnapshot(start: SnapshotStart): SnapshotResult | null {
+    return this.#replica.inTransaction(() => this.#replica.beginSnapshot(start));
+  }
+
+  /** The last line: the waiting writes run over the rows, as after a whole snapshot. */
+  endSnapshot(runner: ReplicaRunner<Caller> | null, end: SnapshotEnd) {
+    this.#replica.inTransaction(() => {
+      this.#replica.endSnapshot(end);
+      for (const write of this.#writes) if (!this.#contains(write)) this.#runInto(runner, write, new Set());
     });
   }
 
@@ -283,7 +302,7 @@ export class ReplicaWrites<Caller> {
     this.#writes = remaining;
     return {
       status: outOfStep ? "out-of-step" : "applied",
-      version: replica.version,
+      version: replica.shown,
       tables: [...tables],
       rows,
       deltas,
@@ -322,7 +341,7 @@ export class ReplicaWrites<Caller> {
   /** The fast path, or null when the messages need a rebase. */
   #confirmInPlace(items: readonly ReplicaInboxItem[]): DrainResult | null {
     const replica = this.#replica;
-    if (items.length === 0 || replica.version === null || this.#writes.length === 0) return null;
+    if (items.length === 0 || replica.version === null || replica.listing || this.#writes.length === 0) return null;
     const deltas: DeltaMessage[] = [];
     for (const item of items) if (item.t === "delta") deltas.push(item);
     if (deltas.length === 0) return null;
@@ -366,7 +385,7 @@ export class ReplicaWrites<Caller> {
       }
     });
     this.#writes = this.#writes.slice(applied.length);
-    return { status: "applied", version: replica.version, tables: [], rows: [], deltas: true, settled: applied.map((id) => ({ id, ok: true })), inPlace: true, ended: [] };
+    return { status: "applied", version: replica.shown, tables: [], rows: [], deltas: true, settled: applied.map((id) => ({ id, ok: true })), inPlace: true, ended: [] };
   }
 
   /** Whether the replica holds the row as a delta carries it (or doesn't hold a removed one). */

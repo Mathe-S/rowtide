@@ -237,8 +237,8 @@ version, runs the handler and records the receipt. After the commit,
 const recorded = readReceipt(sql, caller.identity, id);
 if (recorded) return { ok: true, value: recorded.value, version: syncState(sql).version };
 const serverNow = Date.now();
-// Older than the receipts are kept: it may have run already, and its receipt would be gone.
-if (writeTooOld(deviceNow, serverNow, RECEIPT_MS)) throw new Refusal("conflict");
+// Older than the receipts are kept, or made before the object started over: it may have run already, and its receipt would be gone.
+if (writeTooOld(deviceNow, serverNow, RECEIPT_MS) || writeOfAnotherLife(sql, device.life)) throw new Refusal("conflict");
 // An instant write keeps the time the person made it, when the device's clock is believable.
 const now = method.instant && deviceNow !== undefined && Math.abs(deviceNow - serverNow) <= CLOCK_TRUST_MS ? deviceNow : serverNow;
 ({ version, value } = this.ctx.storage.transactionSync(() => {

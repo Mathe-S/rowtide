@@ -1,4 +1,4 @@
-import type { Json, WireError } from "@rowtide/sync/core";
+import { acceptsPages, type Json, type WireError } from "@rowtide/sync/core";
 import { issueToken } from "./auth";
 import type { Answer, ObjectEnv, SyncObject } from "./sync-object";
 import { USER_ID } from "./tokens";
@@ -49,7 +49,7 @@ export async function route<E extends ObjectEnv>(request: Request, env: E, kinds
   const stub = namespace.get(namespace.idFromName(name)) as unknown as Stub;
   if (area === "live" && action === undefined && request.method === "GET") return stub.fetch(request);
   if (area === "live" && action === "snapshot" && request.method === "GET") {
-    const answer = await stub.snapshot(bearer(request), name);
+    const answer = await stub.snapshot(bearer(request), name, acceptsPages(request.headers.get("accept")));
     return answer.ok ? new Response(answer.body, { headers: { "content-type": "application/json", "cache-control": "no-store" } }) : refused(answer.error);
   }
   if (area === "live" && action === "catch-up" && request.method === "POST") {

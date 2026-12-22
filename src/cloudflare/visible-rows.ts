@@ -94,8 +94,7 @@ function select<Sql>(
   rule: TableRule<Sql, unknown, unknown>,
   columns: readonly string[],
   where: Sql[],
-  among?: { ids: readonly string[]; key: string | null },
-  masked?: ReadonlyMap<string, Sql>,
+  { among, masked, limit }: { among?: { ids: readonly string[]; key: string | null }; masked?: ReadonlyMap<string, Sql>; limit?: number } = {},
 ): Sql {
   const table = quote(rule.name);
   const id = rowIdSql(rule.key, `${table}.`);
@@ -109,26 +108,30 @@ function select<Sql>(
   const list = join([raw(id), ...columns.map((column) => masked?.get(column) ?? raw(`${table}.${quote(column)}`))], raw(", "));
   const order = rule.key.map((column) => `${table}.${quote(column)}`).join(", ");
   const filter = all.length ? sql` WHERE ${and(...all)}` : sql``;
-  return sql`SELECT ${list} FROM ${raw(table)}${filter} ORDER BY ${raw(order)}`;
+  return sql`SELECT ${list} FROM ${raw(table)}${filter} ORDER BY ${raw(order)}${limit === undefined ? sql`` : sql` LIMIT ${limit}`}`;
 }
 
-/** By rule, whether its key is one INTEGER or TEXT column. */
-const plainKeys = new WeakMap<object, boolean>();
+/** By rule, whether each of its columns looked at is an INTEGER or TEXT one. */
+const plainColumns = new WeakMap<object, Map<string, boolean>>();
+
+/** Whether SQLite compares the column with an ID given as text by the column's own values, so its index is used. */
+function isPlain(storage: SqlStorage, rule: { name: string }, name: string): boolean {
+  let known = plainColumns.get(rule);
+  if (!known) plainColumns.set(rule, (known = new Map()));
+  let plain = known.get(name);
+  if (plain === undefined) {
+    const [column] = storage.exec<{ type: string }>("SELECT type FROM pragma_table_info(?) WHERE name = ?", rule.name, name).toArray();
+    plain = column !== undefined && /INT|CHAR|CLOB|TEXT/i.test(column.type);
+    known.set(name, plain);
+  }
+  return plain;
+}
 
 /** The start of a condition on the key's own columns for rows with these IDs, up to their JSON, or null when only the row ID can tell. */
 function keyAmong(storage: SqlStorage, rule: { name: string; key: readonly string[] }, ids: readonly string[]): string | null {
   const { name, key } = rule;
   const columns = key.map((column) => `${quote(name)}.${quote(column)}`);
-  if (key.length === 1) {
-    // An ID is text; an INTEGER or TEXT column compares it as its own values, another might not.
-    let plain = plainKeys.get(rule);
-    if (plain === undefined) {
-      const [column] = storage.exec<{ type: string }>("SELECT type FROM pragma_table_info(?) WHERE name = ?", name, key[0]!).toArray();
-      plain = column !== undefined && /INT|CHAR|CLOB|TEXT/i.test(column.type);
-      plainKeys.set(rule, plain);
-    }
-    return plain ? `${columns[0]} IN (SELECT value FROM json_each(` : null;
-  }
+  if (key.length === 1) return isPlain(storage, rule, key[0]!) ? `${columns[0]} IN (SELECT value FROM json_each(` : null;
   // Null equals nothing, and a fraction may not survive its JSON.
   const whole = ids.every((id) => {
     try {
@@ -163,26 +166,74 @@ export function visibleRows<Sql, Db extends AnyDb<Sql>>(
   const visible = caller ? conditions(build, rule, caller, db) : null;
   if (!visible || options.ids?.length === 0) return { table, version, columns: visible ? [...visible.columns] : [], ids: [], rows: [] };
   const among = options.ids && { ids: options.ids, key: keyAmong(storage, rule, options.ids) };
-  const found = db.values<unknown[]>(select(build, rule, visible.columns, visible.where, among, visible.masked));
-  return {
-    table,
-    version,
-    columns: [...visible.columns],
-    ids: found.map((row) => String(row[0])),
-    rows: found.map((row) => row.slice(1).map((value) => toJson(value, table))),
-  };
+  const found = db.values<unknown[]>(select(build, rule, visible.columns, visible.where, { among, masked: visible.masked }));
+  return { table, version, ...rowsOf(table, visible.columns, found) };
 }
 
-/** The caller's visible row IDs of `table` with each row's version (`VisibleIds`). */
+const rowsOf = (table: string, columns: readonly string[], found: unknown[][]) => ({
+  columns: [...columns],
+  ids: found.map((row) => String(row[0])),
+  rows: found.map((row) => row.slice(1).map((value) => toJson(value, table))),
+});
+
+/**
+ * The next `limit` of the caller's visible rows by key, after the row whose
+ * key is `after` (null from the start), for a snapshot in pages. `next` is
+ * the last one's key, or null when no row can follow.
+ */
+export function visiblePage<Sql, Db extends AnyDb<Sql>>(
+  { db, rules, build }: SyncSource<Sql, Db>,
+  caller: SyncCaller,
+  table: string,
+  after: readonly unknown[] | null,
+  limit: number,
+): Omit<VisibleRows, "version"> & { next: unknown[] | null } {
+  const rule = ruleOf(rules, table);
+  const visible = conditions(build, rule, caller, db);
+  if (!visible) return { table, columns: [], ids: [], rows: [], next: null };
+  const where = after ? [...visible.where, following(build, rule, after)] : visible.where;
+  const found = db.values<unknown[]>(select(build, rule, visible.columns, where, { masked: visible.masked, limit }));
+  // The key's columns come first, as themselves.
+  const last = found.length === limit ? found.at(-1)!.slice(1, 1 + rule.key.length) : null;
+  return { table, ...rowsOf(table, visible.columns, found), next: last };
+}
+
+/** Rows whose key sorts after `last`. */
+function following<Sql>({ sql, raw, join }: SqlBuilder<Sql>, rule: { name: string; key: readonly string[] }, last: readonly unknown[]): Sql {
+  const columns = rule.key.map((column) => `${quote(rule.name)}.${quote(column)}`);
+  if (!last.includes(null)) return sql`(${raw(columns.join(", "))}) > (${join(last.map((value) => sql`${value}`), raw(", "))})`;
+  // Comparing with a null says nothing, though nulls sort first (a composite key may hold them).
+  const steps = columns.map((column, at) => {
+    const same = columns.slice(0, at).map((earlier, index) => sql`${raw(earlier)} IS ${last[index]} AND `);
+    return sql`(${join(same, raw(""))}${raw(column)} ${last[at] === null ? raw("IS NOT NULL") : sql`> ${last[at]}`})`;
+  });
+  return sql`(${join(steps, raw(" OR "))})`;
+}
+
+/**
+ * The caller's visible row IDs of `table` with each row's version
+ * (`VisibleIds`). `among`: only of the rows whose `column` holds one of
+ * `ids`, for a device that has everything written up to now; their versions
+ * are 0.
+ */
 export function visibleIds<Sql, Db extends AnyDb<Sql>>(
   { db, sql: storage, rules, build }: SyncSource<Sql, Db>,
   caller: SyncCaller | null,
   table: string,
+  { among }: { among?: { column: string; ids: readonly string[] } } = {},
 ): VisibleIds {
   const rule = ruleOf(rules, table);
   const { version, pruned } = syncState(storage);
   const visible = caller ? conditions(build, rule, caller, db) : null;
   if (!visible) return { table, version, pruned, rows: [] };
+  if (among) {
+    const { sql, raw } = build;
+    const column = `${quote(rule.name)}.${quote(among.column)}`;
+    const ids = JSON.stringify(among.ids);
+    const where = [...visible.where, sql`CAST(${raw(column)} AS TEXT) IN (SELECT value FROM json_each(${ids}))`];
+    if (isPlain(storage, rule, among.column)) where.unshift(sql`${raw(column)} IN (SELECT value FROM json_each(${ids}))`);
+    return { table, version, pruned, rows: db.values<[unknown]>(select(build, rule, [], where)).map((row) => [String(row[0]), 0]) };
+  }
   const ids = db.values<[unknown]>(select(build, rule, [], visible.where)).map((row) => String(row[0]));
   const logged = loggedVersions(storage, rule.name);
   return { table, version, pruned, rows: ids.map((id) => [id, Math.max(logged.get(id) ?? pruned, pruned)]) };

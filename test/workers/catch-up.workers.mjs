@@ -1,7 +1,7 @@
 import { SELF } from "cloudflare:test";
 import { SYNC_PROTOCOL } from "@rowtide/sync/core";
 import { beforeEach, describe, expect, it } from "vitest";
-import { EDITOR, label, OTHER, READER, testObject, tokenFor, versionOf } from "./support.mjs";
+import { EDITOR, label, lifeOf, OTHER, READER, testObject, tokenFor, versionOf } from "./support.mjs";
 
 /**
  * A returning replica's catch-up over HTTP: the examples' route
@@ -20,7 +20,7 @@ const post = async (token, sent, method = "POST") => {
 };
 
 const catchUp = async (userId, sync) => {
-  const response = await post(await tokenFor(userId), { t: "sync", protocol: sync.protocol ?? SYNC_PROTOCOL, schema: sync.schema, version: sync.version });
+  const response = await post(await tokenFor(userId), { t: "sync", protocol: sync.protocol ?? SYNC_PROTOCOL, schema: sync.schema, version: sync.version, n: 1, life: await lifeOf(object.name) });
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("no-store");
   return response.json();
@@ -66,6 +66,18 @@ describe("an object's catch-up over HTTP", () => {
     }
   });
 
+  it("sends a replica of another life of the object to the snapshot, and tells one that never heard which life it is of", async () => {
+    const token = await tokenFor(READER);
+    const version = await object.version();
+    const sync = { t: "sync", protocol: SYNC_PROTOCOL, schema: label("reader"), version, n: 1 };
+    const asked = async (life) => (await post(token, { ...sync, life })).json();
+    expect(await asked("another")).toEqual([{ t: "snapshot", path: `/live/cards/${object.name}/snapshot`, schema: label("reader") }]);
+    const life = await lifeOf(object.name);
+    expect((await asked(null)).filter((message) => "life" in message)).toEqual([{ t: "delta", from: version, to: version, tables: [], applied: [], life }]);
+    // One of protocol 1 knows of no life.
+    expect(JSON.stringify(await (await post(token, { ...sync, protocol: 1 })).json())).not.toContain(life);
+  });
+
   it("answers an older device with reload and a newer one with unavailable", async () => {
     expect(await catchUp(READER, { schema: label("reader"), version: 1, protocol: 0 })).toEqual([{ t: "reload" }]);
     expect(await catchUp(READER, { schema: label("reader"), version: 1, protocol: SYNC_PROTOCOL + 1 })).toEqual([
@@ -79,7 +91,7 @@ describe("an object's catch-up over HTTP", () => {
       [null, "unauthenticated"],
       [await tokenFor(READER, Date.now() - 60 * 60_000), "token_expired"],
     ]) {
-      const response = await post(token, { t: "sync", protocol: SYNC_PROTOCOL, schema: label("reader"), version: 1 });
+      const response = await post(token, { t: "sync", protocol: SYNC_PROTOCOL, schema: label("reader"), version: 1, n: 1 });
       expect(response.status).toBe(401);
       expect(await response.json()).toEqual({ error: { code } });
     }

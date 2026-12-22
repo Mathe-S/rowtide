@@ -53,7 +53,8 @@ describe("saving", () => {
   it("saves a write with the rows it changed, and nothing for one that didn't run", () => {
     const first = rename("a", "oat milk");
     writes.write(runner, first);
-    expect(replica.savedWrites.all()).toEqual([first]);
+    // With the schema it was made for: device code of a later one may read its arguments another way.
+    expect(replica.savedWrites.all()).toEqual([{ ...first, schemaVersion: "v1" }]);
     writes.write(runner, rename("b", "bread")); // refused: not ann's
     writes.write(runner, write("items.archive", { id: "a" })); // no such instant method
     writes.write(runner, write("items.crash", null)); // throws
@@ -165,7 +166,7 @@ describe("a browser that closed with writes waiting", () => {
     const made = { ...add("tea"), now: NOW, clockOffset: -10 * DAYS };
     const deviceTime = NOW + 10 * DAYS;
     writes.write(runner, made);
-    expect(replica.savedWrites.all()).toEqual([made]);
+    expect(replica.savedWrites.all()).toMatchObject([made]);
     expect(reopened({ oldest: deviceTime - 1 }).opened).toMatchObject({ writes: [{ id: made.id, now: NOW, clockOffset: -10 * DAYS }], ended: [] });
     expect(reopened({ oldest: deviceTime + 1 }).opened).toMatchObject({ writes: [], ended: [{ id: made.id, madeAt: NOW, outcome: "expired" }] });
   });
@@ -174,7 +175,7 @@ describe("a browser that closed with writes waiting", () => {
     const { clockOffset, ...resent } = { ...add("tea"), clockOffset: -5_000 };
     writes.write(runner, { ...resent, clockOffset });
     new ReplicaWrites(replica).replace(runner, [resent], { adopt: true });
-    expect(replica.savedWrites.all()).toEqual([{ ...resent, clockOffset }]);
+    expect(replica.savedWrites.all()).toEqual([{ ...resent, clockOffset, schemaVersion: "v1" }]);
   });
 
   it("treats the hub's list as the whole truth once a link has taken the saved writes up", () => {
@@ -251,12 +252,15 @@ describe("a browser that closed with writes waiting", () => {
   });
 });
 
+/** The header under its name before format 4, and nothing that came with it. */
+const LEFT_BY_0_2 = "ALTER TABLE _replica RENAME TO _copy; ALTER TABLE _copy DROP COLUMN life; ALTER TABLE _copy DROP COLUMN whole_at; DROP TABLE _scopes";
+
 describe("the replica's layout", () => {
   it("upgrades a replica from before saved writes in place, with its rows and version", async () => {
     writes.write(runner, rename("a", "oat milk"));
     writes.drain(runner, [delta(1, 2, [["a", "ann", "oat milk", 0, 1]], ["w1"])]);
     // As 0.1 left it.
-    replica.db.exec("DROP TABLE _pending; DROP TABLE _pending_ended; PRAGMA user_version = 2");
+    replica.db.exec(`DROP TABLE _pending; DROP TABLE _pending_ended; ${LEFT_BY_0_2}; PRAGMA user_version = 2`);
     const savedVersion = replica.savedVersion;
     replica.close();
     let created = null;
@@ -275,12 +279,12 @@ describe("the replica's layout", () => {
     const made = rename("a", "oat milk");
     writes.write(runner, made);
     // As 0.2.0-alpha.0 left it.
-    replica.db.exec("ALTER TABLE _pending DROP COLUMN clock_offset");
+    replica.db.exec(`ALTER TABLE _pending DROP COLUMN clock_offset; ALTER TABLE _pending DROP COLUMN schema_version; ALTER TABLE _pending DROP COLUMN life; ${LEFT_BY_0_2}; PRAGMA user_version = 3`);
     replica.close();
     let created = null;
     const again = await store.openReplica({ ...OPEN, afterOpen: (_replica, opened) => (created = opened.created) });
     expect(created).toBe(false);
-    expect(again.savedWrites.all()).toEqual([made]);
+    expect(again.savedWrites.all()).toEqual([{ ...made, schemaVersion: "v1" }]);
     const next = new ReplicaWrites(again);
     next.replace(runner, [], { adopt: true });
     next.write(runner, { ...add("tea"), id: "later", clockOffset: 7 });
@@ -297,7 +301,7 @@ describe("the replica's layout", () => {
     expect(created).toBe(true);
     expect(rebuilt.version).toBeNull();
     expect(titles(rebuilt)).toEqual({});
-    expect(rebuilt.savedWrites.all()).toEqual([made]);
+    expect(rebuilt.savedWrites.all()).toEqual([{ ...made, schemaVersion: "v1" }]);
     expect(rebuilt.savedWrites.ended().map((entry) => entry.id)).toEqual(["old"]);
   });
 

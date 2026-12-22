@@ -1,4 +1,4 @@
-import { isSyncSnapshot, type ReplicaRunner, type ReplicaWriteResult, type SyncErrorCode } from "../core/index.js";
+import { isSyncSnapshot, SNAPSHOT_PAGES, type ReplicaRunner, type ReplicaWriteResult, type SnapshotLine, type SyncErrorCode } from "../core/index.js";
 import type { ReplicaStore } from "./replica-store.js";
 import { userTables, quote } from "./replica-tables.js";
 import type { DeltaMessage, DeltaResult, Replica, SnapshotResult, SyncMessage, VisibleMessage, VisibleResult } from "./replica.js";
@@ -21,7 +21,8 @@ import type { RpcHandler } from "./rpc.js";
  *   this holder goes; a new holder hands out new IDs.
  * - **Snapshots** are fetched here, from the page's own origin with the
  *   token in `Authorization` only, so a large body never crosses the
- *   hub; the browser undoes brotli.
+ *   hub; the browser undoes brotli. They come in pages (`SNAPSHOT_PAGES`),
+ *   each written as it arrives, or whole from a host that sends one so.
  * - **Queries** run the object's own handlers over a replica
  *   with the device code for its kind, as the person
  *   the hub names. They don't wait in the call queue (`HOLDER_IMMEDIATE_OPS`):
@@ -51,6 +52,7 @@ export type HolderDeps<Caller> = {
   loadRunner(kind: string): Promise<ReplicaRunner<Caller> | null>;
 };
 
+/** `version`: what the rows show (`Replica.shown`). */
 export type ReplicaState = { label: string | null; version: number | null; savedVersion: number | null };
 /** `writes`: the waiting writes as the replica lists them now, the ones it saved included; `ended`: writes that ended and no tab has heard of. */
 export type OpenedReplica<Caller = unknown> = ReplicaState & {
@@ -63,9 +65,16 @@ export type OpenedReplica<Caller = unknown> = ReplicaState & {
 };
 
 export type SnapshotOutcome =
-  | SnapshotResult
+  /** `version`: null when the replica has yet to catch up before its rows show one state. */
+  | { status: "applied"; version: number | null; tables: string[] }
+  | Exclude<SnapshotResult, { status: "applied" }>
   /** The snapshot route refused: `code` is the live error code it sent, `http` for an answer without one. */
-  | { status: "refused"; code: SyncErrorCode | "http"; httpStatus: number };
+  | { status: "refused"; code: SyncErrorCode | "http"; httpStatus: number; emptied?: boolean }
+  /** It broke off between two pages: the replica is empty until the next one. */
+  | { status: "cut"; reason: string };
+
+/** What the hub keeps of a write that ran: what it was made for. */
+export type HolderWriteResult = ReplicaWriteResult & { life?: string; schemaVersion?: string };
 
 /**
  * `writes`: the hub's writes waiting for the object, run again in the replica
@@ -91,7 +100,7 @@ export type DrainArgs = ReplicaArgs & { items: ReplicaInboxItem[] };
 export type WipeReplicaArgs = { person: string; object: { kind: string; name: string }; modes: readonly ReplicaMode[] };
 export type WipePersonArgs = { person: string; modes: readonly ReplicaMode[] };
 
-const stateOf = (replica: Replica): ReplicaState => ({ label: replica.label, version: replica.version, savedVersion: replica.savedVersion });
+const stateOf = (replica: Replica): ReplicaState => ({ label: replica.label, version: replica.shown, savedVersion: replica.savedVersion });
 
 export class ReplicaHolder<Caller> {
   readonly #deps: HolderDeps<Caller>;
@@ -143,20 +152,54 @@ export class ReplicaHolder<Caller> {
     return this.#replica(id).syncMessage();
   }
 
-  /** Fetches the snapshot the object pointed to and applies it. Throws when the request fails, so the hub retries. */
+  /** Fetches the snapshot the object pointed to and applies it. Throws when nothing of it came, so the hub retries over the rows the replica has. */
   async snapshot({ id, url, token }: ReplicaArgs & { url: string; token: string }): Promise<SnapshotOutcome> {
     this.#replica(id);
-    const response = await this.#deps.fetch(url, { headers: { authorization: `Bearer ${token}` }, cache: "no-store", credentials: "omit" });
+    const response = await this.#deps.fetch(url, {
+      headers: { authorization: `Bearer ${token}`, accept: `${SNAPSHOT_PAGES}, application/json` },
+      cache: "no-store",
+      credentials: "omit",
+    });
     if (!response.ok) {
       const body = (await response.json().catch(() => null)) as { error?: { code?: unknown } } | null;
       const code = typeof body?.error?.code === "string" ? (body.error.code as SyncErrorCode) : "http";
       return { status: "refused", code, httpStatus: response.status };
     }
-    const body: unknown = await response.json();
-    if (!isSyncSnapshot(body)) throw new Error("The snapshot answer isn't a snapshot");
-    // The replica may have closed while the body downloaded (a wipe).
-    const replica = this.#replica(id);
-    return this.#writesOf(replica).applySnapshot(await this.#runnerOf(replica), body);
+    const runner = await this.#runnerOf(this.#replica(id));
+    let begun = false;
+    try {
+      const outcome = await this.#apply(id, runner, response, () => (begun = true));
+      if (outcome) return outcome;
+    } catch (error) {
+      if (!begun || (error instanceof Error && error.name === "ReplicaGoneError")) throw error;
+      return { status: "cut", reason: error instanceof Error ? error.message : "unknown error" };
+    }
+    if (!begun) throw new Error("The snapshot answer isn't a snapshot");
+    return { status: "cut", reason: "The snapshot ended before its last page" };
+  }
+
+  /** Writes a snapshot as it arrives. Null when it ends without a last line; `begun` is called once it has emptied the replica. */
+  async #apply(id: number, runner: ReplicaRunner<Caller> | null, response: Response, begun: () => void): Promise<SnapshotOutcome | null> {
+    for await (const line of linesOf(response)) {
+      // Looked up for each: the replica may close while the body downloads (a wipe).
+      const replica = this.#replica(id);
+      const writes = this.#writesOf(replica);
+      if (line.t === "whole") {
+        if (!isSyncSnapshot(line.body)) throw new Error("The snapshot answer isn't a snapshot");
+        return writes.applySnapshot(runner, line.body);
+      }
+      if (line.t === "start") {
+        begun();
+        const mismatch = writes.beginSnapshot(line);
+        if (mismatch) return mismatch;
+      } else if (line.t === "rows") replica.addPage(line);
+      else if (line.t === "error") return { status: "refused", code: line.error.code, httpStatus: response.status, emptied: true };
+      else if (line.t === "end") {
+        writes.endSnapshot(runner, line);
+        return { status: "applied", version: replica.shown, tables: userTables(replica.db) };
+      }
+    }
+    return null;
   }
 
   /** One message, without the instant writes' rebase (`drain` is what the hub sends). */
@@ -173,10 +216,12 @@ export class ReplicaHolder<Caller> {
   }
 
   /** Runs a new instant write in the replica. The hub decides whether it is local before calling. */
-  async write({ id, write, keep }: WriteArgs<Caller>): Promise<ReplicaWriteResult> {
+  async write({ id, write, keep }: WriteArgs<Caller>): Promise<HolderWriteResult> {
     const runner = await this.#runnerOf(this.#replica(id));
-    const replica = this.#replica(id);
-    return this.#writesOf(replica).write(runner, write, { keep });
+    const writes = this.#writesOf(this.#replica(id));
+    const result = writes.write(runner, write, { keep });
+    const listed = writes.listed(write.id);
+    return listed ? { ...result, life: listed.life, schemaVersion: listed.schemaVersion } : result;
   }
 
   /** Takes writes off the replica's list: their tabs were told they ended. Returns the tables it changed. */
@@ -218,7 +263,7 @@ export class ReplicaHolder<Caller> {
     if (!runner) return { local: false, reason: "no-method" };
     // Looked up again: the replica may have closed while the device code loaded.
     const replica = this.#replica(id);
-    const { label, version } = replica;
+    const { label, shown: version } = replica;
     if (label === null || version === null || replica.pending > 0) return { local: false, reason: "not-ready" };
     const objectName = replica.object.slice(kind.length + 1);
     const result = runner.run(replica.storage(), { objectName, role: label.slice(label.lastIndexOf(":") + 1), method, args, caller });
@@ -328,6 +373,36 @@ export class ReplicaHolder<Caller> {
       throw new ReplicaGoneError(id);
     }
     return replica;
+  }
+}
+
+/** A snapshot's answer: its lines as they arrive when it is an array of pages (one cut off isn't a line), else all of it once it is here. */
+async function* linesOf(response: Response): AsyncGenerator<SnapshotLine | { t: "whole"; body: unknown }> {
+  let rest = "";
+  for await (const text of textOf(response)) {
+    rest += text;
+    if (!rest.startsWith("[") && !rest.startsWith(",")) continue;
+    const lines = rest.split("\n");
+    rest = lines.pop()!;
+    // Each has the array's own bracket or comma in front.
+    for (const line of lines) yield JSON.parse(line.slice(1)) as SnapshotLine;
+  }
+  if (rest.trimStart().startsWith("{")) yield { t: "whole", body: JSON.parse(rest) };
+}
+
+async function* textOf(response: Response): AsyncGenerator<string> {
+  if (!response.body) return yield await response.text();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      yield decoder.decode(value, { stream: true });
+    }
+  } finally {
+    // Left before its end: what is still to come isn't wanted.
+    void reader.cancel().catch(() => undefined);
   }
 }
 

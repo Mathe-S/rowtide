@@ -79,7 +79,7 @@ describe("snapshot", () => {
     await reopen();
     expect(replica.label).toBe(label("reader"));
     expect([replica.version, replica.savedVersion]).toEqual([9, 9]);
-    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 1, schema: label("reader"), version: 9 });
+    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 2, schema: label("reader"), version: 9, life: null });
   });
 
   it("replaces previously visible values with server masks even when columns change order", async () => {
@@ -124,12 +124,12 @@ describe("snapshot", () => {
     });
     expect(rowsOf(replica.db, "cards")).toEqual([]);
     await reopen();
-    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 1, schema: SCHEMA, version: null });
+    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 2, schema: SCHEMA, version: null, life: null });
   });
 
   it("applies nothing when a table or column is unknown", () => {
     replica.applySnapshot(snapshot(3, [["a", null, "house", 0]]));
-    expect(() => replica.applySnapshot(snapshot(4, [], [{ table: "_copy", columns: ["id"], ids: ["1"], rows: [[1]] }]))).toThrow(ReplicaTableError);
+    expect(() => replica.applySnapshot(snapshot(4, [], [{ table: "_replica", columns: ["id"], ids: ["1"], rows: [[1]] }]))).toThrow(ReplicaTableError);
     expect(() => replica.applySnapshot(snapshot(4, [], [{ table: "cards", columns: ["id", "nope"], ids: ["x"], rows: [["x", 1]] }]))).toThrow(/no column "nope"/);
     expect(rowsOf(replica.db, "cards")).toEqual([["a", null, "house", null, 0, ""]]);
     expect(replica.version).toBe(3);
@@ -329,7 +329,7 @@ describe("format 2 recovery", () => {
   it.each(["split", "before-visible", "waiting-for-rows"])("converges after two restarts at %s", async (cut) => {
     replica.applySnapshot(snapshot(1, [["a", "ivy", "house", 0]]));
     for (let attempt = 0; attempt < 3; attempt++) {
-      expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 1, schema: label("reader"), version: 1 });
+      expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 2, schema: label("reader"), version: 1, life: null });
       applied(replica.receive(first));
       if (attempt === 2 || cut !== "split") {
         applied(replica.receive(tail));
@@ -527,7 +527,7 @@ describe("visible", () => {
   it("starts again from the saved version on sync, forgetting rows asked on the old socket", () => {
     replica.applyDelta(delta(10, 11, []));
     replica.applyVisible(visible(11, "card_tags", [['["c","shelter"]', 11]]));
-    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 1, schema: label("reader"), version: 10 });
+    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 2, schema: label("reader"), version: 10, life: null });
     expect([replica.version, replica.pending]).toEqual([10, 0]);
     expect(replica.receive(delta(10, 11, [])).status).toBe("applied");
   });

@@ -82,10 +82,13 @@ export type WriteNotLocalReason =
  * (with the `now` it ran with, which the tab keeps to send it again to a
  * restarted hub), refused there, or not run.
  */
-export type WriteAnswer = { local: true; value: Json; now: number } | { local: true; error: WireError } | { local: false; reason: WriteNotLocalReason };
+export type WriteAnswer = { local: true; value: Json; now: number; life?: string } | { local: true; error: WireError } | { local: false; reason: WriteNotLocalReason };
 
 /** A write as a tab hands it over: the ID is the tab's (`crypto.randomUUID`), `now` the hub's unless sent again. */
 export type TabWrite = { id: string; method: string; args: Json };
+
+/** A write that ran in the replica: a tab keeps it to hand it to a restarted hub (`life`: the object's, of the replica it ran in). */
+export type MadeWrite = TabWrite & { now: number; life?: string };
 
 /** The holder's `query` operation: one client query over one open replica, as the person. */
 export type ReplicaQueryArgs<Caller> = { id: number; method: string; args: Json; caller: Caller | null };
@@ -134,7 +137,7 @@ export type TabMessage =
   /** Runs an instant write in the replica and sends it to the object; answered with a `WriteAnswer`, then `settled` once the object decided. */
   | { t: "call"; id: number; op: "write"; object: ReplicaObject; write: TabWrite }
   /** A write this tab made that a restarted hub doesn't know: kept and sent under its first ID and `now`. */
-  | { t: "resend"; object: ReplicaObject; write: TabWrite & { now: number } }
+  | { t: "resend"; object: ReplicaObject; write: MadeWrite }
   /** Writes this tab asked for and got no answer to (the hub went): the tab sends them another way, so a replica that saved one drops it. */
   | { t: "forget"; object: ReplicaObject; ids: string[] }
   /** The person has seen these ended writes (`late`): the replica forgets them. */

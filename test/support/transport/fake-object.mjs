@@ -65,6 +65,10 @@ export class FakeObject {
   clockAhead = 0;
   /** Deltas name what their commits wrote (`changed`); off for an object of an older build. */
   namesChanges = true;
+  /** The newest protocol it speaks; 1 for an object of 0.2. */
+  speaks = 2;
+  /** Which life of the object its snapshots are of, once it has one: a write made in another is refused. */
+  life = undefined;
   /** What it sends carries the number of the `sync` it answers; off for an object of an older build. */
   numbersSyncs = true;
   /** Offers each `sync` a check of its rows and answers it from `cards`; `misread` answers as if the table held another row: always, or that many times. */
@@ -161,8 +165,9 @@ export class FakeObject {
   }
 
   #answerSync(connection, message) {
+    if (message.protocol > this.speaks) return connection.send({ t: "error", error: { code: "unavailable" } });
     if (this.forbidden.has(connection.person)) return connection.send({ t: "error", error: { code: "forbidden" } });
-    if (message.version === null || message.schema !== this.label || message.version > this.version) {
+    if (message.version === null || message.schema !== this.label || message.version > this.version || (this.life && message.life && message.life !== this.life)) {
       return this.#sync(connection, { t: "snapshot", path: this.snapshotPath, schema: this.label });
     }
     const from = message.version;
@@ -186,6 +191,7 @@ export class FakeObject {
   /** Runs a mutation, answers a repeat from the record, or holds it back. */
   mutate(connection, message) {
     if (this.mutations.has(message.id)) return connection.send({ t: "mutResult", id: message.id, value: this.mutations.get(message.id), version: this.version });
+    if (this.life && message.life && message.life !== this.life) return connection.send({ t: "error", id: message.id, error: { code: "conflict" } });
     if (this.holdMutations) return void this.held.push({ connection, message });
     const outcome = this.run(connection.person, message);
     if ("error" in outcome) return connection.send({ t: "error", id: message.id, error: outcome.error });
@@ -234,7 +240,7 @@ export class FakeObject {
     if (this.forbidden.has(person)) return null;
     this.snapshots++;
     const ids = [...this.cards.keys()];
-    return { schema: this.label, version: this.version, tables: [{ table: "cards", columns: FAKE_COLUMNS, ids, rows: ids.map((id) => this.cards.get(id)) }] };
+    return { schema: this.label, version: this.version, ...(this.life ? { life: this.life } : {}), tables: [{ table: "cards", columns: FAKE_COLUMNS, ids, rows: ids.map((id) => this.cards.get(id)) }] };
   }
 
   /**

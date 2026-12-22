@@ -236,7 +236,7 @@ export class ReplicaStore {
     const opened = db;
     let replica: Replica;
     try {
-      if (!created) opened.exec({ sql: "UPDATE _copy SET used_at = ? WHERE id = 1", bind: [now] });
+      if (!created) opened.exec({ sql: "UPDATE _replica SET used_at = ? WHERE id = 1", bind: [now] });
       // Drizzle's table rebuilds switch foreign keys back on; a replica keeps them off.
       opened.exec("PRAGMA foreign_keys = OFF");
       // A row an instant write replaces (`INSERT OR REPLACE`) fires its delete trigger too, so undo can put it back (undo-log.ts).

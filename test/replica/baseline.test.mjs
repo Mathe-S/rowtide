@@ -8,17 +8,20 @@ import { cardsRunner as runner, loadSqlite, MIA, storeConfig } from "../support/
 // The replica file format and a scripted session, recorded: this fails when
 // either changes. Rows are compared, not SQLite's page layout.
 //
-// - baseline-format3.json: the session's messages, the seeded file's path
+// - baseline-format4.json: the session's messages, the seeded file's path
 //   and the trace of what the replica answered; the file the session starts
-//   from is baseline-format3.sqlite3.gz, as this format wrote it.
+//   from is baseline-format4.sqlite3.gz, as this format wrote it.
+// - baseline-format3.sqlite3.gz: the same seeded file as 0.2 (format 3) wrote
+//   it.
 // - baseline-format2.sqlite3.gz: the same seeded file as Rowtide
-//   0.1.0-alpha.0 (format 2, commit 04a767a) wrote it. Today's code upgrades
-//   it in place and must reach the same trace.
+//   0.1.0-alpha.0 (format 2, commit 04a767a) wrote it.
+//
+// Today's code upgrades the older ones in place and must reach the same trace.
 //
 // To record on purpose (say, for a new format), write to new files and
 // commit them beside the old ones; nothing overwrites a recording in place:
 //
-//   ROWTIDE_RECORD=test/replica/baseline-format4 npx vitest run test/replica/baseline.test.mjs
+//   ROWTIDE_RECORD=test/replica/baseline-format5 npx vitest run test/replica/baseline.test.mjs
 //
 // The format 2 file came from the same seed run on that release's source:
 //
@@ -82,7 +85,7 @@ async function open(disk) {
 async function seed(disk) {
   const { store, replica } = await open(disk);
   try {
-    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 1, schema: SCHEMA, version: null });
+    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 2, schema: SCHEMA, version: null, life: null });
     expect(replica.applySnapshot(messages.snapshot).status).toBe("applied");
   } finally {
     store.close();
@@ -96,7 +99,7 @@ async function seed(disk) {
 // row arrives. Neither is a safe place to save version 2.
 async function replay(disk, interrupt) {
   let session = await open(disk);
-  const resume = { t: "sync", protocol: 1, schema, version: 1 };
+  const resume = { t: "sync", protocol: 2, schema, version: 1, life: null };
   const reconnect = async () => {
     session.store.close();
     session = await open(disk);
@@ -154,7 +157,7 @@ function record(sqlite) {
 if (RECORD) {
   it("records a new baseline", async () => record(await loadSqlite())());
 } else {
-  const baseline = JSON.parse(recorded("baseline-format3.json"));
+  const baseline = JSON.parse(recorded("baseline-format4.json"));
 
   it("keeps the recorded format, session and trace", async () => {
     expect(REPLICA_FORMAT).toBe(baseline.format);
@@ -167,17 +170,17 @@ if (RECORD) {
 
   it("replays a replica this format wrote across two interrupted catch-ups and reconciles writes", async () => {
     const disk = diskFiles(await loadSqlite());
-    disk.disk.set(baseline.path, replicaFrom("baseline-format3.sqlite3.gz"));
+    disk.disk.set(baseline.path, replicaFrom("baseline-format4.sqlite3.gz"));
     expect(await replay(disk, true)).toEqual(baseline.trace);
   });
 
-  it("upgrades a replica the previous format wrote in place, and replays it to the same trace", async () => {
+  it.each([2, 3])("upgrades a replica format %i wrote in place, and replays it to the same trace", async (format) => {
     const sqlite = await loadSqlite();
-    const bytes = replicaFrom("baseline-format2.sqlite3.gz");
+    const bytes = replicaFrom(`baseline-format${format}.sqlite3.gz`);
     const before = new sqlite.oo1.DB(":memory:", "c");
     const pointer = sqlite.wasm.allocFromTypedArray(bytes);
     before.checkRc(sqlite.capi.sqlite3_deserialize(before.pointer, "main", pointer, bytes.byteLength, bytes.byteLength, sqlite.capi.SQLITE_DESERIALIZE_FREEONCLOSE));
-    expect(before.selectValue("PRAGMA user_version")).toBe(2);
+    expect(before.selectValue("PRAGMA user_version")).toBe(format);
     expect(before.selectArrays("SELECT person, object, schema_version, label, version FROM _copy")).toEqual([[person, "deck/reference", SCHEMA, schema, 1]]);
     before.close();
 

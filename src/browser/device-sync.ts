@@ -5,7 +5,7 @@ import type { CheckResult } from "./replica.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdReplicas, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
-import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
+import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
 
@@ -228,7 +228,7 @@ type Settled = { ok: true } | { ok: false; error: WireError };
 /** A live client's channel on the hub (`liveSocket`): `resolve` until it opens or is refused. */
 type LiveChannel = { handlers: SocketHandlers; open: boolean; resolve: ((socket: LinkSocket | null) => void) | null };
 /** A write this tab made, kept until it settles so a restarted hub gets it again. */
-type MadeWrite = { key: string; write: TabWrite & { now: number }; resolve(outcome: Settled): void };
+type WaitingWrite = { key: string; write: MadeWrite; resolve(outcome: Settled): void };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -256,7 +256,7 @@ class TabSync implements DeviceSync {
   /** Writes asked of a hub that went before answering, by ID, with their object's key. */
   readonly #unanswered = new Map<string, string>();
   readonly #released = new Map<string, () => void>();
-  readonly #made = new Map<string, MadeWrite>();
+  readonly #made = new Map<string, WaitingWrite>();
   readonly #channels = new Map<number, LiveChannel>();
   #nextChannel = 1;
   readonly #started = Date.now();
@@ -860,7 +860,7 @@ class TabSync implements DeviceSync {
     }
     if (!answer.local || !("value" in answer)) return answer;
     // The hub answers before it can settle (the object hasn't seen the write yet), so the record is in place in time.
-    const settled = new Promise<Settled>((resolve) => this.#made.set(write.id, { key, write: { ...write, now: answer.now }, resolve }));
+    const settled = new Promise<Settled>((resolve) => this.#made.set(write.id, { key, write: { ...write, now: answer.now, life: answer.life }, resolve }));
     if (this.#stopped) this.#made.get(write.id)?.resolve({ ok: false, error: { code: "unavailable" } });
     return { local: true, value: answer.value, settled };
   }

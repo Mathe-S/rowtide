@@ -1,0 +1,102 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as now from "../../src/browser/index.ts";
+import { browser as before } from "../support/previous.mjs";
+import { diskFiles } from "../support/replicas.mjs";
+import { ANN, delta, loadSqlite, migrations, NOW, runner, snapshot } from "../support/todo-list.mjs";
+
+// One browser's saved replica across a deploy, with the release before
+// (0.2.0-beta.2, format 3) as it was published: its files and its writes are
+// real, not made to look so. Files of format 2 are in baseline.test.mjs.
+
+const CONFIG = { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 1000, loadSqlite };
+const OPEN = { person: "ann", object: { kind: "list", name: "home" }, schemaVersion: "v1", migrations };
+const write = (id, title = id) => ({ id, method: "items.add", args: { title }, now: NOW, caller: ANN });
+const titles = (replica) => replica.db.selectValues("SELECT title FROM items ORDER BY id");
+
+let sqlite3;
+let disk;
+let store = null;
+beforeEach(async () => {
+  sqlite3 = await loadSqlite();
+  disk = diskFiles(sqlite3);
+});
+afterEach(() => store?.close());
+
+/** The next visit, with one build's code. */
+async function visit(build, schemaVersion = "v1") {
+  store?.close();
+  store = await build.ReplicaStore.open({ mode: "saved", files: disk.files, sqlite3 }, CONFIG);
+  let created;
+  const replica = await store.openReplica({ ...OPEN, schemaVersion, afterOpen: (_, opened) => (created = opened.created) });
+  return { replica, writes: new build.ReplicaWrites(replica), created: () => created };
+}
+
+async function leftBehind() {
+  const { replica, writes } = await visit(before);
+  replica.applySnapshot(snapshot(3));
+  writes.write(runner, write("w1", "tea"));
+  writes.write(runner, { ...write("w2", "salt"), clockOffset: 40 });
+  replica.savedWrites.end({ id: "w0", method: "items.add", madeAt: NOW, endedAt: NOW, outcome: "refused", error: { code: "conflict" } });
+  expect(Number(replica.db.selectValue("PRAGMA user_version"))).toBe(3);
+}
+
+describe("a replica the release before left", () => {
+  it("is upgraded in place, with its rows, its version and the writes that waited", async () => {
+    await leftBehind();
+    const { replica, writes, created } = await visit(now);
+    expect(created()).toBe(false);
+    expect(Number(replica.db.selectValue("PRAGMA user_version"))).toBe(now.REPLICA_FORMAT);
+    expect([replica.label, replica.version, replica.shown, replica.life]).toEqual(["v1:member", 3, 3, null]);
+    expect(titles(replica)).toEqual(["milk", "eggs", "tea", "salt"]);
+    // What they were made for is known: the replica's schema. Which life of the object isn't.
+    const { writes: taken, ended } = writes.replace(runner, [], { adopt: true });
+    expect(taken).toEqual([
+      { ...write("w1", "tea"), schemaVersion: "v1" },
+      { ...write("w2", "salt"), schemaVersion: "v1", clockOffset: 40 },
+    ]);
+    expect(ended).toMatchObject([{ id: "w0", outcome: "refused", error: { code: "conflict" } }]);
+    // They are sent, confirmed and gone.
+    writes.drain(runner, [delta(3, 4, [["w1", "ann", "tea", 0, NOW]], ["w1"])]);
+    writes.drain(runner, [delta(4, 5, [["w2", "ann", "SALT", 0, NOW]], ["w2"])]);
+    expect([replica.savedWrites.all(), titles(replica), replica.version]).toEqual([[], ["milk", "eggs", "tea", "SALT"], 5]);
+  });
+
+  it("hands its writes to the replica built for a new schema, with the schema they were made for", async () => {
+    await leftBehind();
+    const { replica, created } = await visit(now, "v2");
+    expect([created(), replica.version]).toEqual([true, null]);
+    expect(replica.savedWrites.all().map(({ id, schemaVersion }) => [id, schemaVersion])).toEqual([
+      ["w1", "v1"],
+      ["w2", "v1"],
+    ]);
+  });
+
+  it("upgrades whole or not at all", async () => {
+    await leftBehind();
+    store.close();
+    const { open } = disk.files;
+    let left = 3;
+    disk.files.open = async (path) => {
+      const db = await open(path);
+      const exec = db.exec.bind(db);
+      db.exec = (...args) => {
+        if (/ALTER TABLE|CREATE TABLE/.test(String(args[0]?.sql ?? args[0])) && left > 0 && --left === 0) throw new sqlite3.SQLite3Error(sqlite3.capi.SQLITE_IOERR, "disk I/O error");
+        return exec(...args);
+      };
+      return db;
+    };
+    await expect(visit(now)).rejects.toThrow("disk I/O error");
+    const { replica } = await visit(now);
+    expect([titles(replica), replica.savedWrites.all().length]).toEqual([["milk", "eggs", "tea", "salt"], 2]);
+  });
+
+  it("is built again by that release after a rollback, without the writes that waited", async () => {
+    await leftBehind();
+    await visit(now);
+    const { replica, created } = await visit(before);
+    // docs/recovery.md says so.
+    expect([created(), replica.version, replica.savedWrites.all()]).toEqual([true, null, []]);
+    replica.applySnapshot(snapshot(6));
+    expect((await visit(now)).replica.version).toBe(6);
+  });
+});

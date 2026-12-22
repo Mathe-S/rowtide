@@ -31,6 +31,25 @@ export function own<Table>(table: Table): OwnDependency<Table> {
   return { kind: "own", table };
 }
 
+/** A dependency on one row of a table: the one whose ID the rule's own table holds in `column`. */
+export type OnDependency<Table> = { readonly kind: "on"; readonly table: Table | OwnDependency<Table>; readonly column: string };
+
+/**
+ * Narrows a dependency to the rows that name the row written: a card's tag
+ * depends on that card alone, so `on(cards, "cardId")` in the rule for tags
+ * has a written card reconcile its own tags instead of every tag. `column` is
+ * the key in the rule's table of the column with the other row's ID; that
+ * table needs a rule and a key of one column. `on(own(cards), "cardId")`
+ * is both: a card changes only its owner's tags.
+ *
+ * It narrows what is sent only for a role that is sent `column`, unmasked,
+ * and may hold the written rows; for any other the whole list goes, since a
+ * shorter one would name a row to someone who may not know of it.
+ */
+export function on<Table>(table: Table | OwnDependency<Table>, column: string): OnDependency<Table> {
+  return { kind: "on", table, column };
+}
+
 /** A table that never leaves the server, with the reason, for review. */
 export type NotSent = { readonly kind: "notSent"; readonly reason: string };
 
@@ -54,7 +73,7 @@ export type RuleInput<Sql, Condition, Table> = {
   readonly roles: { readonly [role: string]: RoleInput<Sql, Condition> | undefined };
   /** `column` is the schema library's column object, compared by identity with the table's own. */
   readonly scope: { column: unknown; is: ScopeOf } | null;
-  readonly dependsOn: readonly (Table | OwnDependency<Table>)[];
+  readonly dependsOn: readonly (Table | OwnDependency<Table> | OnDependency<Table>)[];
   readonly history: Condition | null;
 };
 
@@ -92,6 +111,8 @@ export type TableRule<Sql, Condition, Table> = {
   readonly dependsOn: readonly string[];
   /** Those of `dependsOn` marked `own()`. */
   readonly ownDependsOn: ReadonlySet<string>;
+  /** Those marked `on()`, each with the SQL names of this table's columns that hold the ID of a row it depends on. */
+  readonly onDependsOn: ReadonlyMap<string, readonly string[]>;
   readonly history: Condition | null;
 };
 
@@ -114,7 +135,17 @@ function compileRule<Sql, Condition, Table>(
   if (name.startsWith("_")) throw new Error(`Platform table ${name} can't have a visibility rule`);
   const primaryKey = reader.primaryKey(rule.table);
   const columns = reader.columns(rule.table);
-  const dependencyTable = (dependency: Table | OwnDependency<Table>): Table => (reader.isTable(dependency) ? dependency : dependency.table);
+  const dependencies = rule.dependsOn.map((dependency) => {
+    let column: string | null = null;
+    let table: Table | OwnDependency<Table>;
+    if (!reader.isTable(dependency) && dependency.kind === "on") {
+      column = columns[dependency.column]?.name ?? null;
+      if (!column) throw new Error(`The rule for ${key} depends on rows named by its column "${dependency.column}", which the table doesn't have`);
+      table = dependency.table;
+    } else table = dependency as Table | OwnDependency<Table>;
+    const own = !reader.isTable(table);
+    return { name: reader.name(reader.isTable(table) ? table : table.table), own, column };
+  });
   let scope: TableRule<Sql, Condition, Table>["scope"] = null;
   if (rule.scope) {
     const column = Object.values(columns).find((candidate) => candidate === rule.scope!.column);
@@ -151,11 +182,16 @@ function compileRule<Sql, Condition, Table>(
     }
     roles.set(role, { rows: entry.rows, columns: [...primaryKey, ...rest], scoped: entry.scoped === true, masked });
   }
-  const dependsOn = rule.dependsOn.map((dependency) => reader.name(dependencyTable(dependency)));
-  const ownDependsOn = new Set(
-    rule.dependsOn.filter((dependency): dependency is OwnDependency<Table> => !reader.isTable(dependency)).map((dependency) => reader.name(dependency.table)),
-  );
-  return { name, table: rule.table, key: primaryKey, roles, scope, dependsOn, ownDependsOn, history: rule.history };
+  const dependsOn = dependencies.map((dependency) => dependency.name);
+  const ownDependsOn = new Set(dependencies.filter((dependency) => dependency.own).map((dependency) => dependency.name));
+  const onDependsOn = new Map<string, string[]>();
+  for (const { name: table, own, column } of dependencies) {
+    if (column === null) continue;
+    if (dependencies.some((other) => other.name === table && (other.column === null || other.own !== own)))
+      throw new Error(`The rule for ${key} depends on ${table} both by on() and another way`);
+    onDependsOn.set(table, [...(onDependsOn.get(table) ?? []), column]);
+  }
+  return { name, table: rule.table, key: primaryKey, roles, scope, dependsOn, ownDependsOn, onDependsOn, history: rule.history };
 }
 
 /**
@@ -195,6 +231,10 @@ export function compileVisibility<Sql, Condition, Table>(
     for (const dependency of rule.ownDependsOn) {
       if (!tables.get(dependency)?.scope)
         throw new Error(`The rule for ${rule.name} depends on its callers' own ${dependency} rows, which has no rule with a scope`);
+    }
+    for (const dependency of rule.onDependsOn.keys()) {
+      if (tables.get(dependency)?.key.length !== 1)
+        throw new Error(`The rule for ${rule.name} depends on single rows of ${dependency}, which has no rule or a key of several columns`);
     }
   }
   return { tables, notSent: never };

@@ -7,26 +7,35 @@ import {
   tablesDependingOn,
   type ErrorMessage,
   type Json,
+  type RowId,
+  type ScopeRef,
   type SyncCaller,
   type SyncClientMessage,
   type SyncIdentity,
   type SyncServerMessage,
   type SyncTableChanges,
+  type VisibleMessage,
   type WireError,
 } from "../core/index.js";
 import { changedRows, changedScopes, countChangedRows, logReaches, syncState, tablesReachingRules, type ChangedRows } from "./change-log.js";
 import { receiptsBetween } from "./receipts.js";
+import { objectLife } from "./sync-tables.js";
 import { seesWholeTable, visibleIds, visibleRows, type SyncSource, type VisibleIds } from "./visible-rows.js";
 
 /**
  * Replicas over the live socket: `sync` and `rows` from a device, and the
- * deltas sent after every commit.
+ * deltas sent after every commit. The messages are written down in
+ * docs/protocol.md.
  *
  * - A socket becomes synced when it sends `sync` for a replica the object can
- *   catch up. Its attachment then holds `sync: { v, role, n }`: the version
- *   its replica has been sent up to, the role the replica was built for and the
- *   number the device gave that `sync`, if any. That and SQLite are all a
- *   wake from hibernation needs.
+ *   catch up. Its attachment then holds `sync: { v, role, n, p }`: the version
+ *   its replica has been sent up to, the role the replica was built for, the
+ *   number the device gave that `sync`, if any, and the protocol it speaks.
+ *   That and SQLite are all a wake from hibernation needs.
+ * - A replica of another life of the object (`objectLife`) gets a snapshot.
+ *   One that never heard which life it is of is told with its catch-up.
+ * - A device of protocol 1 gets what it got before: a table's list in one
+ *   message, however long, and never one about some rows alone.
  * - Every `snapshot`, `delta` and `visible` carries that number. A device
  *   that sends `sync` again on an open socket goes back to its saved version,
  *   and what the object sent before it read the new `sync` no longer fits
@@ -76,15 +85,18 @@ export const MAX_DELTA_ROWS = 500;
 export const MAX_DELTA_SIZE = 256 * 1024;
 /** Changed rows beyond which a catch-up reconciles by `visible` instead of replaying deltas; a row written many times counts once. */
 export const MAX_CATCH_UP_ROWS = 5_000;
+/** Changed parents (`on()`) beyond which a table is listed whole: `MAX_DELTA_ROWS`, or this share of a message's size. */
+const PARENTS_SHARE = 1 / 4;
 
 export type SyncLimits = { deltaRows: number; deltaSize: number; catchUpRows: number };
 
 /**
  * A synced socket's state, in its attachment: the version sent up to, the
  * role its replica was built for, the number of its last `sync` (absent for a
- * device that doesn't number them) and whether it was offered a `check`.
+ * device that doesn't number them), the protocol of that `sync` (absent for
+ * 1) and whether it was offered a `check`.
  */
-export type SocketSyncState = { v: number; role: string; n?: number; check?: true };
+export type SocketSyncState = { v: number; role: string; n?: number; p?: number; check?: true };
 
 /** The attachment fields this module reads; the rest (presence, say) is kept as it is. `sync` is null once the socket stopped being synced, and `unsent` names the message that last failed, until it gets through. */
 type SyncAttachment<C> = { socketId: string; caller: C; path?: string; sync?: SocketSyncState | null; unsent?: string };
@@ -95,7 +107,7 @@ export type SyncCounters = {
   syncs: number;
   /** Devices sent to a snapshot. */
   snapshots: number;
-  /** Lists of a whole table's visible IDs, and their text. */
+  /** Lists of a table's visible IDs, whole or among some parents, and their text. */
   lists: number;
   listSize: number;
   deltas: number;
@@ -164,6 +176,8 @@ type Peer<C> = {
   socket: boolean;
   /** The number of the `sync` being answered, put on what is sent. */
   n?: number;
+  /** The protocol the device speaks. */
+  p: number;
   send(message: SyncReply): void;
   attachment(): SyncAttachment<C> | null;
   store(attachment: SyncAttachment<C>): void;
@@ -178,8 +192,16 @@ type Pass = {
   /** By span, the mutations each caller hears are in it. */
   receipts: Map<string, Map<string, string[]>>;
   /** For the roles that see whole tables: a table's changes, a delta's parts and a table's list, each read once. */
-  shared: { changes: Map<string, SyncTableChanges | null>; parts: Map<string, SyncTableChanges[][]>; lists: Map<string, VisibleIds> };
+  shared: { changes: Map<string, SyncTableChanges | null>; parts: Map<string, SyncTableChanges[][]>; lists: Map<string, List> };
 };
+/** A table's visible IDs, and the same in parts that each fit a message. */
+type List = { version: number; rows: VisibleIds["rows"]; parts?: VisibleIds["rows"][] };
+/** What the last delta of a pass carries besides. */
+type Last = { changed?: string[]; life?: string };
+/** Changed rows of a table others depend on by `on()`: those the caller may hear of, and whether there were others, of anyone's or of the caller's own. */
+type Parents = { named: Set<string>; hidden: boolean; hiddenOwn: boolean };
+/** The parents (`of`, a table) whose rows a list is about, and the column that names them. */
+type Among = { column: string; ids: readonly string[]; of: string };
 type LogCount = { version: number; n: number };
 
 const newPass = (): Pass => ({ callers: new Map(), changes: new Map(), scopes: new Map(), counts: new Map(), receipts: new Map(), shared: { changes: new Map(), parts: new Map(), lists: new Map() } });
@@ -197,6 +219,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   #unlogged: Map<string, Set<string>> | null = null;
   /** Tables some rule depends on with `own()`. */
   #own: Set<string> | null = null;
+  /** Tables some rule depends on with `on()`. */
+  #parents: Set<string> | null = null;
 
   constructor(host: SocketSyncHost<Sql, D, C>) {
     this.#host = host;
@@ -204,14 +228,15 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     this.#limits = { deltaRows: MAX_DELTA_ROWS, deltaSize: MAX_DELTA_SIZE, catchUpRows: MAX_CATCH_UP_ROWS, ...host.limits };
   }
 
-  /** A device's `sync`, `rows` or `check`. */
+  /** A device's `sync`, `rows`, `check` or `follow`. */
   receive(ws: WebSocket, message: SyncClientMessage) {
     const attachment = attachmentOf<C>(ws);
     if (!attachment) return;
-    const peer = this.#peer(ws, message.t === "sync" ? message.n : attachment.sync?.n, attachment.unsent);
+    const peer = message.t === "sync" ? this.#peer(ws, message.n, message.protocol, attachment.unsent) : this.#peerOf(ws, attachment);
     this.#guarded(peer, message.t, () => {
       if (message.t === "sync") this.#sync(peer, attachment, message);
       else if (message.t === "rows") this.#rows(peer, attachment, message);
+      else if (message.t === "follow") this.#noScope(peer, message);
       else this.#check(peer, attachment);
     });
   }
@@ -228,6 +253,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     let attachment: SyncAttachment<C> = { socketId: "catch-up", caller, path };
     const peer: Peer<C> = {
       socket: false,
+      p: message.protocol,
       send: (sent) => {
         this.#count(sent, 0);
         messages.push(sent);
@@ -268,11 +294,11 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
         this.#host.closeExpired(ws);
         continue;
       }
-      const peer = this.#peer(ws, attachment.sync.n, attachment.unsent);
+      const peer = this.#peerOf(ws, attachment);
       this.#guarded(peer, "delta", () => {
         const caller = this.#callerOf(attachment.caller, pass);
         if (!caller || caller.role !== attachment.sync!.role) return this.#replace(peer, attachment, caller);
-        this.#catchUp(peer, caller, attachment.sync!.v, unlogged, pass, false, changed);
+        this.#catchUp(peer, caller, attachment.sync!.v, unlogged, pass, false, { changed });
       });
     }
   }
@@ -290,8 +316,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
         this.#host.closeExpired(ws);
         continue;
       }
-      const { v, n } = attachment.sync;
-      const peer = this.#peer(ws, n, attachment.unsent);
+      const { v } = attachment.sync;
+      const peer = this.#peerOf(ws, attachment);
       this.#guarded(peer, "notice", () => peer.send({ t: "delta", from: v, to: v, tables: [], applied: [], changed }));
     }
   }
@@ -354,12 +380,21 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const caller = this.#callerOf(attachment.caller);
     if (!caller) return this.#replace(peer, attachment, null);
     const { version } = syncState(this.#source.sql);
+    const life = objectLife(this.#source.sql);
     // No replica, another schema or role, or a replica from before a wipe.
-    if (message.version === null || message.schema !== this.#replicaSchema(caller.role) || message.version > version) {
+    const wiped = message.version !== null && (message.version > version || (typeof message.life === "string" && message.life !== life));
+    if (message.version === null || wiped || message.schema !== this.#replicaSchema(caller.role)) {
       return peer.send(this.#snapshot(attachment, caller.role));
     }
-    this.#catchUp(peer, caller, message.version, new Set(this.#unloggedDependencies().keys()), newPass(), true);
+    const tell = message.protocol >= 2 && typeof message.life !== "string" ? { life } : {};
+    this.#catchUp(peer, caller, message.version, new Set(this.#unloggedDependencies().keys()), newPass(), true, tell);
+    for (const scope of message.scopes ?? []) this.#noScope(peer, scope);
     if (peer.socket && (this.#host.checks ?? 0) > (this.#host.random ?? Math.random)()) this.#offerCheck(peer);
+  }
+
+  /** No rules give an object in parts yet. */
+  #noScope(peer: Peer<C>, { scope, args }: ScopeRef) {
+    peer.send({ t: "followed", scope, args, refused: "invalid_args" });
   }
 
   #offerCheck(peer: Peer<C>) {
@@ -421,29 +456,33 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
    * Sends a socket what changed after `from`: deltas from the change log,
    * then `visible` for each table whose `dependsOn` was written (`unlogged`
    * adds dependencies without a change log); an `own()` dependency counts
-   * only when some of its written rows were the caller's. When the log no longer reaches
+   * only when some of its written rows were the caller's, and an `on()` one
+   * lists only the rows of the parents written, when the caller may hear of
+   * them all (`#narrowed`). When the log no longer reaches
    * `from`, or a device's catch-up (`onSync`) has more rows than
    * `MAX_CATCH_UP_ROWS`, it sends `visible` for every table the role holds
    * instead. One with more entries than that and fewer rows gets each row
    * once, as it is now. A device's catch-up always ends at the current version, with
-   * an empty delta when nothing changed. `changed`, after a commit: the
-   * notice the pass's last delta carries, sent empty when no delta was.
+   * an empty delta when nothing changed. `last` goes with the pass's last
+   * delta: after a commit its notice (`changed`), sent empty when no delta
+   * was, and for a catch-up the object's life, if the device doesn't know it.
    */
-  #catchUp(peer: Peer<C>, caller: SyncCaller, from: number, unlogged: ReadonlySet<string>, pass: Pass, onSync: boolean, changed?: string[]) {
+  #catchUp(peer: Peer<C>, caller: SyncCaller, from: number, unlogged: ReadonlySet<string>, pass: Pass, onSync: boolean, last: Last = {}) {
     const { sql, rules } = this.#source;
     const { version } = syncState(sql);
     const held = heldTables(rules, caller.role);
     const counts = logReaches(sql, from) ? this.#counts(from, version, pass) : null;
     const long = onSync && counts !== null && counts.reduce((total, count) => total + count.n, 0) > this.#limits.catchUpRows;
     if (!counts || (long && countChangedRows(sql, from, version) > this.#limits.catchUpRows)) {
-      for (const table of held) peer.send(this.#list(caller, table, pass));
+      for (const table of held) this.#sendList(peer, caller, table, pass);
       // After the lists: a device that has nothing to ask for learns from it that this was all.
-      peer.send({ t: "delta", from: version, to: version, tables: [], applied: [], ...(changed ? { changed } : {}) });
+      peer.send({ t: "delta", from: version, to: version, tables: [], applied: [], ...last });
       return this.#keep(peer, { v: version, role: caller.role });
     }
     const written = new Set(unlogged);
     const mine = new Set<string>();
     const reconcile = new Set<string>();
+    const parents = new Map<string, Parents>();
     const spans: [number, number][] = long ? [[from, version]] : ranges(counts, from, version, this.#limits.deltaRows);
     spans.forEach(([start, end], index) => {
       const changes = this.#changes(start, end, pass);
@@ -451,14 +490,16 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
         written.add(table);
         if (!mine.has(table) && this.#ownDependencies().has(table) && this.#touches(caller, table, start, end, pass)) mine.add(table);
       }
-      const notice = index === spans.length - 1 ? changed : undefined;
-      for (const table of this.#sendDelta(peer, caller, start, end, changes, held, pass, notice)) reconcile.add(table);
+      const sent = this.#sendDelta(peer, caller, start, end, changes, held, pass, index === spans.length - 1 ? last : {});
+      for (const table of sent.reconcile) reconcile.add(table);
+      for (const [table, rows] of changes) if (this.#parentTables().has(table)) this.#addParents(parents, caller, table, rows, sent.told.get(table), start, end, pass);
     });
-    if (onSync && from === version) peer.send({ t: "delta", from, to: from, tables: [], applied: [] });
-    if (changed && spans.length === 0) peer.send({ t: "delta", from: version, to: version, tables: [], applied: [], changed });
-    for (const table of tablesDependingOn(rules, written, mine)) reconcile.add(table);
+    if (spans.length === 0 && (onSync || last.changed)) peer.send({ t: "delta", from: version, to: version, tables: [], applied: [], ...last });
+    const dependent = new Set(tablesDependingOn(rules, written, mine));
     for (const table of held) {
-      if (reconcile.has(table)) peer.send(this.#list(caller, table, pass));
+      const among = !reconcile.has(table) && dependent.has(table) && peer.p >= 2 ? this.#narrowed(caller, table, written, mine, parents) : null;
+      if (among) for (const part of among) this.#sendList(peer, caller, table, pass, part);
+      else if (reconcile.has(table) || dependent.has(table)) this.#sendList(peer, caller, table, pass);
     }
     this.#keep(peer, { v: version, role: caller.role });
   }
@@ -469,7 +510,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
    * when they could have held it: their role sees
    * the whole table, or is scoped and the row was theirs before or after.
    * Otherwise the table is returned, to be reconciled by `visible`, which
-   * names only rows they may hold. `changed` comes with the last part.
+   * names only rows they may hold. `told`: the changed rows of each table
+   * the caller heard of. `last` comes with the last part.
    */
   #sendDelta(
     peer: Peer<C>,
@@ -479,10 +521,11 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     changes: Map<string, ChangedRows>,
     held: ReadonlySet<string>,
     pass: Pass,
-    changed?: string[],
-  ): Set<string> {
+    last: Last,
+  ): { reconcile: Set<string>; told: Map<string, SyncTableChanges> } {
     const tables: SyncTableChanges[] = [];
     const reconcile = new Set<string>();
+    const told = new Map<string, SyncTableChanges>();
     const span = `${caller.role}\n${from}:${to}`;
     /** Whether every table in it is the same for the whole role. */
     let shared = true;
@@ -495,7 +538,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       const key = `${span}\n${table}`;
       const known = whole ? pass.shared.changes.get(key) : undefined;
       if (known !== undefined) {
-        if (known) tables.push(known);
+        if (known) tables.push(known), told.set(table, known);
         continue;
       }
       const found = this.#read(caller, table, written);
@@ -514,7 +557,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       const change = found.ids.length || remove.length ? { table, upsert: { columns: found.columns, ids: found.ids, rows: found.rows }, remove } : null;
       if (whole) pass.shared.changes.set(key, change);
       else shared = false;
-      if (change) tables.push(change);
+      if (change) tables.push(change), told.set(table, change);
     }
     let receipts = pass.receipts.get(`${from}:${to}`);
     if (!receipts) pass.receipts.set(`${from}:${to}`, (receipts = receiptsBetween(this.#source.sql, from, to, Date.now())));
@@ -523,10 +566,61 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     if (shared) pass.shared.parts.set(span, parts);
     // A part after the first carries more rows of the same version (from = to); `applied` and `changed` come with the last.
     parts.forEach((part, index) => {
-      const last = index === parts.length - 1;
-      peer.send({ t: "delta", from: index === 0 ? from : to, to, tables: part, applied: last ? applied : [], ...(last && changed ? { changed } : {}) });
+      const end = index === parts.length - 1;
+      peer.send({ t: "delta", from: index === 0 ? from : to, to, tables: part, applied: end ? applied : [], ...(end ? last : {}) });
     });
-    return reconcile;
+    return { reconcile, told };
+  }
+
+  /** Adds one version range's changed rows of a table others depend on by `on()`. */
+  #addParents(
+    parents: Map<string, Parents>,
+    caller: SyncCaller,
+    table: string,
+    { written, deleted }: ChangedRows,
+    told: SyncTableChanges | undefined,
+    from: number,
+    to: number,
+    pass: Pass,
+  ) {
+    let found = parents.get(table);
+    if (!found) parents.set(table, (found = { named: new Set(), hidden: false, hiddenOwn: false }));
+    const heard = new Set([...(told?.upsert.ids ?? []), ...(told?.remove ?? [])]);
+    const scope = this.#source.rules.tables.get(table)!.scope;
+    for (const id of [...written, ...deleted]) {
+      if (heard.has(id)) found.named.add(id);
+      else {
+        found.hidden = true;
+        if (!scope || this.#scopes(from, to, pass).get(table)?.get(id)?.has(caller[scope.is])) found.hiddenOwn = true;
+      }
+    }
+  }
+
+  /**
+   * The parts of a dependent table to reconcile when every dependency
+   * written names single rows of it (`on()`): one for each column, with the
+   * parents written. Null when the whole list must go: another dependency
+   * was written, the device doesn't hold the column as it is, the parents
+   * are many, or one was written that the caller wasn't told of. That one
+   * they may not know of; an `own()` dependency says it can't matter unless
+   * it was theirs.
+   */
+  #narrowed(caller: SyncCaller, table: string, written: ReadonlySet<string>, mine: ReadonlySet<string>, parents: ReadonlyMap<string, Parents>): Among[] | null {
+    const rule = this.#source.rules.tables.get(table)!;
+    const role = rule.roles.get(caller.role)!;
+    const parts: Among[] = [];
+    for (const dependency of rule.dependsOn) {
+      const own = rule.ownDependsOn.has(dependency);
+      if (!written.has(dependency) || (own && !mine.has(dependency))) continue;
+      const columns = rule.onDependsOn.get(dependency);
+      const found = parents.get(dependency);
+      if (!columns || !found || (own ? found.hiddenOwn : found.hidden)) return null;
+      if (columns.some((column) => !role.columns.includes(column) || role.masked.has(column))) return null;
+      const ids = [...found.named];
+      if (ids.length > this.#limits.deltaRows || ids.reduce((total, id) => total + sizeOf(id), 0) > this.#limits.deltaSize * PARENTS_SHARE) return null;
+      if (ids.length) for (const column of columns) if (!parts.some((part) => part.column === column && part.of === dependency)) parts.push({ column, ids, of: dependency });
+    }
+    return parts;
   }
 
   #read(caller: SyncCaller, table: string, ids?: readonly string[]) {
@@ -535,21 +629,34 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     return found;
   }
 
-  /** A table's visible rows by ID and version. */
-  #list(caller: SyncCaller, table: string, pass: Pass): SyncReply {
-    const whole = seesWholeTable(this.#source.rules.tables.get(table)!, caller.role);
+  /** Sends a table's visible rows by ID and version, all of them or those `among` some parents, in as many messages as they need. */
+  #sendList(peer: Peer<C>, caller: SyncCaller, table: string, pass: Pass, among?: Among) {
+    const whole = !among && seesWholeTable(this.#source.rules.tables.get(table)!, caller.role);
     const key = `${caller.role}\n${table}`;
-    let list = whole ? pass.shared.lists.get(key) : undefined;
+    let list: List | undefined = whole ? pass.shared.lists.get(key) : undefined;
     if (!list) {
-      list = visibleIds(this.#source, caller, table);
-      this.counters.rowsRead += list.rows.length;
+      const { version, rows } = visibleIds(this.#source, caller, table, { among });
+      list = { version, rows };
+      this.counters.rowsRead += rows.length;
       if (whole) pass.shared.lists.set(key, list);
     }
-    return { t: "visible", version: list.version, table, rows: list.rows };
+    const { version } = list;
+    // A device of protocol 1 drops what one message doesn't list.
+    const parts = peer.p >= 2 ? (list.parts ??= splitList(list.rows, this.#limits.deltaSize)) : [list.rows];
+    const about = among ? { among: { column: among.column, ids: [...among.ids] } } : {};
+    parts.forEach((rows, index) => {
+      peer.send({ t: "visible", version, table, rows, ...(parts.length > 1 ? { part: [index + 1, parts.length] as [number, number] } : {}), ...about });
+    });
   }
 
   #split(tables: readonly SyncTableChanges[]): SyncTableChanges[][] {
     return split(tables, this.#limits.deltaRows, this.#limits.deltaSize);
+  }
+
+  /** The tables some rule depends on with `on()`. */
+  #parentTables(): ReadonlySet<string> {
+    this.#parents ??= new Set([...this.#source.rules.tables.values()].flatMap((rule) => [...rule.onDependsOn.keys()]));
+    return this.#parents;
   }
 
   /** The tables some rule depends on with `own()`. */
@@ -601,10 +708,16 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
 
   // ---- Sockets and callers --------------------------------------------------
 
-  #peer(ws: WebSocket, n: number | undefined, failed: string | undefined): Peer<C> {
+  /** A socket as its last `sync` left it. */
+  #peerOf(ws: WebSocket, { sync, unsent }: SyncAttachment<C>): Peer<C> {
+    return this.#peer(ws, sync?.n, sync?.p ?? 1, unsent);
+  }
+
+  #peer(ws: WebSocket, n: number | undefined, p: number, failed: string | undefined): Peer<C> {
     return {
       socket: true,
       n,
+      p,
       send: (message) => {
         const text = encode(n === undefined || message.t === "error" || message.t === "reload" ? message : { ...message, n });
         try {
@@ -633,7 +746,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       this.counters.deltas++;
       this.counters.deltaSize += size;
     } else if (message.t === "visible") {
-      this.counters.lists++;
+      if (!message.part || message.part[0] === 1) this.counters.lists++;
       this.counters.listSize += size;
     } else if (message.t === "snapshot") this.counters.snapshots++;
   }
@@ -689,10 +802,10 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   #keep(peer: Peer<C>, { v, role }: { v: number; role: string }) {
     const attachment = peer.attachment();
     if (!attachment) return;
-    const state: SocketSyncState = { v, role, ...(peer.n === undefined ? {} : { n: peer.n }), ...(attachment.sync?.check ? { check: true } : {}) };
+    const state: SocketSyncState = { v, role, ...(peer.n === undefined ? {} : { n: peer.n }), ...(peer.p > 1 ? { p: peer.p } : {}), ...(attachment.sync?.check ? { check: true } : {}) };
     // A request keeps nothing after its answer; only a socket gets later deltas.
     if (peer.socket) (this.#synced ??= this.#scan()).add(attachment.socketId);
-    if (attachment.sync?.v === v && attachment.sync.role === role && attachment.sync.n === peer.n) return;
+    if (attachment.sync?.v === v && attachment.sync.role === role && attachment.sync.n === peer.n && (attachment.sync.p ?? 1) === peer.p) return;
     try {
       peer.store({ ...attachment, sync: state } satisfies SyncAttachment<C>);
     } catch {
@@ -822,6 +935,24 @@ export function split(tables: readonly SyncTableChanges[], max: number, maxSize 
   return parts;
 }
 
+/** Splits a list into parts of about `maxSize` characters; always at least one. */
+export function splitList(rows: VisibleMessage["rows"], maxSize: number): [id: RowId, version: number][][] {
+  const parts: [RowId, number][][] = [];
+  let start = 0;
+  let size = 0;
+  rows.forEach(([id], index) => {
+    const row = sizeOf(id) + 18;
+    if (index > start && size + row > maxSize) {
+      parts.push(rows.slice(start, index));
+      start = index;
+      size = 0;
+    }
+    size += row;
+  });
+  parts.push(start === 0 ? rows : rows.slice(start));
+  return parts;
+}
+
 /** About how much text a value is in a message; escapes and other characters than ASCII make it more. */
 const sizeOf = (value: Json) => (typeof value === "string" ? value.length + 3 : 12);
 
@@ -854,7 +985,7 @@ const tableOf = (message: SyncReply) =>
 /** Which message it is, short enough for an attachment. */
 function keyOf(message: SyncReply): string {
   const [change] = message.t === "delta" ? message.tables : [];
-  const id = change ? (change.upsert.ids[0] ?? change.remove[0] ?? "") : "";
+  const id = (message.t === "visible" ? message.rows[0]?.[0] : (change?.upsert.ids[0] ?? change?.remove[0])) ?? "";
   return `${message.t}${tableOf(message)} ${id.slice(0, 200)}`;
 }
 

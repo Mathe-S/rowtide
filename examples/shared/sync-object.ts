@@ -9,10 +9,12 @@ import {
   raiseVersion,
   readReceipt,
   RECEIPT_KEEP_MS,
+  writeOfAnotherLife,
   writeTooOld,
   readSnapshot,
   reconcileTriggers,
   recordReceipt,
+  snapshotStream,
   SocketSync,
   syncState,
   type SocketSyncState,
@@ -171,9 +173,9 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
     // A tab that missed its refresh reconnects with a fresh token and sends this again.
     if (isExpired(attachment.caller)) return this.#close(ws, CLOSE_TOKEN_EXPIRED, "token expired");
     if (message.t === "mut") {
-      const { id, method, args, now } = message;
+      const { id, method, args, now, life } = message;
       if (typeof id !== "string" || typeof method !== "string") return send(ws, { t: "error", error: { code: "bad_message" } });
-      const answer = this.#mutate(attachment.caller, method, (args ?? null) as Json, id, typeof now === "number" ? now : undefined);
+      const answer = this.#mutate(attachment.caller, method, (args ?? null) as Json, id, { now: typeof now === "number" ? now : undefined, life });
       return send(ws, answer.ok ? { t: "mutResult", id, value: answer.value, version: answer.version } : { t: "error", id, error: answer.error });
     }
     try {
@@ -222,13 +224,16 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
 
   // ---- HTTP beside the socket -----------------------------------------------
 
-  /** `GET /live/<kind>/<name>/snapshot`: the caller's whole replica, as JSON text. */
-  async snapshot(token: string | null, name: string): Promise<{ ok: true; body: string } | { ok: false; error: WireError }> {
-    return this.#verified(token, name, (caller) => {
+  /** `GET /live/<kind>/<name>/snapshot`: the caller's whole replica as JSON, read and sent a page at a time for a device that asks so. */
+  async snapshot(token: string | null, name: string, pages = false): Promise<{ ok: true; body: string | ReadableStream<Uint8Array> } | { ok: false; error: WireError }> {
+    return this.#verified(token, name, (verified) => {
       const { sync } = this.#definition;
       const source: SyncSource<SQL, Db<S>> = { db: this.#db, sql: this.ctx.storage.sql, rules: sync, build: drizzleSql };
-      const snapshot = readSnapshot(source, syncCallerFor(sync, { db: this.#db, caller, objectName: name }), () => schemaVersionOf(this.#definition));
-      return { ok: true as const, body: JSON.stringify(snapshot) };
+      const caller = () => syncCallerFor(sync, { db: this.#db, caller: verified, objectName: name });
+      const schemaVersion = () => schemaVersionOf(this.#definition);
+      if (!pages) return { ok: true as const, body: JSON.stringify(readSnapshot(source, caller(), schemaVersion)) };
+      const report = (error: unknown) => console.error(`${this.#definition.kind} snapshot failed`, error instanceof Error ? error.message : "unknown error");
+      return { ok: true as const, body: snapshotStream(source, { caller, schemaVersion, report }) };
     });
   }
 
@@ -251,7 +256,7 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
   async call(token: string | null, name: string, request: { method: string; args: Json; mutationId?: string }): Promise<Answer> {
     const answer = await this.#verified<Answer>(token, name, (caller) => {
       const method = this.#method(request.method);
-      if (method.type === "mutation") return this.#mutate(caller, request.method, request.args, request.mutationId ?? crypto.randomUUID(), undefined);
+      if (method.type === "mutation") return this.#mutate(caller, request.method, request.args, request.mutationId ?? crypto.randomUUID(), {});
       const value = method.run(this.#context(caller, Date.now()), request.args);
       return { ok: true, value, version: syncState(this.ctx.storage.sql).version };
     });
@@ -285,8 +290,9 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
    * every row the handler writes under it, and the receipt is written in
    * the same transaction: a retry after a lost answer finds it.
    */
-  #mutate(caller: Caller, name: string, args: Json, id: string, deviceNow: number | undefined): Answer {
+  #mutate(caller: Caller, name: string, args: Json, id: string, device: { now?: number; life?: unknown }): Answer {
     const { sql } = this.ctx.storage;
+    const deviceNow = device.now;
     const tracked: Tracked = { read: new Set(), written: new Set() };
     let version: number;
     let value: Json;
@@ -297,8 +303,8 @@ export class SyncObject<S extends Schema, E extends ObjectEnv = ObjectEnv> exten
       const recorded = readReceipt(sql, caller.identity, id);
       if (recorded) return { ok: true, value: recorded.value, version: syncState(sql).version };
       const serverNow = Date.now();
-      // Older than the receipts are kept: it may have run already, and its receipt would be gone.
-      if (writeTooOld(deviceNow, serverNow, RECEIPT_MS)) throw new Refusal("conflict");
+      // Older than the receipts are kept, or made before the object started over: it may have run already, and its receipt would be gone.
+      if (writeTooOld(deviceNow, serverNow, RECEIPT_MS) || writeOfAnotherLife(sql, device.life)) throw new Refusal("conflict");
       // An instant write keeps the time the person made it, when the device's clock is believable.
       const now = method.instant && deviceNow !== undefined && Math.abs(deviceNow - serverNow) <= CLOCK_TRUST_MS ? deviceNow : serverNow;
       ({ version, value } = this.ctx.storage.transactionSync(() => {

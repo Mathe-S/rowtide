@@ -1,4 +1,5 @@
 import { rowIdSql } from "../core/index.js";
+import { LIFE_SQL } from "./sync-tables.js";
 
 /** What the change log reads of a compiled rule. */
 export type LoggedRules = {
@@ -34,7 +35,7 @@ export type LoggedRules = {
  * - It also turns `recursive_triggers` on, for the object's connection:
  *   without it SQLite runs no delete trigger for a row `INSERT OR REPLACE`
  *   takes away, so the log would miss that row, or who held it before.
- * - `_sync_meta` keeps the rules' `revision`. At the first start with another
+ * - `_sync_meta` keeps the object's life (`objectLife`) and the rules' `revision`. At the first start with another
  *   one the version rises by one and the log counts as pruned through it, so
  *   every device reconciles by visible IDs and fetches its rows again.
  *
@@ -218,6 +219,8 @@ export function reconcileTriggers(storage: DurableObjectStorage, rules: LoggedRu
   const { sql } = storage;
   if (rules?.tables.size) sql.exec("PRAGMA recursive_triggers = ON");
   const changed = reconcileTriggerNames(storage, rules);
+  // For a host whose own migrations made the sync tables, from before an object had a life.
+  if (rules?.tables.size) for (const statement of LIFE_SQL) sql.exec(statement);
   reconcileRevision(storage, rules?.revision, Date.now());
   return changed;
 }

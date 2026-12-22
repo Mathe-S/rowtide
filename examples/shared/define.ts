@@ -6,11 +6,14 @@ import {
   CATCH_UP_WINDOW_MS,
   compileVisibility,
   notSent,
+  on as onRows,
+  own,
   syncCallerOf,
   syncSchemaVersion,
   type ReplicaMigrations,
   type Json,
   type NotSent,
+  type OnDependency,
   type OwnDependency,
   type SchemaReader,
   type ScopeOf,
@@ -27,7 +30,10 @@ import type { Caller } from "./tokens";
  * adapter: it tells Rowtide how to read a table and how to build SQL.
  */
 
-export { all, notSent };
+export { all, notSent, own };
+
+/** A dependency on the single rows of `table` that this table's `column` names: a change there reconciles only the rows that name it. */
+export const on = (table: SQLiteTable | OwnDependency<SQLiteTable>, column: string): OnDependency<SQLiteTable> => onRows(table, column);
 
 export type Schema = Record<string, unknown>;
 export type Db<S extends Schema> = DrizzleSqliteDODatabase<S>;
@@ -48,7 +54,7 @@ export type Rule<S extends Schema, T extends SQLiteTable = SQLiteTable> = {
   readonly table: T;
   readonly roles: { readonly [role: string]: RoleRule<S, T> | undefined };
   readonly scope: { column: unknown; is: ScopeOf } | null;
-  readonly dependsOn: readonly (SQLiteTable | OwnDependency<SQLiteTable>)[];
+  readonly dependsOn: readonly (SQLiteTable | OwnDependency<SQLiteTable> | OnDependency<SQLiteTable>)[];
   readonly history: RowCondition<S> | null;
 };
 

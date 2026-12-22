@@ -75,13 +75,16 @@ describe("opening", () => {
       schemaVersion: SCHEMA,
       label: null,
       version: null,
+      life: null,
+      wholeAt: null,
       createdAt: START,
       usedAt: START,
     });
     expect(replica.db.selectValues("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite%' ORDER BY name")).toEqual([
-      "_copy",
       "_pending",
       "_pending_ended",
+      "_replica",
+      "_scopes",
       "_undo",
       "_undo_state",
       "card_comments",
@@ -96,7 +99,7 @@ describe("opening", () => {
     // The migration turned them on again; a replica lacks parent rows.
     expect(replica.db.selectValue("PRAGMA foreign_keys")).toBe(0);
     replica.db.exec("INSERT INTO card_tags (card_id, tag) VALUES ('no such card', 'x')");
-    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 1, schema: SCHEMA, version: null });
+    expect(replica.syncMessage()).toEqual({ t: "sync", protocol: 2, schema: SCHEMA, version: null, life: null });
   });
 
   it("opens a saved replica as it was, runs no migration and marks it used", async () => {
@@ -193,7 +196,7 @@ describe("opening", () => {
 
   it("keeps a replica the disk fails to read, with the writes it saved, and builds it again only when that goes on", async () => {
     await savedWithWrite();
-    let left = failing(/sqlite_schema|_copy/, 2);
+    let left = failing(/sqlite_schema|_replica/, 2);
     // Neither the store as it opens nor the replica's own opening takes it for a file that isn't a replica.
     const store = await storeOn();
     expect(left()).toBe(1);
@@ -201,7 +204,7 @@ describe("opening", () => {
     const replica = await openAs(store, "mia");
     expect([replica.version, replica.savedWrites.all().map((write) => write.id)]).toEqual([5, ["w1"]]);
     replica.close();
-    left = failing(/sqlite_schema|_copy/, 3);
+    left = failing(/sqlite_schema|_replica/, 3);
     for (let turn = 0; turn < 2; turn++) await expect(openAs(store, "mia")).rejects.toThrow("disk I/O error");
     expect((await openAs(store, "mia")).version).toBe(null);
   });
