@@ -34,7 +34,11 @@ pnpm verify:examples
   examples and runs them against local Durable Objects, in Chromium unless
   `--browser webkit`, `firefox` or `all` says otherwise.
 
-Three more, for a change that touches what they cover:
+Four more, for a change that touches what they cover:
+
+```sh
+pnpm sim
+```
 
 ```sh
 pnpm test:workers
@@ -48,8 +52,10 @@ pnpm test:browser
 pnpm test:two-builds
 ```
 
+- `sim` runs the engine under a simulated clock and network
+  ([below](#the-simulation)).
 - `test:workers` runs the server's tests in workerd, against real Durable
-  Object storage.
+  Object storage, and replays simulated runs there.
 - `test:browser` runs the workers in real browsers against a fake object:
   the shared worker, Web Locks, the private file system, hand-over, later
   visits and the fallbacks. `--chromium`, `--webkit` or `--firefox` picks
@@ -61,7 +67,42 @@ The browser checks need Playwright's browsers:
 `pnpm exec playwright install chromium webkit firefox`.
 
 CI runs all of them on every pull request, the browser ones in Chromium,
-WebKit and Firefox.
+WebKit and Firefox. A nightly run simulates for an hour on new seeds.
+
+## The simulation
+
+[test/simulation/](test/simulation/) runs the real hub, links, replicas and
+server code in one process, under a clock, timers, random IDs and a network
+of its own: they stand in for the globals, so the engine's source knows
+nothing of it. A seed decides who writes what, and which faults happen:
+dropped and silent connections, closed tabs and browsers, failing disks, a
+server that sleeps, is pruned, wiped or restored, expired tokens, changed
+roles. It checks that:
+
+- a replica that says it is current holds exactly the rows its person may
+  see at that version;
+- no message carries a row to a person who may not see it;
+- a write runs once, and is told its result once;
+- when the faults stop, everything becomes current.
+
+A failure prints its seed and the shortest steps that still show it, and
+saves them. Run it again while you look for the cause:
+
+```sh
+pnpm sim --seed 223
+```
+
+Fix it with a named test of its own beside the code, not with the seed
+alone: a change to the simulation gives every seed another run.
+
+`pnpm sim --mutants` puts known faults into the engine, one at a time
+([mutants.mjs](test/simulation/mutants.mjs)), and expects each to be caught.
+Add one with a rule the simulation should guard. When a change moves a
+mutant's seed, the command finds the new one and says which.
+
+`pnpm test:workers` puts simulated runs to a real Durable Object, asleep and
+awake, and compares every message (`TRACES=1000` for more than 100). That is
+what shows the simulated server to be a true one.
 
 ## Code in the guides
 

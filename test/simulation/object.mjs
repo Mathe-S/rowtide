@@ -1,0 +1,391 @@
+import { drizzle } from "drizzle-orm/durable-sqlite";
+import { deviceStorage } from "../../src/browser/wasm-storage.ts";
+import {
+  createSyncTables,
+  pruneChanges,
+  raiseVersion,
+  readReceipt,
+  readSnapshot,
+  RECEIPT_KEEP_MS,
+  reconcileTriggers,
+  recordReceipt,
+  restartVersions,
+  SocketSync,
+  syncState,
+  writeTooOld,
+} from "../../src/cloudflare/index.ts";
+import { CATCH_UP_WINDOW_MS, parseSyncClientMessage } from "../../src/core/index.ts";
+import { drizzleSql, Refusal, syncCallerFor, tableNames } from "../../examples/shared/define";
+import { trackedStorage } from "../../examples/shared/tracking";
+import { CLOSE_TOKEN_EXPIRED, PING, PONG, readToken, TOKEN_PROTOCOL_PREFIX } from "../support/transport/app.mjs";
+import { cardsSchema } from "../workers/definitions.mjs";
+import { definition, identityOf, MAY_SEE, SCHEMA_VERSION } from "./definition.mjs";
+
+/**
+ * The object of a simulated run: the package's server code over SQLite
+ * WebAssembly, in the order the examples' object uses it
+ * (examples/shared/sync-object.ts), with its sockets on lanes. It can sleep,
+ * be wiped and go back to a backup, and checks every message as it is sent:
+ * a device gets nothing its person may not see.
+ */
+
+const NAMES = tableNames(cardsSchema);
+const CLOCK_TRUST_MS = 2 * 60_000;
+/** Another host's object may run these; the example's doesn't. */
+const CLOSE_RESTORED = 1012;
+
+export class SimObject {
+  sockets = new Set();
+  /** How often each write ran, in the rows as they are now. */
+  ran = new Map();
+  /** Writes refused because their receipts may be gone: they may have run. */
+  tooOld = new Set();
+  /** What went wrong, for the run to end with. */
+  problems = [];
+  #backup = null;
+  #tracked = null;
+  /** The cards each person ever owned, and those their devices ever asked for by ID. */
+  #owned = new Map();
+  #asked = new Map();
+  #visible = new Map();
+  #sockets = 0;
+  /** Rises when the rows change without a new version (a restore, a wipe). */
+  life = 0;
+  /** What was asked of the object, in order, and what it sent for each: for a real one to answer the same (trace.mjs). */
+  trace = [];
+
+  constructor(world, sqlite3, { skew = 0, numbers = true, counts }) {
+    this.world = world;
+    this.sqlite3 = sqlite3;
+    this.skew = skew;
+    /** Off for an object of a build that doesn't number what it sends. */
+    this.numbers = numbers;
+    this.counts = counts;
+    this.path = `/live/${definition.kind}/home`;
+    this.#open(null);
+  }
+
+  now(run) {
+    return this.world.bySkew(this.skew, run);
+  }
+
+  #open(bytes) {
+    const { sqlite3 } = this;
+    this.db?.close();
+    this.db = new sqlite3.oo1.DB(":memory:", "c");
+    if (bytes) {
+      const pointer = sqlite3.wasm.allocFromTypedArray(bytes);
+      const flags = sqlite3.capi.SQLITE_DESERIALIZE_FREEONCLOSE | sqlite3.capi.SQLITE_DESERIALIZE_RESIZEABLE;
+      this.db.checkRc(sqlite3.capi.sqlite3_deserialize(this.db.pointer, "main", pointer, bytes.byteLength, bytes.byteLength, flags));
+    }
+    this.db.exec("PRAGMA foreign_keys = ON");
+    this.storage = deviceStorage(sqlite3, this.db);
+    this.life++;
+    this.#visible.clear();
+    this.start();
+  }
+
+  /** The object's constructor: after a deploy, a sleep or a crash. Only SQLite and the sockets' attachments are left. */
+  start() {
+    this.now(() => {
+      const { sql } = this.storage;
+      if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'cards'").toArray().length) {
+        for (const { idx } of definition.migrations.journal.entries)
+          for (const statement of definition.migrations.migrations[`m${String(idx).padStart(4, "0")}`].split("--> statement-breakpoint")) sql.exec(statement);
+      }
+      createSyncTables(sql);
+      reconcileTriggers(this.storage, definition.sync);
+      const db = drizzle(
+        trackedStorage(this.storage, NAMES, () => this.#tracked),
+        { schema: cardsSchema },
+      );
+      this.source = { db, sql, rules: definition.sync, build: drizzleSql };
+      this.sync = new SocketSync({
+        ctx: { getWebSockets: (tag) => [...this.sockets].filter((ws) => tag === undefined || ws.tag === tag) },
+        source: this.source,
+        schemaVersion: () => SCHEMA_VERSION,
+        kind: definition.kind,
+        objectName: () => "home",
+        callerOf: (caller) => this.callerOf(caller),
+        isExpired: (caller) => this.#expired(caller),
+        closeExpired: (ws) => ws.end(CLOSE_TOKEN_EXPIRED, "token expired"),
+        wireError: (error) => ({ code: error?.code ?? "internal" }),
+        report: (error, phase) => this.problems.push(["object", `${phase}: ${error?.stack ?? error}`]),
+      });
+    });
+  }
+
+  get version() {
+    return syncState(this.storage.sql).version;
+  }
+
+  callerOf(caller) {
+    return syncCallerFor(definition.sync, { db: this.source.db, caller, objectName: "home" });
+  }
+
+  #expired(caller) {
+    return caller.exp !== undefined && caller.exp * 1000 <= Date.now();
+  }
+
+  // ---- Writes ----------------------------------------------------------------
+
+  /** `deviceNow` as the example's object takes it. */
+  mutate(caller, name, args, id, deviceNow) {
+    if (deviceNow === undefined) this.#asks({ do: "commit", person: caller.userId, method: name, args, id });
+    return this.now(() => {
+      const { sql } = this.storage;
+      const recorded = readReceipt(sql, caller.identity, id);
+      if (recorded) {
+        this.counts.repeated++;
+        return { value: recorded.value, version: syncState(sql).version };
+      }
+      const serverNow = Date.now();
+      const tracked = { read: new Set(), written: new Set() };
+      let done;
+      try {
+        if (writeTooOld(deviceNow, serverNow, RECEIPT_KEEP_MS)) {
+          this.tooOld.add(id);
+          throw new Refusal("conflict");
+        }
+        const method = definition.methods[name];
+        const now = deviceNow !== undefined && Math.abs(deviceNow - serverNow) <= CLOCK_TRUST_MS ? deviceNow : serverNow;
+        done = this.storage.transactionSync(() => {
+          const version = raiseVersion(sql, serverNow);
+          this.#tracked = tracked;
+          try {
+            const value = method.run({ db: this.source.db, caller, now, objectName: "home", onServer: true }, args) ?? null;
+            recordReceipt(sql, caller.identity, id, value, version, serverNow, RECEIPT_KEEP_MS);
+            return { value, version };
+          } finally {
+            this.#tracked = null;
+          }
+        });
+      } catch (error) {
+        if (error instanceof Refusal) this.counts.refused++;
+        // A key taken or a card gone, which the test's methods leave to SQLite.
+        return { error: { code: error instanceof Refusal ? error.code : "conflict" } };
+      }
+      this.ran.set(id, (this.ran.get(id) ?? 0) + 1);
+      if (this.ran.get(id) > 1) this.problems.push(["ran-twice", `${name} ${id} ran ${this.ran.get(id)} times`]);
+      this.#committed(done.version, [...tracked.written]);
+      return done;
+    });
+  }
+
+  /** A host's own statement, outside any method. */
+  write(statement, ...bindings) {
+    this.now(() => {
+      const version = this.storage.transactionSync(() => {
+        const raised = raiseVersion(this.storage.sql, Date.now());
+        this.storage.sql.exec(statement, ...bindings);
+        return raised;
+      });
+      this.#committed(version, ["cards"]);
+    });
+  }
+
+  #committed(version, written) {
+    this.counts.commits++;
+    for (const { id, owner } of this.storage.sql.exec("SELECT id, owner FROM cards").toArray()) {
+      if (!this.#owned.has(owner)) this.#owned.set(owner, new Set());
+      this.#owned.get(owner).add(id);
+    }
+    this.sync.afterCommit(new Map(written.map((table) => [table, { table }])), version, written.sort());
+  }
+
+  // ---- What happens to objects ---------------------------------------------------
+
+  prune(windowMs) {
+    this.#asks({ do: "prune", windowMs });
+    this.now(() => pruneChanges(this.storage, Date.now(), windowMs, 3));
+  }
+
+  pruneOld() {
+    this.prune(CATCH_UP_WINDOW_MS);
+  }
+
+  /** Every row and the log go, as with `deleteAll()`, and the object starts empty but for who may see it. */
+  wipe() {
+    this.#endAll();
+    const members = this.storage.sql.exec("SELECT identity, role FROM members").toArray();
+    this.ran = new Map();
+    this.#backup = null;
+    this.#open(null);
+    for (const { identity, role } of members) this.storage.sql.exec("INSERT INTO members (identity, role) VALUES (?, ?)", identity, role);
+  }
+
+  backUp() {
+    this.#backup = { bytes: this.sqlite3.capi.sqlite3_js_db_export(this.db), ran: new Map(this.ran) };
+  }
+
+  /** Back to the backup, as a host restores an object: versions go on past every one a device can hold. */
+  restore() {
+    if (!this.#backup) return false;
+    this.#endAll();
+    this.ran = new Map(this.#backup.ran);
+    this.#open(this.#backup.bytes);
+    this.now(() => restartVersions(this.storage.sql, Date.now()));
+    return true;
+  }
+
+  /** It leaves memory, and comes back at the next message. */
+  sleep() {
+    this.#asks({ do: "sleep" });
+    this.start();
+  }
+
+  #asks(what) {
+    this.trace.push({ ...what, version: this.version, sent: [] });
+  }
+
+  #endAll() {
+    for (const ws of [...this.sockets]) ws.end(CLOSE_RESTORED, "starting over");
+  }
+
+  // ---- Sockets and requests --------------------------------------------------------
+
+  #tokenCaller(token) {
+    const claims = token ? readToken(token) : null;
+    if (!claims) return null;
+    const caller = { userId: claims.sub, identity: identityOf(claims.sub), exp: claims.exp };
+    return this.#expired(caller) ? null : caller;
+  }
+
+  /** A socket at the object, or null when it refuses the token. `down` sends to the device, `ended` tells it the socket closed. */
+  accept(protocols, down, ended) {
+    return this.now(() => {
+      const caller = this.#tokenCaller(protocols.find((protocol) => protocol.startsWith(TOKEN_PROTOCOL_PREFIX))?.slice(TOKEN_PROTOCOL_PREFIX.length));
+      if (!caller) return null;
+      let attachment = null;
+      const ws = {
+        tag: `socket-${++this.#sockets}`,
+        send: (data) => {
+          if (!this.sockets.has(ws)) throw new Error("The socket is closed");
+          if (data === PONG) return down(data);
+          const message = JSON.parse(data);
+          this.#check(attachment.caller, message);
+          this.trace.at(-1).sent.push([ws.tag, data]);
+          if (this.numbers) return down(data);
+          delete message.n;
+          down(JSON.stringify(message));
+        },
+        serializeAttachment: (value) => {
+          attachment = structuredClone(value);
+        },
+        deserializeAttachment: () => structuredClone(attachment),
+        end: (code, reason) => {
+          if (!this.sockets.delete(ws)) return;
+          this.sync?.forget(ws.tag);
+          ended(code, reason);
+        },
+      };
+      ws.serializeAttachment({ socketId: ws.tag, caller, path: this.path });
+      this.sockets.add(ws);
+      this.#asks({ do: "open", socket: ws.tag, person: caller.userId });
+      return ws;
+    });
+  }
+
+  /** What the device sent on its socket. */
+  receive(ws, data) {
+    if (!this.sockets.has(ws)) return;
+    if (data !== PING) this.#asks({ do: "receive", socket: ws.tag, data });
+    this.now(() => {
+      if (data === PING) return ws.send(PONG);
+      const { caller } = ws.deserializeAttachment();
+      const message = JSON.parse(data);
+      if (message.t === "auth") {
+        const fresh = this.#tokenCaller(message.token);
+        if (!fresh) return ws.send(JSON.stringify({ t: "error", error: { code: "unauthenticated" } }));
+        ws.serializeAttachment({ ...ws.deserializeAttachment(), caller: fresh });
+        return ws.send(JSON.stringify({ t: "authOk", exp: fresh.exp, now: Date.now() }));
+      }
+      if (this.#expired(caller)) {
+        this.counts.expired++;
+        return ws.end(CLOSE_TOKEN_EXPIRED, "token expired");
+      }
+      if (message.t === "mut") {
+        const answer = this.mutate(caller, message.method, message.args, message.id, message.now);
+        // The commit may have closed it (a token that ran out).
+        if (!this.sockets.has(ws)) return;
+        return ws.send(
+          JSON.stringify(
+            answer.error ? { t: "error", id: message.id, error: answer.error } : { t: "mutResult", id: message.id, value: answer.value, version: answer.version },
+          ),
+        );
+      }
+      if (!this.numbers) delete message.n;
+      if (message.t === "rows") this.#asked.set(caller.identity, new Set([...(this.#asked.get(caller.identity) ?? []), ...message.ids]));
+      this.sync.receive(ws, parseSyncClientMessage(message));
+    });
+  }
+
+  /** The device's end is gone; the object hears of it now. */
+  gone(ws) {
+    if (!this.sockets.delete(ws)) return;
+    this.#asks({ do: "gone", socket: ws.tag });
+    this.sync.forget(ws.tag);
+  }
+
+  /** `GET …/snapshot` and `POST …/catch-up`: `{ status, body }`. */
+  request(pathname, token, body) {
+    return this.now(() => {
+      const caller = this.#tokenCaller(token);
+      if (!caller) return { status: 401, body: { error: { code: "unauthenticated" } } };
+      try {
+        if (pathname === `${this.path}/snapshot`) {
+          const snapshot = readSnapshot(this.source, this.callerOf(caller), () => SCHEMA_VERSION);
+          this.counts.snapshots++;
+          this.#check(caller, { t: "delta", tables: snapshot.tables.map(({ table, ...upsert }) => ({ table, upsert, remove: [] })) });
+          this.#asks({ do: "snapshot", person: caller.userId, answer: JSON.stringify(snapshot) });
+          return { status: 200, body: snapshot };
+        }
+        const messages = this.sync.catchUp(caller, parseSyncClientMessage(JSON.parse(body)), this.path);
+        for (const message of messages) this.#check(caller, message);
+        this.counts.requests++;
+        this.#asks({ do: "catch-up", person: caller.userId, body, answer: JSON.stringify(messages) });
+        return { status: 200, body: messages };
+      } catch (error) {
+        return { status: 403, body: { error: { code: error?.code ?? "internal" } } };
+      }
+    });
+  }
+
+  // ---- What each person may see -----------------------------------------------------
+
+  /** The rows of each ruled table the caller may see now: `{ columns, rows: id → row }`. */
+  visible(caller) {
+    const key = `${caller.identity} ${this.version}`;
+    const kept = this.#visible.get(caller.identity);
+    if (kept?.key === key) return kept.tables;
+    const role = this.db.selectValue("SELECT role FROM members WHERE identity = ?", [caller.identity]);
+    const tables = new Map();
+    for (const [table, { columns, sql }] of Object.entries(MAY_SEE[role] ?? {})) {
+      const rows = this.db.selectArrays(sql, sql.includes("?") ? [caller.identity] : undefined);
+      tables.set(table, { columns, rows: new Map(rows.map(([id, ...values]) => [String(id), JSON.stringify(values)])) });
+    }
+    this.#visible.set(caller.identity, { key, tables });
+    return tables;
+  }
+
+  #check(caller, message) {
+    const leak = (text) => this.problems.push(["leak", `to ${caller.identity}: ${text} in ${JSON.stringify(message).slice(0, 400)}`]);
+    if (message.t !== "delta" && message.t !== "visible") return;
+    this.counts.checked++;
+    const tables = this.visible(caller);
+    if (message.t === "visible") {
+      for (const [id] of message.rows) if (!tables.get(message.table)?.rows.has(String(id))) leak(`${message.table} ${id} is listed`);
+      return;
+    }
+    for (const { table, upsert, remove } of message.tables) {
+      const now = tables.get(table);
+      if (upsert.ids.length && JSON.stringify(upsert.columns) !== JSON.stringify(now?.columns)) leak(`columns of ${table}`);
+      upsert.ids.forEach((id, index) => {
+        if (now?.rows.get(String(id)) !== JSON.stringify(upsert.rows[index])) leak(`${table} ${id}`);
+      });
+      // A reader is told of a card leaving only if it was theirs, or if their device named it itself (`rows`).
+      if (this.callerOf(caller)?.role === "reader" && table === "cards")
+        for (const id of remove) if (!this.#owned.get(caller.identity)?.has(id) && !this.#asked.get(caller.identity)?.has(id)) leak(`${table} ${id} is removed`);
+    }
+  }
+}
