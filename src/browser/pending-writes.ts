@@ -28,6 +28,8 @@ export const copyWrite = <Caller>({ tab: _tab, ...write }: PendingWrite<Caller>)
 
 export class PendingWrites<Caller> {
   readonly #writes = new Map<string, PendingWrite<Caller>>();
+  /** Those the object refused, until the copy has taken them out. */
+  readonly #refused = new Set<string>();
 
   add(write: PendingWrite<Caller>) {
     this.#writes.set(write.id, write);
@@ -43,6 +45,16 @@ export class PendingWrites<Caller> {
     if (write && version !== null) this.#writes.set(id, { ...write, answeredAt: version });
   }
 
+  /** The object refused the write: it isn't sent again while the copy still has to undo it, since by then it might run. */
+  refused(id: string) {
+    if (this.#writes.has(id)) this.#refused.add(id);
+  }
+
+  /** Those a new socket gets again, in order. */
+  toSend(): PendingWrite<Caller>[] {
+    return this.all().filter((write) => !this.#refused.has(write.id));
+  }
+
   /** Removes the writes a delta confirmed or the object refused; returns the ones that were waiting. */
   settle(ids: readonly string[]): PendingWrite<Caller>[] {
     const settled: PendingWrite<Caller>[] = [];
@@ -50,6 +62,7 @@ export class PendingWrites<Caller> {
       const write = this.#writes.get(id);
       if (!write) continue;
       this.#writes.delete(id);
+      this.#refused.delete(id);
       settled.push(write);
     }
     return settled;
@@ -106,6 +119,7 @@ export class PendingWrites<Caller> {
   clear(): PendingWrite<Caller>[] {
     const all = this.all();
     this.#writes.clear();
+    this.#refused.clear();
     return all;
   }
 }

@@ -47,6 +47,10 @@ not kept:
 - when a page of an older version of Rowtide opens the replica: it rebuilds
   it without them.
 
+A refusal counts as told once it was sent to the tab that made the write. If
+that tab closes or crashes in the moment before it reads it, no other tab
+hears of it.
+
 A write runs once on the server only while the host keeps its receipts long
 enough and refuses older writes
 ([receipts](./writes.md#write-ids-receipts-and-retries)).
@@ -162,8 +166,16 @@ shared worker from either build.
   browser while it holds, or is offline with writes waiting. The same goes
   for a newer tab whose SQLite worker can't start: it asks once, and the
   older tabs take the replicas back.
-- **Older peers.** A device accepts a write's answer without a version and
-  deltas without `changed`, which older servers send.
+- **Older peers.** A device accepts a write's answer without a version, and
+  deltas without `changed` or a `sync`'s number, which older servers send.
+- **0.2.0-beta.0 and earlier could miss rows** when the tab holding the
+  replicas closed while commits arrived, and could keep a row replaced with
+  `INSERT OR REPLACE` or rows of an object that was wiped and used again
+  ([#14](https://github.com/Mathe-S/rowtide/issues/14)). Both sides have the
+  fixes from 0.2.0-beta.1 on. A replica that already misses a row gets it
+  when the row is next written; set a rules `revision` when you upgrade to
+  have every device compare its rows once
+  ([how](./schema-and-migrations.md#changing-a-rule)).
 
 Keep these stable across upgrades, or replicas and sign-out records are
 orphaned:

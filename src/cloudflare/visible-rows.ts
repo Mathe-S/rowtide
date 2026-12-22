@@ -13,8 +13,9 @@ import { loggedVersions, syncState } from "./change-log.js";
 export type VisibleRows = { table: string; version: number; columns: string[]; ids: string[]; rows: Json[][] };
 
 /**
- * Each visible row's ID with the version of its last write. A row the log
- * no longer holds reports `pruned`: it last changed at or before then. A
+ * Each visible row's ID with the version of its last write. A row whose
+ * last write the log lost, or that is older than `pruned`, reports `pruned`:
+ * what a device holds of it from before then can't be trusted. A
  * device keeps a row it holds when that version is at most its copy's,
  * fetches it otherwise, fetches IDs it lacks and drops the IDs not listed.
  */
@@ -143,5 +144,5 @@ export function visibleIds<Sql, Db extends AnyDb<Sql>>(
   if (!visible) return { table, version, pruned, rows: [] };
   const ids = db.values<[unknown]>(select(build, rule, [], visible.where)).map((row) => String(row[0]));
   const logged = loggedVersions(storage, rule.name);
-  return { table, version, pruned, rows: ids.map((id) => [id, logged.get(id) ?? pruned]) };
+  return { table, version, pruned, rows: ids.map((id) => [id, Math.max(logged.get(id) ?? pruned, pruned)]) };
 }

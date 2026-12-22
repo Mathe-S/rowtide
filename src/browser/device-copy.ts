@@ -34,6 +34,8 @@ import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
  *   So the saved version is the `from` of the last delta that moved the
  *   version (all of that commit's messages came before it), and it stays
  *   put while rows asked for after a `visible` are still out (`pending`).
+ *   After a catch-up past the log, which is `visible` for every table, it
+ *   moves on once those rows are here.
  *   Replaying from a trailing version is harmless: deltas carry rows as
  *   they are now, removals of rows not held are ignored.
  */
@@ -374,17 +376,23 @@ export class DeviceCopy {
     if (this.#stream === null || (moves && delta.from !== this.#stream)) return { status: "out-of-step", from: delta.from, expected: this.#stream };
     const changed = new Set<string>();
     const answered = new Map<string, string[]>();
-    const proven = moves ? Math.max(this.#proven ?? delta.from, delta.from) : this.#proven;
+    let proven = moves ? Math.max(this.#proven ?? delta.from, delta.from) : this.#proven;
     let saved = this.#saved;
+    let landed = false;
     this.#write(() => {
       for (const change of delta.tables) this.#applyChange(change, changed, answered, rowsHeld);
-      saved = this.#settled(answered) ? proven : this.#saved;
+      const settled = this.#settled(answered);
+      // After a jump, the object sends the list of every table in one go, then the rows asked for: with none left out, the catch-up is whole.
+      landed = !moves && settled && this.#jump?.to === delta.to;
+      if (landed) proven = delta.to;
+      saved = settled ? proven : this.#saved;
       this.#saveHeader(this.#label, saved);
     });
     if (moves) {
       this.#stream = delta.to;
       this.#jump = null;
     }
+    if (landed) this.#jump = null;
     this.#proven = proven;
     this.#saved = saved;
     this.#forgetPending(answered);
@@ -393,8 +401,10 @@ export class DeviceCopy {
 
   /**
    * A `visible`: held rows of the table that aren't listed are dropped, and
-   * rows the copy lacks or holds older than listed are asked for. The saved
-   * version stays put until every asked row has come.
+   * rows the copy lacks or holds older than listed are asked for. A row
+   * asked for before and not here yet stays asked for: a commit in between
+   * makes the version look newer than the row held. The saved version stays
+   * put until every asked row has come.
    */
   applyVisible(visible: VisibleMessage): VisibleResult {
     this.#assertOpen();
@@ -404,6 +414,7 @@ export class DeviceCopy {
     const jump = visible.version > this.#stream ? { from: this.#jump?.from ?? this.#stream, to: visible.version } : this.#jump;
     const current = jump?.from ?? this.#stream;
     const listed = new Map(visible.rows);
+    const asked = this.#pending.get(visible.table) ?? new Set<string>();
     const changed: string[] = [];
     let need: string[] = [];
     let saved = this.#saved;
@@ -411,12 +422,11 @@ export class DeviceCopy {
       const writer = new TableWriter(this.db, shape);
       if (writer.keepOnly([...listed.keys()])) changed.push(visible.table);
       const held = writer.heldIds();
-      need = [...listed].filter(([id, version]) => !held.has(id) || version > current).map(([id]) => id);
+      need = [...listed].filter(([id, version]) => !held.has(id) || version > current || asked.has(id)).map(([id]) => id);
       const others = [...this.#pending].some(([table, ids]) => table !== visible.table && ids.size > 0);
       saved = !others && need.length === 0 ? this.#proven : this.#saved;
       this.#saveHeader(this.#label, saved);
     });
-    const asked = this.#pending.get(visible.table) ?? new Set<string>();
     const ask = need.filter((id) => !asked.has(id));
     if (need.length) this.#pending.set(visible.table, new Set(need));
     else this.#pending.delete(visible.table);

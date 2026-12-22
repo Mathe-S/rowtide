@@ -4,6 +4,77 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## 0.2.0-beta.1
+
+Fixes to replicas that missed rows or kept rows they shouldn't
+([#14](https://github.com/Mathe-S/rowtide/issues/14)). A host that calls
+`createSyncTables` and `reconcileTriggers` on every start has one thing to
+look at: triggers of its own that write the table they watch (the second
+fix). The sync protocol and the replica format are the same. Deploy the
+server and the page in any order: the first fix holds once the page is new,
+with a server of either version.
+
+- **A device could miss changes and say it was current.** It asked to catch
+  up again on an open socket, which takes its replica back to its saved
+  version, and then applied messages the server had sent before that. It
+  took the tab holding the replicas to close while two commits arrived. The
+  device now numbers each `sync` (`n`), the server puts the number on what
+  it sends, and the device drops what answers an earlier one. With a server
+  that doesn't number, it asks again on a new socket.
+- **`INSERT OR REPLACE` left the replaced row on the device of whoever held
+  it.** `reconcileTriggers` turns SQLite's `recursive_triggers` on, so the
+  log sees the row go. This holds for triggers of your own too: one that
+  writes the table it watches now runs itself, and needs a `WHEN` that ends
+  it, or every such write fails
+  ([example](docs/schema-and-migrations.md#on-the-server)).
+- **An object wiped and used again left old rows on devices.** A new
+  object's first version is the time in milliseconds instead of 0. Existing
+  objects keep their versions. If you create `_sync_version` in your own
+  migrations, start `v`, `at` and `pruned` as `SYNC_TABLES_SQL` does.
+- **A row asked for could be forgotten.** After a catch-up past the change
+  log, a commit that came before the asked rows could take one off the list;
+  if the connection dropped then, the device kept its old row until it was
+  next written.
+- **A device could stay `catching-up` with nothing left to fetch**, until the
+  next commit, when the change log no longer reached its version. It also
+  listed every row again on each visit until then.
+- **A replica that failed to apply a message could read as `current` without
+  its rows**, when the next message fit the version it had reached before.
+  What follows a failed message now waits for the catch-up.
+- **A write that stalled could leave its row behind.** A replica that takes
+  too long hands the write back to the tab and undoes it later; when that
+  failed, the row stayed until the replica was next opened. It is undone
+  again until it works.
+- **Restoring the same backup twice could reuse versions**, so a device that
+  synced in between missed what the second restore undid. `restartVersions`
+  now goes on from the time in milliseconds.
+- **A replica whose file failed to open stayed shut until its tab closed**,
+  and one failed read of the disk deleted it, with the writes that waited in
+  it. The file is closed and tried again; it is built anew at the third
+  failure, or at once when SQLite says it isn't a database.
+- **A refusal could go unheard** when it came while no tab held the replicas
+  and the tab that made the write had closed. The replica records it, and the
+  other tabs hear of it.
+- **A refused write could run after all.** When the connection dropped before
+  the replica had undone it, it was sent again with the others that waited,
+  and could be accepted this time, after its tab had heard of the refusal.
+- **A replica that kept failing was tried without a pause** when an answer
+  to one of its writes waited. It now waits longer each time, as other
+  retries do.
+- **New: a `revision` for the rules.** Change it when you change a row
+  condition, `scoped`, `scope`, `history` or a mask's expression, and every
+  device drops the rows it may no longer hold and fetches the rest again
+  ([how](docs/schema-and-migrations.md#changing-a-rule)). Setting one in
+  this upgrade also mends replicas that missed rows before it.
+- **A server that accepts sockets and closes them at once** is dialled ever
+  more rarely instead of twice a second: the delay starts over only after a
+  socket stayed open for five seconds. One that closes for an expired token
+  gets one retry at once every ten seconds, then waits like any other.
+- **A `rows` request that crosses a role change** is ignored instead of
+  answered with `bad_message`.
+- **The examples' alarm** reports a failed pruning run and schedules the
+  next. Thrown, it was retried a few times and then never ran again.
+
 ## 0.2.0-beta.0
 
 The first beta. The four things that stood between the alpha and this one

@@ -152,6 +152,60 @@ describe("opening", () => {
     expect(readHeader(other.db)?.person).toBe("other");
   });
 
+  /** Fails the first `times` statements of files opened from here on that match. */
+  function failing(matches, times = 1) {
+    let left = times;
+    const { open } = disk.files;
+    disk.files.open = async (path) => {
+      const db = await open(path);
+      for (const method of ["exec", "selectValue", "selectArray", "selectArrays", "selectObject", "selectObjects"]) {
+        const run = db[method].bind(db);
+        db[method] = (statement, ...rest) => {
+          const sql = typeof statement === "string" ? statement : statement.sql;
+          if (left > 0 && matches.test(sql)) {
+            left--;
+            throw new sqlite3.SQLite3Error(sqlite3.capi.SQLITE_IOERR, "disk I/O error");
+          }
+          return run(statement, ...rest);
+        };
+      }
+      return db;
+    };
+    return () => left;
+  }
+
+  async function savedWithWrite() {
+    const store = await storeOn();
+    const copy = await openAs(store, "mia");
+    copy.applySnapshot(snapshot);
+    copy.savedWrites.add({ id: "w1", method: "cards.create", args: {}, now: clock, caller: null });
+    store.close();
+  }
+
+  it("closes the file when it fails to open, so the next try can", async () => {
+    await savedWithWrite();
+    const store = await storeOn();
+    failing(/used_at = /);
+    await expect(openAs(store, "mia")).rejects.toThrow("disk I/O error");
+    expect(disk.openNow()).toEqual([]);
+    expect((await openAs(store, "mia")).version).toBe(5);
+  });
+
+  it("keeps a copy the disk fails to read, with the writes it saved, and builds it again only when that goes on", async () => {
+    await savedWithWrite();
+    let left = failing(/sqlite_schema|_copy/, 2);
+    // Neither the store as it opens nor the copy's own opening takes it for a file that isn't a copy.
+    const store = await storeOn();
+    expect(left()).toBe(1);
+    await expect(openAs(store, "mia")).rejects.toThrow("disk I/O error");
+    const copy = await openAs(store, "mia");
+    expect([copy.version, copy.savedWrites.all().map((write) => write.id)]).toEqual([5, ["w1"]]);
+    copy.close();
+    left = failing(/sqlite_schema|_copy/, 3);
+    for (let turn = 0; turn < 2; turn++) await expect(openAs(store, "mia")).rejects.toThrow("disk I/O error");
+    expect((await openAs(store, "mia")).version).toBe(null);
+  });
+
   it("leaves no file behind when a migration fails", async () => {
     const store = await storeOn();
     const broken = { journal: { entries: [{ idx: 0, tag: "0000_broken" }] }, migrations: { m0000: "CREATE TABLE x (" } };

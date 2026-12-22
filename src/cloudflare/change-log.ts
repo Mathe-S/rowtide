@@ -2,6 +2,14 @@ import { rowIdSql } from "../core/index.js";
 
 /** What the change log reads of a compiled rule. */
 export type LoggedRules = {
+  /**
+   * The host's name for what its rules let through now (any text). Change it
+   * with every change to a row condition, `scoped`, `scope`, `history` or a
+   * mask's expression: every device then drops the rows it may no longer
+   * hold and fetches the rest again. Without it such a change reaches a
+   * device's row only when that row is next written.
+   */
+  readonly revision?: string;
   readonly tables: ReadonlyMap<string, { readonly name: string; readonly key: readonly string[]; readonly scope: { readonly column: string } | null }>;
 };
 
@@ -23,6 +31,12 @@ export type LoggedRules = {
  * - On every start, after migrations, `reconcileTriggers` brings the
  *   triggers in line with the rules: Drizzle's table rebuild drops a table's
  *   triggers silently.
+ * - It also turns `recursive_triggers` on, for the object's connection:
+ *   without it SQLite runs no delete trigger for a row `INSERT OR REPLACE`
+ *   takes away, so the log would miss that row, or who held it before.
+ * - `_sync_meta` keeps the rules' `revision`. At the first start with another
+ *   one the version rises by one and the log counts as pruned through it, so
+ *   every device reconciles by visible IDs and fetches its rows again.
  *
  * Row IDs: a single-column key as text; a composite key as `json_array` of
  * its parts in key order (`["a",1]`), which no separator can make ambiguous.
@@ -87,18 +101,20 @@ export function raiseVersion(sql: SqlStorage, now: number): number {
   return sql.exec<{ v: number }>("UPDATE _sync_version SET v = v + 1, at = ? WHERE id = 1 RETURNING v", now).one().v;
 }
 
-/** More versions than an object commits in the 30 days a restore can go back. */
 const RESTORED_VERSIONS = 1_000_000;
 
 /**
  * After a restore from a backup: the version jumps past every one a
  * device can hold from the time that was undone, and the log is dropped as
  * if pruned, so a device reconciles by visible IDs, each at the new version,
- * and fetches every row again.
+ * and fetches every row again. It jumps from the time in ms, where a new object's
+ * versions start: later than what followed an earlier restore of the same
+ * backup. The margin is for an object that counted faster than the clock,
+ * as one may in its first moments.
  */
 export function restartVersions(sql: SqlStorage, now: number) {
   sql.exec("DELETE FROM _changes");
-  sql.exec("UPDATE _sync_version SET v = v + ?, pruned = v + ?, at = ? WHERE id = 1", RESTORED_VERSIONS, RESTORED_VERSIONS, now);
+  sql.exec("UPDATE _sync_version SET v = max(v, ?1) + ?2, pruned = max(v, ?1) + ?2, at = ?1 WHERE id = 1", now, RESTORED_VERSIONS);
 }
 
 /** The object's current version and the version through which the log may have been pruned. */
@@ -178,9 +194,34 @@ export function loggedVersions(sql: SqlStorage, table: string): Map<string, numb
  * Brings the triggers in line with the rules: creates missing ones, replaces
  * ones whose SQL differs (a changed key, or a newer trigger shape) and drops
  * those of tables that lost their rule. Reading `sqlite_master` writes
- * nothing when every trigger is in place.
+ * nothing when every trigger is in place. It turns `recursive_triggers` on
+ * and compares the rules' `revision` (above): call it on every start.
  */
 export function reconcileTriggers(storage: DurableObjectStorage, rules: LoggedRules | undefined): { created: string[]; dropped: string[] } {
+  const { sql } = storage;
+  if (rules?.tables.size) sql.exec("PRAGMA recursive_triggers = ON");
+  const changed = reconcileTriggerNames(storage, rules);
+  reconcileRevision(storage, rules?.revision, Date.now());
+  return changed;
+}
+
+/** Has every device reconcile once when the rules' revision isn't the one the object last ran. Rules without one forget the last: after a rollback, the same revision is a change again. */
+function reconcileRevision(storage: DurableObjectStorage, revision: string | undefined, now: number) {
+  const { sql } = storage;
+  if (revision === undefined) {
+    if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sync_meta'").toArray().length) sql.exec("DELETE FROM _sync_meta WHERE key = 'rules'");
+    return;
+  }
+  sql.exec("CREATE TABLE IF NOT EXISTS _sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID");
+  const last = sql.exec<{ value: string }>("SELECT value FROM _sync_meta WHERE key = 'rules'").toArray()[0];
+  if (last?.value === revision) return;
+  storage.transactionSync(() => {
+    sql.exec("INSERT INTO _sync_meta (key, value) VALUES ('rules', ?) ON CONFLICT DO UPDATE SET value = excluded.value", revision);
+    sql.exec("UPDATE _sync_version SET v = v + 1, pruned = v + 1, at = ? WHERE id = 1", now);
+  });
+}
+
+function reconcileTriggerNames(storage: DurableObjectStorage, rules: LoggedRules | undefined): { created: string[]; dropped: string[] } {
   const { sql } = storage;
   const wanted = new Map<string, string>();
   for (const rule of rules?.tables.values() ?? []) {

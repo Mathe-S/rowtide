@@ -32,6 +32,12 @@ export type OpenCopyInput = {
   afterOpen?: (copy: DeviceCopy, opened: { created: boolean }) => void;
 };
 
+/** How often a file that can't be read is tried before it is deleted and built again. */
+const READS_BEFORE_REBUILD = 3;
+
+/** SQLite's own word that a file isn't a database, is damaged, or isn't laid out as a copy (`SQLITE_ERROR`: no such table or column). A failed read of the disk says nothing about the file. */
+const notACopy = (error: unknown) => [1, 11, 26].includes(((error as { resultCode?: number } | null)?.resultCode ?? 0) & 0xff);
+
 export class CopyStore {
   readonly #sqlite3: Sqlite3Static;
   readonly #files: CopyFiles;
@@ -40,6 +46,8 @@ export class CopyStore {
   readonly fallback: string | null;
   readonly #open = new Map<string, DeviceCopy>();
   readonly #opening = new Map<string, Promise<DeviceCopy>>();
+  /** How often each file couldn't be read, since it last could. */
+  readonly #unread = new Map<string, number>();
   #closed = false;
 
   readonly #config: CopyStoreConfig;
@@ -122,8 +130,9 @@ export class CopyStore {
       try {
         db = await this.#files.open(path);
         header = readHeader(db);
-      } catch {
-        header = null;
+      } catch (error) {
+        // One that can't be read now may hold writes no server has.
+        if (!notACopy(error)) continue;
       } finally {
         if (db) this.#closeQuietly(path, db);
       }
@@ -158,7 +167,7 @@ export class CopyStore {
     try {
       this.#files.close(path, db);
     } catch {
-      // Deleted next.
+      // It is given up on, or deleted next.
     }
   }
 
@@ -185,9 +194,16 @@ export class CopyStore {
       empty = !header && Number(db.selectValue("SELECT count(*) FROM sqlite_schema")) === 0;
       if (header && header.person === input.person && header.object === object && header.schemaVersion !== input.schemaVersion)
         carried = { writes: readSavedWrites(db), ended: readEndedWrites(db) };
-    } catch {
-      // Not a database, or not a copy: built again below.
+    } catch (error) {
+      // Not a database, or not a copy: built again below. A read that failed may work the next time, and the file may hold writes no server has: the link opens it again later.
+      const failures = (this.#unread.get(path) ?? 0) + 1;
+      if (!notACopy(error) && failures < READS_BEFORE_REBUILD) {
+        this.#unread.set(path, failures);
+        if (db) this.#closeQuietly(path, db);
+        throw error;
+      }
     }
+    this.#unread.delete(path);
     const usable = header && header.person === input.person && header.object === object && header.schemaVersion === input.schemaVersion;
     let created = false;
     if (!usable || !db) {
@@ -216,23 +232,29 @@ export class CopyStore {
         throw error;
       }
       created = true;
-    } else {
-      db.exec({ sql: "UPDATE _copy SET used_at = ? WHERE id = 1", bind: [now] });
     }
-    // Drizzle's table rebuilds switch foreign keys back on; a copy keeps them off.
-    db.exec("PRAGMA foreign_keys = OFF");
-    // A row an instant write replaces (`INSERT OR REPLACE`) fires its delete trigger too, so undo can put it back (undo-log.ts).
-    db.exec("PRAGMA recursive_triggers = ON");
     const opened = db;
-    const copy = new DeviceCopy(this.#sqlite3, opened, {
-      path,
-      header: readHeader(opened)!,
-      now: this.#now,
-      onClose: (closing) => {
-        if (this.#open.get(path) === closing) this.#open.delete(path);
-        this.#files.close(path, opened);
-      },
-    });
+    let copy: DeviceCopy;
+    try {
+      if (!created) opened.exec({ sql: "UPDATE _copy SET used_at = ? WHERE id = 1", bind: [now] });
+      // Drizzle's table rebuilds switch foreign keys back on; a copy keeps them off.
+      opened.exec("PRAGMA foreign_keys = OFF");
+      // A row an instant write replaces (`INSERT OR REPLACE`) fires its delete trigger too, so undo can put it back (undo-log.ts).
+      opened.exec("PRAGMA recursive_triggers = ON");
+      copy = new DeviceCopy(this.#sqlite3, opened, {
+        path,
+        header: readHeader(opened)!,
+        now: this.#now,
+        onClose: (closing) => {
+          if (this.#open.get(path) === closing) this.#open.delete(path);
+          this.#files.close(path, opened);
+        },
+      });
+    } catch (error) {
+      // Left open, the file couldn't be opened again until its tab goes.
+      this.#closeQuietly(path, opened);
+      throw error;
+    }
     this.#open.set(path, copy);
     try {
       input.afterOpen?.(copy, { created });

@@ -2,9 +2,11 @@
  * An object that speaks Rowtide's sync protocol over the `cards` table of
  * the cards fixture (test/support/copies.mjs), for the transport tests.
  *
- * Simplified on purpose: a catch-up delta carries every row as it is now
- * (deltas carry rows as they are now, so a device can't tell), and readers'
- * columns for every role.
+ * As the real object does, a catch-up carries only what changed after the
+ * device's version, and what it sends carries the number of the socket's
+ * last `sync` (`numbersSyncs` off for an object of an older build).
+ * Simplified on purpose: readers' columns for every role. A row a test put
+ * in `cards` itself, without a commit, is in every catch-up.
  *
  * Mutations: `cards.create` and `cards.setBody`, as the test device code
  * runs them (the person is the owner), each committed with its ID in the
@@ -31,6 +33,8 @@ export class FakeObject {
   schema = FAKE_SCHEMA;
   role = "reader";
   cards = new Map();
+  /** The version each card was last written at. */
+  writtenAt = new Map();
   /** Removed IDs with the version they went at. */
   removed = [];
   /** People the object refuses (`forbidden`). */
@@ -59,11 +63,21 @@ export class FakeObject {
   clockAhead = 0;
   /** Deltas name what their commits wrote (`changed`); off for an object of an older build. */
   namesChanges = true;
+  /** What it sends carries the number of the `sync` it answers; off for an object of an older build. */
+  numbersSyncs = true;
 
   constructor(kind, name, cards = []) {
     this.kind = kind;
     this.name = name;
-    for (const row of cards) this.cards.set(String(row[0]), row);
+    for (const row of cards) {
+      this.cards.set(String(row[0]), row);
+      this.writtenAt.set(String(row[0]), this.version);
+    }
+  }
+
+  /** A sync message to a socket, with the number of its last `sync`. */
+  #sync(connection, message) {
+    connection.send(this.numbersSyncs && connection.n !== undefined ? { ...message, n: connection.n } : message);
   }
 
   get label() {
@@ -104,7 +118,7 @@ export class FakeObject {
       // As a real object: `rows` only on a socket that has sent `sync`.
       if (connection.synced === null) return connection.send({ t: "error", error: { code: "bad_message" } });
       const found = message.ids.filter((id) => this.cards.has(id));
-      return connection.send({
+      return this.#sync(connection, {
         t: "delta",
         from: this.version,
         to: this.version,
@@ -114,10 +128,11 @@ export class FakeObject {
     }
     if (message.t !== "sync") return;
     connection.synced = null;
+    connection.n = message.n;
     if (this.answerNextSync) {
       const answer = this.answerNextSync;
       this.answerNextSync = null;
-      return connection.send(answer);
+      return answer.t === "error" ? connection.send(answer) : this.#sync(connection, answer);
     }
     this.#answerSync(connection, message);
   }
@@ -133,11 +148,11 @@ export class FakeObject {
   #answerSync(connection, message) {
     if (this.forbidden.has(connection.person)) return connection.send({ t: "error", error: { code: "forbidden" } });
     if (message.version === null || message.schema !== this.label || message.version > this.version) {
-      return connection.send({ t: "snapshot", path: this.snapshotPath, schema: this.label });
+      return this.#sync(connection, { t: "snapshot", path: this.snapshotPath, schema: this.label });
     }
     const from = message.version;
-    const ids = [...this.cards.keys()];
-    connection.send({
+    const ids = [...this.cards.keys()].filter((id) => !(this.writtenAt.get(id) <= from));
+    this.#sync(connection, {
       t: "delta",
       from,
       to: this.version,
@@ -215,7 +230,10 @@ export class FakeObject {
   commit({ upsert = [], remove = [] }, { applied, skip } = {}) {
     const from = this.version;
     this.version++;
-    for (const row of upsert) this.cards.set(String(row[0]), row);
+    for (const row of upsert) {
+      this.cards.set(String(row[0]), row);
+      this.writtenAt.set(String(row[0]), this.version);
+    }
     for (const id of remove) {
       this.cards.delete(id);
       this.removed.push({ id, at: this.version });
@@ -224,7 +242,7 @@ export class FakeObject {
     for (const connection of this.connections) {
       if (connection === skip) continue;
       if (connection.synced !== null) {
-        connection.send({
+        this.#sync(connection, {
           t: "delta",
           from: connection.synced ?? from,
           to: this.version,
@@ -241,14 +259,14 @@ export class FakeObject {
   /** A commit that wrote only tables without a visibility rule: the version stays, synced sockets hear the names in an empty delta. */
   commitUnruled(tables) {
     for (const connection of this.connections) {
-      if (connection.synced !== null && this.namesChanges) connection.send({ t: "delta", from: connection.synced, to: connection.synced, tables: [], applied: [], changed: tables });
+      if (connection.synced !== null && this.namesChanges) this.#sync(connection, { t: "delta", from: connection.synced, to: connection.synced, tables: [], applied: [], changed: tables });
     }
   }
 
   /** Sends every synced socket the table's visible IDs at the current version. */
-  sendVisible() {
-    const rows = [...this.cards.keys()].map((id) => [id, this.version]);
-    for (const connection of this.connections) if (connection.synced !== null) connection.send({ t: "visible", version: this.version, table: "cards", rows });
+  sendVisible(table = "cards") {
+    const rows = table === "cards" ? [...this.cards.keys()].map((id) => [id, this.version]) : [];
+    for (const connection of this.connections) if (connection.synced !== null) this.#sync(connection, { t: "visible", version: this.version, table, rows });
   }
 
   /** Sends every socket a message as is. */

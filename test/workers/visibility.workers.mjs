@@ -120,13 +120,14 @@ describe("visibility rules", () => {
     it("lists visible IDs with each row's last version, or the pruned version once the log lost it", async () => {
       await object.mutate("cards.retag", { id: "a", tags: ["pet", "friend"] });
       const now = await object.version();
+      const first = await object.inObject((state) => syncState(state.storage.sql).pruned);
       // b and its tag were written three versions before c, the comment and the retag.
       const b = now - 3;
       const before = await asCaller(READER, (source, caller) => visibleIds(source, caller, "card_tags"));
       expect(before).toEqual({
         table: "card_tags",
         version: now,
-        pruned: 0,
+        pruned: first,
         rows: [
           ['["a","friend"]', now],
           ['["a","pet"]', now],
@@ -459,7 +460,7 @@ describe("the change log", () => {
         ageDays.forEach((age, index) =>
           state.storage.sql.exec("INSERT INTO _changes (version, tbl, row_id, deleted, at) VALUES (?, 'cards', ?, 0, ?)", index + 1, `r${index}`, now - age * DAY),
         );
-        state.storage.sql.exec("UPDATE _sync_version SET v = ?", ageDays.length);
+        state.storage.sql.exec("UPDATE _sync_version SET v = ?, pruned = 0", ageDays.length);
       });
 
     it("removes entries older than the window and records how far the log reaches", async () => {

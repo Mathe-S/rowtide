@@ -66,6 +66,8 @@ export type SyncRules<S extends Schema> = {
   readonly roleOf: (ctx: { db: Db<S>; caller: Caller; objectName: string }) => string | null;
   readonly tables: ReadonlyMap<string, TableRule<SQL, RowCondition<S>, SQLiteTable>>;
   readonly catchUpWindowMs: number;
+  /** Named anew with every change to what the rules let through (`rulesRevision`). */
+  readonly revision?: string;
 };
 
 // #region quickstart-schema-reader
@@ -89,10 +91,16 @@ export const drizzleSql = { sql, raw: sql.raw, join: sql.join, and };
 /** Compiles the rules. Every table of the schema needs an entry: a rule, or `notSent(reason)`. */
 export function defineSync<S extends Schema>(
   schema: S,
-  definition: { roles: readonly string[]; roleOf: SyncRules<S>["roleOf"]; tables: { [K in keyof S]?: Rule<S, never> | Rule<S> | NotSent } },
+  definition: {
+    roles: readonly string[];
+    roleOf: SyncRules<S>["roleOf"];
+    tables: { [K in keyof S]?: Rule<S, never> | Rule<S> | NotSent };
+    /** Change it with every change to a row condition, `scoped`, `scope` or `history`, so devices drop the rows they may no longer hold. */
+    rulesRevision?: string;
+  },
 ): SyncRules<S> {
   const { tables } = compileVisibility<SQL, RowCondition<S>, SQLiteTable>(schema, definition.roles, definition.tables as never, drizzleTables);
-  return { roles: [...new Set(definition.roles)], roleOf: definition.roleOf, tables, catchUpWindowMs: CATCH_UP_WINDOW_MS };
+  return { roles: [...new Set(definition.roles)], roleOf: definition.roleOf, tables, catchUpWindowMs: CATCH_UP_WINDOW_MS, revision: definition.rulesRevision };
 }
 
 /** The verified caller with the role the object derives for them, or null. */
