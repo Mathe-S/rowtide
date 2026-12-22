@@ -4,21 +4,12 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
-## Unreleased
+## 0.2.0-alpha.1
 
-- The tests that qualified the engine in its first application are here:
-  the replica, the hub and its fault cases, the server in workerd, and the
-  workers in Chromium, WebKit and Firefox, with a deploy and a rollback
-  between two builds. No change to the package's code.
-- The examples' catch-up route refuses a body that isn't JSON, or isn't a
-  sync message, as `bad_message`, as the socket does. It answered 500.
-- Every `ts` and `tsx` block in the README and the guides is now a region
-  of a type-checked file (`examples/excerpts/`, or an example), and
-  `pnpm check` fails when one differs. Each guide was read against the
-  source; what changed is in the pull request. The quickstart was walked
-  from an empty folder and now completes as written.
-
-Reading the source for the guides turned up these, now fixed:
+Fixes for data left on the device and for saved writes that were lost, found
+by checking the guides against the source. There is nothing to change in a
+host: the tab and hub messages, the sync protocol and the replica format are
+the same, and `HubApp.catchUpUrl` is optional.
 
 - **Saved replicas stayed after a view.** When a session that began as the
   person's own turned into a view (`viewAs`), ending it deleted only the
@@ -41,6 +32,20 @@ Reading the source for the guides turned up these, now fixed:
   `HubApp.catchUpUrl` names the address, or none.
 - The examples delete the person's replicas on sign-out, and ask first when
   writes are waiting.
+
+In the repository:
+
+- The tests that qualified the engine in its first application are here:
+  the replica, the hub and its fault cases, the server in workerd, and the
+  workers in Chromium, WebKit and Firefox, with a deploy and a rollback
+  between two builds.
+- The examples' catch-up route refuses a body that isn't JSON, or isn't a
+  sync message, as `bad_message`, as the socket does. It answered 500.
+- Every `ts` and `tsx` block in the README and the guides is now a region
+  of a type-checked file (`examples/excerpts/`, or an example), and
+  `pnpm check` fails when one differs. Each guide was read against the
+  source; what changed is in the pull request. The quickstart was walked
+  from an empty folder and now completes as written.
 
 ## 0.2.0-alpha.0
 
