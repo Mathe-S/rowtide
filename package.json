@@ -71,7 +71,8 @@
     "test:workers": "vitest run --config test/workers/vitest.config.mjs",
     "test:browser": "node test/browser/run.mjs",
     "test:two-builds": "node test/browser/two-builds.mjs",
-    "pack:candidate": "node scripts/check.mjs --build && pnpm pack",
+    "prepack": "node scripts/check-tarball.mjs --packer",
+    "pack:candidate": "node scripts/check.mjs --build && pnpm pack && node scripts/check-tarball.mjs rowtide-sync-$npm_package_version.tgz",
     "verify:examples": "node scripts/verify-examples.mjs",
     "digest": "node scripts/dist-digest.mjs ."
   },

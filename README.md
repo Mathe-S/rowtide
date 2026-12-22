@@ -348,7 +348,10 @@ pnpm verify:examples
 pnpm digest
 ```
 
-- `pack:candidate` builds `dist/` and packs it. The tarball holds
+- `pack:candidate` builds `dist/`, packs it, then installs the tarball in an
+  empty project and imports the four entries
+  ([check-tarball.mjs](scripts/check-tarball.mjs)). `npm pack` is refused: it
+  leaves the entries on the sources. The tarball holds
   `dist/`, this README, the licence, the notice and the changelog; `publishConfig.exports` points the four entries
   at `dist/`. Inside the workspace the entries stay TypeScript sources.
 - `verify:examples` packs, installs outside the repository, type-checks and

@@ -31,9 +31,9 @@ to 8.
 - **A write goes out though its tab closed right after making it.** The hub left
   it to that tab when the replicas went with the tab. Another tab of the person
   has to be open ([limits](docs/limitations.md#waiting-writes)). Fixed in
-  0.2.0-beta.5 too.
+  0.2.0-beta.6 too.
 - **A call posted just before another person signed in is turned down.** It
-  could run as that person. Fixed in 0.2.0-beta.5 too.
+  could run as that person. Fixed in 0.2.0-beta.6 too.
 - **Offline goes on past the token**, for the same person and up to
   `HubApp.offlineMs` (seven days), in saved replicas
   ([the rules](docs/writes.md#offline-past-the-token)).
@@ -80,7 +80,16 @@ may follow in the next alphas.
 - Reserved for parts of an object: the messages `follow` and `followed`, and
   `scopes` in `sync`. Every server refuses them for now.
 
+## 0.2.0-beta.6
+
+The code of 0.2.0-beta.5, packed so that it loads. The entry points of
+0.2.0-beta.5 name files that aren't in its package, so importing it fails:
+don't install it. What changed since 0.2.0-beta.4 is in the next section.
+
 ## 0.2.0-beta.5
+
+**Can't be loaded: use 0.2.0-beta.6.**
+
 
 Fixes in the browser, for a write whose tab closes at once. The sync
 protocol, the replica format and the API are the same; server and page may be
