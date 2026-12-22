@@ -26,17 +26,27 @@ version.
 ## Waiting writes
 
 A saved replica keeps its waiting writes in its file, so they outlive the
-browser and are sent on the next visit, for up to seven days unless the
-host says otherwise. See
-[writes](./writes.md#writes-that-outlive-the-browser). They are not kept:
+browser and are sent on the next visit that opens the object, for up to
+seven days unless the host says otherwise. Nothing is sent while no tab is
+open. See [writes](./writes.md#writes-that-outlive-the-browser). They are
+not kept:
 
 - in a memory replica (no private file system, or memory mode), where
-  closing the last tab loses them, and past 200 waiting writes or two
-  minutes offline new instant writes answer `lost`;
+  closing the last tab loses them, and with the socket down new instant
+  writes answer `lost` past 200 waiting writes or two minutes;
 - past the host's count for a saved replica (1,000), where new instant
-  writes answer `lost`;
+  writes answer `lost` while the socket is down;
+- when every tab closes the object but the one that wrote stays open: after
+  about two minutes without the server its waiting writes settle as
+  `unavailable` and are dropped ([limits](./writes.md#limits));
+- when the replica is deleted: sign-out, another person signing in, access
+  lost, or the browser evicting its files;
 - when a page of an older version of Rowtide opens the replica: it rebuilds
   it without them.
+
+A write runs once on the server only while the host keeps its receipts long
+enough and refuses older writes
+([receipts](./writes.md#write-ids-receipts-and-retries)).
 
 A write sent days later runs over whatever was written since. The host's
 methods must be right then, or refuse
@@ -47,9 +57,10 @@ methods must be right then, or refuse
 - A replica unused for longer than `unusedMs` is deleted the next time a
   saved store opens. You choose the period; the examples use 30 days.
 - `DeviceSync.signOut()` deletes the person's replicas. A sign-out that
-  can't finish at once is finished by the next hub with a holder.
-- Browsers may evict the private file system's data, and some refuse it
-  (private browsing). Rowtide then builds the replica again from a snapshot,
+  can't finish at once is finished by the next hub with a holder. Another
+  person signing in on the device deletes them too.
+- Browsers may evict the private file system's data, and WebKit refuses it
+  in a private window. Rowtide then builds the replica again from a snapshot,
   or keeps it in memory and reports `saved: false` with a `fallback` reason.
   Don't treat a replica as the only copy of anything.
 
@@ -63,8 +74,9 @@ replica. See [auth and visibility](./auth-and-visibility.md#who-does-what).
 ## Transactions stop at one object
 
 Each object is one Durable Object, and each write is one of its
-transactions. No transaction spans two objects, and Rowtide never opens one
-on the server: the host does, and records the write's receipt inside it.
+transactions. No transaction spans two objects. On the server Rowtide never
+opens a write's transaction: the host does, and records the write's receipt
+inside it.
 
 ## Platform requirements
 
@@ -90,10 +102,11 @@ On the server:
   (`ctx.storage.sql`, `transactionSync`) and the WebSocket hibernation API
   (socket attachments).
 
-The package's unit tests run in Node with Vitest. Its browser checks run in
-Chromium, WebKit and Firefox: the workers in a harness, a deploy and a
-rollback with tabs of both builds open, and both examples against local
-Durable Objects. What differs by browser:
+The package's unit tests run in Node with Vitest, and its server tests in
+the Workers runtime. Its browser checks run in Chromium, WebKit and Firefox:
+the workers in a harness, a deploy and a rollback with tabs of both builds
+open, and both examples against local Durable Objects. What differs by
+browser:
 
 - **WebKit on macOS** (Safari) restarts a shared worker when the tab that
   started it closes; WebKit on Linux doesn't.
@@ -101,7 +114,8 @@ Durable Objects. What differs by browser:
   send the writes they made again, and it opens a new socket per object.
 - **WebKit in a private window** refuses the private file system. Replicas
   live in memory and report `saved: false` with a `fallback` reason.
-  Chromium and Firefox save replicas in a private window.
+  Chromium and Firefox save replicas in a private window, until the private
+  session ends.
 - **Firefox** has all Rowtide uses: module shared workers, sync access
   handles in a dedicated worker, and Web Locks.
 
@@ -123,8 +137,8 @@ shared worker from either build.
   answers a device below `MIN_SYNC_PROTOCOL` with `reload`, and a device
   newer than itself with `unavailable`, so it tries again later.
 - **Schema version.** `syncSchemaVersion` changes when the migrations
-  change, when a rule changes the tables, keys, columns or masks a role is
-  sent, or when `SYNC_COPY_FORMAT` changes. A row condition alone doesn't
+  change, when a rule changes the roles, or the tables, keys, columns or
+  masks a role is sent, or when `SYNC_COPY_FORMAT` changes. A row condition alone doesn't
   change it. A replica of another version is replaced by a snapshot. When
   the server's version has more migrations than the device's, tabs are asked
   to reload; otherwise the replica stops in `schema-mismatch` and tries again
@@ -133,8 +147,9 @@ shared worker from either build.
   messages between tabs and the hub. A tab whose version differs from the
   hub's reads `other-build` and uses the server until it reloads.
 - **One holder for every build.** The holder lock is shared by all builds,
-  so only one hub at a time has replicas. Tabs of the other build see no
-  holder, and their queries answer `not-ready`.
+  so only one hub at a time has replicas. Tabs of the other build read
+  `waiting`, and their queries and instant writes answer `not-ready`, until
+  the tabs of the build that holds have closed.
 - **Older peers.** A device accepts a write's answer without a version and
   deltas without `changed`, which older servers send.
 
