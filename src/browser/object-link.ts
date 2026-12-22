@@ -281,6 +281,8 @@ export class ObjectLink<Caller> {
    * stay here for the next saved one.
    */
   #leaveOut = new Set<string>();
+  /** Late outcomes no copy holds. */
+  #unsaved: LateOutcome[] = [];
   /** The session's caller, as of the last copy opened: a link serves one person. */
   #caller: Caller | null = null;
   /** Writes let go when the holder stalled, that it may still run and that are then undone. */
@@ -373,6 +375,7 @@ export class ObjectLink<Caller> {
   async clearLate(ids: readonly string[]) {
     const gone = new Set(ids);
     if (!this.#late.some((outcome) => gone.has(outcome.id))) return;
+    this.#unsaved = this.#unsaved.filter((outcome) => !gone.has(outcome.id));
     // A frozen holder doesn't keep the notice up: it, or the next one, forgets them later.
     await this.#unlessStalled(this.#clearEnded([...gone]));
     if (!this.#closed) this.#setLate(this.#late.filter((outcome) => !gone.has(outcome.id)));
@@ -691,10 +694,10 @@ export class ObjectLink<Caller> {
     if (this.#stopped || this.#closed) return;
     const pending: PendingWrite<Caller> = { ...write, caller, tab };
     this.#writes.keep(pending);
-    if (this.#status.version !== null) await this.#listInCopy(pending);
+    await this.#listInCopy(pending);
   }
 
-  /** Has the open copy list a write this link already sends, and run it if it can. */
+  /** Has the open copy list a write this link already sends, and run it if it can. One without rows yet runs it over the snapshot. */
   async #listInCopy(write: PendingWrite<Caller>) {
     const holder = this.#host.holder();
     const copy = this.#copy;
@@ -1065,9 +1068,17 @@ export class ObjectLink<Caller> {
       if (item.t === "refused" && !settled.has(item.id)) settled.set(item.id, { id: item.id, ok: false, error: item.error });
       if (item.t === "delta") for (const id of item.applied) if (!settled.has(id)) settled.set(id, { id, ok: true });
     }
+    const waited = new Map(this.pending.all().map((write) => [write.id, write]));
     const heard = this.#writes.settle([...settled.values()]);
     if (!this.#saves) for (const id of heard) if (settled.get(id)?.ok === false) this.#leaveOut.add(id);
     this.#ended(result.ended, heard);
+    this.#unrecorded(
+      [...settled.values()].flatMap((outcome) => {
+        const write = waited.get(outcome.id);
+        if (outcome.ok || !write || heard.has(outcome.id) || result.ended?.some(({ id }) => id === outcome.id)) return [];
+        return [{ id: write.id, method: write.method, madeAt: write.now, endedAt: Date.now(), outcome: "refused" as const, error: outcome.error }];
+      }),
+    );
     this.#whole = result.status === "applied" && result.whole === true;
     if (result.checked && this.#checked(result.checked)) return false;
     this.#askCheck();
@@ -1321,7 +1332,7 @@ export class ObjectLink<Caller> {
     // Seen by the person, or heard by a tab, while no copy was open.
     const cleared = [...this.#clearLater];
     void this.#clearEnded(cleared);
-    this.#setLate((opened.ended ?? []).filter((outcome) => !cleared.includes(outcome.id)));
+    this.#setLate([...(opened.ended ?? []).filter((outcome) => !cleared.includes(outcome.id)), ...this.#unsaved]);
     for (const item of this.#heldRefusals.splice(0)) this.#take(item);
     this.#host.quiet?.();
   }
@@ -1384,6 +1395,13 @@ export class ObjectLink<Caller> {
     void this.#clearEnded(ended.filter((outcome) => heard.has(outcome.id)).map((outcome) => outcome.id));
     const unheard = ended.filter((outcome) => !heard.has(outcome.id));
     if (unheard.length) this.#setLate([...this.#late, ...unheard]);
+  }
+
+  /** Refusals no tab heard, of writes the copy couldn't list (its disk failed): told for as long as this hub lives. */
+  #unrecorded(refused: readonly LateOutcome[]) {
+    if (!refused.length) return;
+    this.#unsaved = [...this.#unsaved, ...refused];
+    this.#setLate([...this.#late, ...refused]);
   }
 
   /** A write its tab sent to the object instead ran in the copy after all: it is undone there. */

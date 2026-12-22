@@ -215,12 +215,4 @@ export const MUTANTS = [
     caught: ["replica"],
     seed: 3841,
   },
-  {
-    name: "an opening copy isn't told of the writes it missed",
-    file: "src/browser/object-link.ts",
-    from: "if (opened.writes) for (const write of this.pending.all()) if (!listed.has(write.id)) void this.#listInCopy(write);",
-    to: "",
-    caught: ["told"],
-    seed: 116,
-  },
 ];

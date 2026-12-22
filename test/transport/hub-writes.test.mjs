@@ -333,6 +333,65 @@ describe("a write whose tab closes at once", () => {
     expect(await second.inspect()).toMatchObject({ writes: [], link: { pending: [] } });
   });
 
+  it("shows in a copy that was already opening as the hub took it", async () => {
+    const { second, post, close } = await scene();
+    const next = f.holder();
+    const handlers = next.handlers();
+    let opened = null;
+    let answer = () => {};
+    const gate = new Promise((resolve) => {
+      answer = resolve;
+    });
+    next.handlers = () => ({
+      ...handlers,
+      open: async (args) => {
+        opened = await handlers.open(args);
+        await gate;
+        return opened;
+      },
+    });
+    f.board.holdMutations = true;
+    close();
+    f.hold(second, next);
+    await until(() => expect(opened).toMatchObject({ writes: [] }));
+    post("cards.setBody", { id: "a", body: "house!" }, "w1");
+    await until(() => expect(f.muts()).toHaveLength(1));
+    answer();
+    await until(async () => expect(await body(second, "a")).toBe("house!"));
+    f.board.release();
+    await until(async () => expect(await second.inspect()).toMatchObject({ writes: [], link: { pending: [] } }));
+    expect(f.board.ran).toEqual(["w1"]);
+  });
+
+  it("is told as refused though the copy couldn't list it", async () => {
+    const { second, post, close } = await scene();
+    const next = f.holder();
+    const handlers = next.handlers();
+    let opened = null;
+    let answer = () => {};
+    const gate = new Promise((resolve) => {
+      answer = resolve;
+    });
+    next.handlers = () => ({
+      ...handlers,
+      open: async (args) => {
+        opened = await handlers.open(args);
+        await gate;
+        return opened;
+      },
+      // Its disk fails as it is given the write.
+      write: () => Promise.reject(new Error("disk I/O error")),
+    });
+    close();
+    f.hold(second, next);
+    await until(() => expect(opened).toMatchObject({ writes: [] }));
+    post("cards.setBody", { id: "c", body: "cat!" }, "w1");
+    await until(() => expect(f.muts()).toHaveLength(1));
+    answer();
+    await until(() => expect(second.late()).toMatchObject([{ id: "w1", method: "cards.setBody", error: { code: "forbidden" } }]));
+    expect(objectBodies()).toContainEqual(["c", "cat"]);
+  });
+
   it("isn't taken when the tab is there to send it another way", async () => {
     const { first, second, post } = await scene();
     post("cards.add", { id: "x", body: "new" }, "w1");
