@@ -104,6 +104,20 @@ mutant's seed, the command finds the new one and says which.
 awake, and compares every message (`TRACES=1000` for more than 100). That is
 what shows the simulated server to be a true one.
 
+## Benchmarks
+
+```sh
+pnpm bench --out new.json
+```
+
+[test/bench/](test/bench/) times the engine itself in one Node process: a
+replica of 1,000 to 100,000 rows, a rebase, catch-ups, and one change to as
+many as 1,000 sockets. It also gives the size of each entry. There is no
+network, disk or browser in it, so the numbers tell whether a change made
+the engine slower, not how long a person waits. `--compare old.json` names
+what is 20% slower. A pull request is compared with its base branch in CI;
+the result is a note in the job's summary, not a failure.
+
 ## Code in the guides
 
 Every `ts` and `tsx` block in the README and `docs/` is a region of a file
