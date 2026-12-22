@@ -1,7 +1,7 @@
 import type { CopyObject } from "../core/index.js";
 import type { LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
 import type { CopyMode, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage } from "./messages.js";
-import { objectKeyOf } from "./endpoints.js";
+import { objectKeyOf, objectPath } from "./endpoints.js";
 import { ObjectLink, type HolderHandle, type LinkHost } from "./object-link.js";
 import { HOLDER_GONE, RpcClient, RpcError } from "./rpc.js";
 import { TokenSource, type TokenClock } from "./session-tokens.js";
@@ -82,6 +82,12 @@ export type HubApp<Caller> = {
   socketUrl(object: CopyObject, origin: string): string;
   /** The absolute URL of a path the object named, or null when a token must not go to it. */
   snapshotUrl(path: string, origin: string): string | null;
+  /**
+   * Where a returning copy asks for its catch-up while its socket opens: an
+   * absolute URL, sent the session's token, or null for the socket alone.
+   * When left out, `snapshotUrl` of `/live/<kind>/<name>/catch-up`.
+   */
+  catchUpUrl?(object: CopyObject, origin: string): string | null;
   tokenClock: TokenClock;
   /** The person a token names and whether it is a read-only view, read without verifying: they choose local state only. */
   tokenFacts(token: string): { person: string | null; viewAs: boolean };
@@ -89,9 +95,11 @@ export type HubApp<Caller> = {
   callerOf(token: string, person: string): Caller | null;
   /**
    * Limits for copies that save their waiting writes. `maxAgeMs`: a saved
-   * write older than this is never sent again (7 days when left out; the
-   * server must keep its mutation receipts at least as long). `maxWaiting`:
-   * how many may wait while the socket is down (1,000 when left out).
+   * write older than this when the copy next opens is not sent (7 days when
+   * left out; the server must keep its mutation receipts at least as long,
+   * and refuse older writes itself: a tab left open still sends its own).
+   * `maxWaiting`: how many may wait while the socket is down (1,000 when
+   * left out).
    */
   savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
 };
@@ -134,7 +142,8 @@ type Tab = {
   live: Map<number, string>;
 };
 
-type Session = { person: string; mode: CopyMode };
+/** `saved`: whether it ever kept saved copies, which a later "view as" (`mode` then `memory`) leaves on the disk. */
+type Session = { person: string; mode: CopyMode; saved: boolean };
 type Holder = HolderHandle & { client: RpcClient; tab: Tab; label: string; saved: boolean; fallback: string | null };
 type TokenAnswer = { resolve(token: string | null): void; reject(error: Error): void; tab: Tab };
 
@@ -312,11 +321,11 @@ export class SyncHub<Caller> {
     const mode: CopyMode = message.viewAs ? "memory" : "saved";
     const session = this.#session;
     if (this.#reloading) tab.ended = "reload";
-    else if (!session) this.#startSession({ person: message.person, mode });
+    else if (!session) this.#startSession(message.person, mode);
     else if (session.person !== message.person) {
       // The newest tab speaks for the browser's cookie: the earlier person signed out or switched.
       this.#endSession("replaced", true);
-      this.#startSession({ person: message.person, mode });
+      this.#startSession(message.person, mode);
     } else if (mode === "memory" && session.mode === "saved") this.#switchMode("memory");
     void this.#runWipes();
     // Every tab hears the new count (the leave warning shows only in a person's last tab).
@@ -398,8 +407,8 @@ export class SyncHub<Caller> {
 
   // ---- Session ----------------------------------------------------------------
 
-  #startSession(session: Session) {
-    this.#session = session;
+  #startSession(person: string, mode: CopyMode) {
+    this.#session = { person, mode, saved: mode === "saved" };
     this.#tokens.forget();
     this.#relink();
     void this.#queueHolderWork(() => (this.#holder ? this.#prepare(this.#holder) : Promise.resolve()));
@@ -419,13 +428,21 @@ export class SyncHub<Caller> {
       this.#post(tab, { t: "state", state: this.#state(tab) });
       for (const key of tab.objects.keys()) this.#post(tab, { t: "status", object: key, status: { phase: "signed-out", version: null } });
     }
-    if (wipe) {
+    if (!wipe) return;
+    if (session.saved) {
       this.#wipes.add(session.person);
-      void this.#runWipes(session.mode === "memory" ? ["memory"] : ["saved", "memory"]);
+      void this.#runWipes();
+    } else {
+      // A view from the start saved nothing. Its memory copies go with their holder if none is attached, and a
+      // wipe the person is owed stays owed.
+      void this.#queueHolderWork(async () => {
+        if (this.#session?.person === session.person) return;
+        await this.#holder?.call("wipePerson", { person: session.person, modes: ["memory"] satisfies CopyMode[] });
+      }).catch(() => undefined);
     }
   }
 
-  /** "View as" turned up mid-session: every copy opens again in memory, and nothing more is saved. */
+  /** "View as" turned up mid-session: every copy opens again in memory, and nothing more is saved. What was saved goes when the session ends. */
   #switchMode(mode: CopyMode) {
     const session = this.#session;
     if (!session || session.mode === mode) return;
@@ -456,9 +473,9 @@ export class SyncHub<Caller> {
    * Deletes the copies of every person in the wipe list, now if a holder is
    * attached. Resolves whether the list was emptied; tabs then forget it.
    */
-  #runWipes(modes: readonly CopyMode[] = ["saved", "memory"]): Promise<boolean> {
+  #runWipes(): Promise<boolean> {
     return this.#queueHolderWork(async () => {
-      if (this.#holder) await this.#wipeWith(this.#holder, modes);
+      if (this.#holder) await this.#wipeWith(this.#holder);
       return this.#wipes.size === 0;
     }).catch(() => false);
   }
@@ -466,11 +483,14 @@ export class SyncHub<Caller> {
   /**
    * Runs the wipe list on a holder. The current session's person is left
    * out: a record from before they signed in again, whose copies are theirs.
+   * A view of them is no sign-in: their saved copies go, and its own stay.
    */
-  async #wipeWith(holder: Holder, modes: readonly CopyMode[]) {
+  async #wipeWith(holder: Holder) {
     const persons = [...this.#wipes];
     for (const person of persons) {
-      if (person !== this.#session?.person) await holder.call("wipePerson", { person, modes });
+      const session = this.#session?.person === person ? this.#session : null;
+      const modes: CopyMode[] = session ? ["saved"] : ["saved", "memory"];
+      if (!session?.saved) await holder.call("wipePerson", { person, modes });
       this.#wipes.delete(person);
     }
     if (persons.length) for (const tab of this.#tabs) this.#post(tab, { t: "wiped", persons });
@@ -499,7 +519,7 @@ export class SyncHub<Caller> {
       if (this.#generation !== generation) return;
       await this.#prepare(holder);
       if (this.#generation !== generation) return;
-      await this.#wipeWith(holder, ["saved", "memory"]).catch(() => undefined);
+      await this.#wipeWith(holder).catch(() => undefined);
       if (this.#generation !== generation) return;
       this.#candidate = null;
       this.#holder = holder;
@@ -569,6 +589,10 @@ export class SyncHub<Caller> {
       channels: () => this.#app.channels(tell),
       socketUrl: (spec) => this.#app.socketUrl(spec, this.#deps.origin),
       snapshotUrl: (path) => this.#app.snapshotUrl(path, this.#deps.origin),
+      catchUpUrl: (spec) => {
+        const { origin } = this.#deps;
+        return this.#app.catchUpUrl ? this.#app.catchUpUrl({ kind: spec.kind, name: spec.name }, origin) : this.#app.snapshotUrl(`${objectPath(spec)}/catch-up`, origin);
+      },
       openSocket: this.#deps.openSocket,
       fetch: this.#deps.fetch,
       random: this.#deps.random,

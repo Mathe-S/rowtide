@@ -13,7 +13,7 @@ import {
   type VisibleMessage,
 } from "../core/index.js";
 import { readShape, TableWriter, userTables, type TableShape } from "./copy-tables.js";
-import { installSavedWrites, SavedWrites } from "./saved-writes.js";
+import { addClockOffset, installSavedWrites, SavedWrites } from "./saved-writes.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
 import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
 
@@ -73,7 +73,8 @@ export type VisibleResult =
  * The copy's own layout (`_copy`, `_undo`, `_undo_state`, the undo triggers,
  * and since 3 `_pending` and `_pending_ended`, `saved-writes.ts`). A copy of
  * layout 2 is upgraded in place when it opens (`upgradeCopy`); one of any
- * other layout is rebuilt.
+ * other layout is rebuilt. A column that code of the same layout can do
+ * without (`_pending.clock_offset`) is added without a new number.
  */
 export const COPY_FORMAT = 3;
 /** The layout before saved writes: the same tables without them. */
@@ -98,9 +99,11 @@ export function labelSchemaVersion(label: string): string {
   return at < 0 ? label : label.slice(0, at);
 }
 
-/** Brings a copy of the layout before saved writes up to this one, in one transaction; other layouts are left as they are. */
+/** Brings a copy of the layout before saved writes up to this one, in one transaction, and adds what this layout gained since; other layouts are left as they are. */
 export function upgradeCopy(db: Database) {
-  if (Number(db.selectValue("PRAGMA user_version")) !== UPGRADABLE_FORMAT) return;
+  const format = Number(db.selectValue("PRAGMA user_version"));
+  if (format === COPY_FORMAT) return addClockOffset(db);
+  if (format !== UPGRADABLE_FORMAT) return;
   db.transaction(() => {
     installSavedWrites(db);
     db.exec(`PRAGMA user_version = ${COPY_FORMAT}`);

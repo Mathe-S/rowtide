@@ -134,7 +134,7 @@ export type InstantWrite =
   | { local: true; value: Json; settled: Promise<{ ok: true } | { ok: false; error: WireError }> }
   /** Refused in the copy: nothing was written or sent. */
   | { local: true; error: WireError }
-  /** Not run here: the tab sends it as a confirmed write instead. `lost`: past the drop limits (200 waiting writes or two minutes), the screen says the connection is lost. */
+  /** Not run here: the tab sends it as a confirmed write instead. `lost`: past the drop limits (`WriteNotLocalReason`), the screen says the connection is lost. */
   | { local: false; reason: "not-ready" | "no-method" | "unruled" | "unavailable" | "lost" };
 
 /**

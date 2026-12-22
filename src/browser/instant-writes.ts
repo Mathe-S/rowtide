@@ -68,7 +68,7 @@ export type ReplaceOptions<Caller> = {
    * there untouched for a hub that knows of it.
    */
   adopt?: boolean;
-  /** Saved writes made before this time are too old to send: dropped and recorded as `expired`. */
+  /** Saved writes made before this time, on the device's own clock, are too old to send: dropped and recorded as `expired`. */
   oldest?: number;
   /** The session's caller: writes taken up from the copy run as it rather than as the caller saved with them. */
   caller?: Caller | null;
@@ -137,12 +137,20 @@ export class CopyWrites<Caller> {
     if (adopt) {
       const given = new Set(writes.map((write) => write.id));
       const taken: CopyWrite<Caller>[] = [];
+      const offsets = new Map<string, number | undefined>();
       for (const write of copy.savedWrites.all<Caller>()) {
+        offsets.set(write.id, write.clockOffset);
         if (given.has(write.id)) continue;
-        if (oldest !== undefined && write.now < oldest) expired.push(write);
+        // `now` is the object's time: the device may be days from it, and `oldest` is the device's.
+        if (oldest !== undefined && write.now - (write.clockOffset ?? 0) < oldest) expired.push(write);
         else taken.push(caller ? { ...write, caller } : write);
       }
-      list = [...taken, ...writes];
+      // A tab that sends its write again doesn't say how its clock was corrected; the saved one does.
+      const known = writes.map((write) => {
+        const clockOffset = write.clockOffset ?? offsets.get(write.id);
+        return clockOffset === undefined ? write : { ...write, clockOffset };
+      });
+      list = [...taken, ...known];
     }
     const save = () => {
       if (adopt === undefined) for (const write of list) copy.savedWrites.add(write);

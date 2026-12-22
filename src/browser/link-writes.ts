@@ -25,6 +25,8 @@ import { PendingWrites, type PendingWrite } from "./pending-writes.js";
  *   writes, and waiting ones still go on reconnect, after which `lost`
  *   clears. A copy that saves its writes (`saved-writes.ts`) has no time
  *   limit, and its count is the host's (`DEFAULT_SAVED_WAITING_WRITES`).
+ *   Which limits hold is known once a copy opens: the link then says so
+ *   (`limitsChanged`).
  * - **Stop or close.** Waiting writes end with an `error` for their tabs.
  *   Those a tab heard of are taken off the copy's saved list; the rest
  *   stay saved and go again the next time the copy opens.
@@ -89,6 +91,14 @@ export class LinkWrites<Caller> {
     this.#offset = objectNow - Date.now();
   }
 
+  /** Another copy may have other limits: the time since the first unsent write is measured against those that hold now. */
+  limitsChanged() {
+    if (this.#unsentSince === null) return;
+    const { writes } = this.#limits();
+    this.#watchUnsent();
+    if (this.#lostTimer === null && this.pending.size < writes) this.#setLost(false);
+  }
+
   /** Why a new write with this ID can't run in the copy (`lost`, or a repeated ID), or null when it may. */
   refusal(id: string): "lost" | "unavailable" | null {
     if (!this.#host.socketOpen() && this.pending.size >= this.#limits().writes) this.#setLost(true);
@@ -99,7 +109,8 @@ export class LinkWrites<Caller> {
 
   /** A tab's write as it waits, with the device's `now` as the object sees it. */
   stamp(write: TabWrite, caller: Caller, tab: string | null): PendingWrite<Caller> {
-    return { ...write, now: Date.now() + (this.#offset ?? 0), caller, tab };
+    const now = Date.now() + (this.#offset ?? 0);
+    return this.#offset === null ? { ...write, now, caller, tab } : { ...write, now, clockOffset: this.#offset, caller, tab };
   }
 
   /** Keeps a write and sends it, or keeps it until the socket opens and the older ones have gone. */
@@ -186,13 +197,22 @@ export class LinkWrites<Caller> {
   #keptUnsent() {
     if (this.#unsentSince !== null) return;
     this.#unsentSince = Date.now();
+    this.#watchUnsent();
+  }
+
+  #watchUnsent() {
+    if (this.#lostTimer) clearTimeout(this.#lostTimer);
+    this.#lostTimer = null;
     const { ms } = this.#limits();
     // No time limit (a copy that saves its writes): only the count stops new ones.
-    if (!Number.isFinite(ms)) return;
-    this.#lostTimer = setTimeout(() => {
-      this.#lostTimer = null;
-      if (this.#unsentSince !== null && this.pending.size) this.#setLost(true);
-    }, ms);
+    if (this.#unsentSince === null || !Number.isFinite(ms)) return;
+    this.#lostTimer = setTimeout(
+      () => {
+        this.#lostTimer = null;
+        if (this.#unsentSince !== null && this.pending.size) this.#setLost(true);
+      },
+      Math.max(0, this.#unsentSince + ms - Date.now()),
+    );
   }
 
   #setLost(lost: boolean) {

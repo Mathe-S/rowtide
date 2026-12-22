@@ -3,7 +3,7 @@ import { StrictMode, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 // #endregion quickstart-board
 import { useLateOutcomes } from "@rowtide/sync/react";
-import { refusalText, useLiveQuery, useReplica, useSync, write, type Replica } from "../../shared/browser/react";
+import { refusalText, signOut, useLiveQuery, useReplica, useSync, write, type Replica } from "../../shared/browser/react";
 import { Page, SignIn, SyncStatus } from "../../shared/browser/shell";
 // #region quickstart-board
 import type { Note } from "../definition";
@@ -84,6 +84,8 @@ function Board({ person }: { person: string }) {
     if (!text) return;
     setProblem(null);
     const outcome = await write(app.session, BOARD, replica, "add", { id: crypto.randomUUID(), body: text }, () => setBody(""));
+    // A confirmed write clears the field once the server has it, unless something else was typed meanwhile.
+    if (outcome.ok && !outcome.instant) setBody((now) => (now.trim() === text ? "" : now));
     if (!outcome.ok) setProblem(outcome.undone ? `The server refused that, so it was undone: ${refusalText(outcome.error)}` : refusalText(outcome.error));
   };
 
@@ -138,12 +140,11 @@ function Board({ person }: { person: string }) {
 // #region quickstart-page
 function App() {
   const [person, setPerson] = useState(() => app.session.person()?.sub ?? null);
-  const signOut = () => {
-    app.session.forget();
-    setPerson(null);
+  const leave = async () => {
+    if (person && (await signOut(app, person))) setPerson(null);
   };
   return (
-    <Page title="Notes" person={person} onSignOut={signOut}>
+    <Page title="Notes" person={person} onSignOut={() => void leave()}>
       {person ? <Board person={person} /> : <SignIn session={app.session} onSignedIn={setPerson} />}
     </Page>
   );

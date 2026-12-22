@@ -123,6 +123,8 @@ export type LinkHost = {
   socketUrl(spec: DeviceObjectSpec): string;
   /** The absolute snapshot URL for a path the object named, or null when it isn't a same-origin `/live/` path. */
   snapshotUrl(path: string): string | null;
+  /** The absolute URL of the object's catch-up over HTTP, or null for none; without it, only the socket catches up. */
+  catchUpUrl?(spec: DeviceObjectSpec): string | null;
   openSocket?: OpenSocket;
   /** For a returning copy's catch-up over HTTP before its socket opens; without it, only the socket catches up. */
   fetch?: typeof fetch;
@@ -217,8 +219,9 @@ export class ObjectLink<Caller> {
   #missedNotices = false;
   /**
    * The last tab let go and `IDLE_CLOSE_MS` passed with instant writes still
-   * waiting: the link stays, sending them, until they settle or pass the
-   * drop limits, or `MAX_WAITING_MS` more pass.
+   * waiting: the link stays, sending them, until they settle. In a copy that
+   * doesn't save them, only until they pass the drop limits, or
+   * `MAX_WAITING_MS` more pass.
    */
   #idleWithWrites = false;
   /** A saved copy has opened under this link: what it saved was taken up, and from then on this link's list is the whole truth. */
@@ -258,7 +261,7 @@ export class ObjectLink<Caller> {
       // A copy that saves its writes keeps them however long the socket is down.
       () =>
         host.writeLimits ??
-        (host.holder()?.saved
+        (this.#savesWrites
           ? { writes: host.savedWrites?.maxWaiting ?? DEFAULT_SAVED_WAITING_WRITES, ms: Number.POSITIVE_INFINITY }
           : { writes: MAX_WAITING_WRITES, ms: MAX_WAITING_MS }),
     );
@@ -322,6 +325,13 @@ export class ObjectLink<Caller> {
     for (const id of ids) if (!this.pending.has(id)) this.#unanswered.add(id);
   }
 
+  /** The copy keeps its writes on the device, however long the socket is down. With no holder, as the last copy opened did. */
+  get #savesWrites(): boolean {
+    if (this.#host.writeLimits) return false;
+    const holder = this.#host.holder();
+    return holder ? holder.saved === true : this.#adopted;
+  }
+
   /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew. */
   want() {
     this.#wanted++;
@@ -343,18 +353,24 @@ export class ObjectLink<Caller> {
       this.#idleTimer = null;
       if (this.#wanted > 0) return;
       if (!this.#writesWaiting) return this.#closeIdle();
-      // Writes the closed tab made still wait: they go before the link does, within the drop limits' two minutes.
+      // Writes the closed tab made still wait: they go before the link does.
       this.#idleWithWrites = true;
-      this.#idleTimer = setTimeout(() => {
-        this.#idleTimer = null;
-        this.#closeIdle();
-      }, this.#host.writeLimits?.ms ?? MAX_WAITING_MS);
+      this.#waitForWrites();
     }, IDLE_CLOSE_MS);
   }
 
-  /** Instant writes wait for the object and aren't past the drop limits. */
+  /** Closes an idle link after the drop limits' two minutes, unless its copy saves its writes: closing would drop them there too. */
+  #waitForWrites() {
+    this.#idleTimer = setTimeout(() => {
+      this.#idleTimer = null;
+      if (this.#savesWrites && this.#writesWaiting) this.#waitForWrites();
+      else this.#closeIdle();
+    }, this.#host.writeLimits?.ms ?? MAX_WAITING_MS);
+  }
+
+  /** Instant writes wait for the object, and aren't past the drop limits unless the copy saves them. */
   get #writesWaiting(): boolean {
-    return this.pending.size > 0 && !this.#writes.lost;
+    return this.pending.size > 0 && (this.#savesWrites || !this.#writes.lost);
   }
 
   /** Writes waiting keep the link working while no tab has the object open. */
@@ -390,6 +406,7 @@ export class ObjectLink<Caller> {
     this.#opening = false;
     this.#broken = false;
     if (this.#stopped || this.#closed) return;
+    this.#writes.limitsChanged();
     if (!this.#host.holder()) this.#setPhase("waiting");
     this.#drive();
   }
@@ -616,6 +633,7 @@ export class ObjectLink<Caller> {
       this.#copy = { id: opened.id, generation: holder.generation };
       // A copy in memory shows nothing of what a saved one holds: the next saved one is still the first.
       if (opened.saved !== false) this.#adopted = true;
+      this.#writes.limitsChanged();
       this.#takeUp(opened);
       this.#step("copy-opened");
       // A tab reads a copy only once it knows the copy has rows, and while the socket can't open the phase doesn't
@@ -631,7 +649,8 @@ export class ObjectLink<Caller> {
       if (this.#socket && !this.#syncQueued) await this.#sendSync(holder, opened.id);
       else {
         // The socket isn't there yet: catch up over the page's connection meanwhile. Its `sync` waits in the queue behind this.
-        if (!this.#socket) await this.#catchUpByRequest(holder, opened.id, sayVersion);
+        // A copy without a version has nothing to catch up from: its snapshot comes with the socket.
+        if (!this.#socket && opened.version !== null) await this.#catchUpByRequest(holder, opened.id, sayVersion);
         this.#drive();
       }
       sayVersion();
@@ -925,7 +944,7 @@ export class ObjectLink<Caller> {
 
   /**
    * A returning copy's catch-up over HTTP while its socket opens
-   * (`POST /live/<kind>/<name>/catch-up`, the messages the socket's `sync`
+   * (a POST to the host's `catchUpUrl`, for the messages the socket's `sync`
    * would get): Cloudflare takes 0.55–1.2 s for a WebSocket upgrade about
    * half the time, and the browser opens one per IP at a time, while this
    * rides the page's connection. Only deltas
@@ -937,7 +956,7 @@ export class ObjectLink<Caller> {
    */
   async #catchUpByRequest(holder: Holder, id: number, asked?: () => void) {
     const fetcher = this.#host.fetch;
-    const url = this.#host.snapshotUrl(`/live/${this.spec.kind}/${encodeURIComponent(this.spec.name)}/catch-up`);
+    const url = this.#host.catchUpUrl?.(this.spec) ?? null;
     if (!fetcher || !url) return;
     const token = await this.#host.token({}).catch(() => null);
     if (!token || this.#closed || this.#stopped) return;
@@ -1037,7 +1056,6 @@ export class ObjectLink<Caller> {
     }
   }
 
-  /** A write its tab sent to the object instead ran in the copy after all: it is undone there. */
   /** What a copy listed when it opened: saved writes to take up, and the ended ones no tab heard of. */
   #takeUp(opened: OpenedCopy<Caller>) {
     // Older holders answer without the lists.
@@ -1094,6 +1112,7 @@ export class ObjectLink<Caller> {
     if (unheard.length) this.#setLate([...this.#late, ...unheard]);
   }
 
+  /** A write its tab sent to the object instead ran in the copy after all: it is undone there. */
   #undoLate(holder: Holder, id: number, write: string) {
     this.#enqueue(() =>
       this.#withCopy(async (now, copy) => {

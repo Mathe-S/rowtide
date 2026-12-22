@@ -25,10 +25,12 @@ useEffect(() => {
   void import("./tab").then(({ startSync }) => {
     if (stopped) return;
     started = startSync(app.names, app.workers, app.session, person, (object, message) => console.error(`Replica ${object.split("/")[0]}: ${message}`));
+    running.set(app, started); // for signOut
     setSync(started);
   });
   return () => {
     stopped = true;
+    running.delete(app);
     setSync(null);
     void started?.stop();
   };
@@ -154,9 +156,10 @@ async alarm() {
 
 - **Routes.** The server names a snapshot at the socket's path plus
   `/snapshot`. A returning replica asks for a catch-up with a `POST` to
-  `/live/<kind>/<name>/catch-up` while its socket opens; without that route,
-  or without `fetch` in the hub, the socket catches up alone. `objectPath`
-  builds `/live/<kind>/<name>`.
+  `/live/<kind>/<name>/catch-up` while its socket opens, or to the address
+  `HubApp.catchUpUrl` gives; without that route, or without `fetch` in the
+  hub, the socket catches up alone. `objectPath` builds
+  `/live/<kind>/<name>`.
 
 ## Browser storage
 

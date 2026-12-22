@@ -94,6 +94,8 @@ export type CopyWrite<Caller> = {
   args: Json;
   /** The device's clock (corrected by the socket's offset) when the person made it. */
   now: number;
+  /** The offset `now` was corrected by: `now - clockOffset` is the device's own time. Left out before the socket's clock is known. */
+  clockOffset?: number;
   caller: Caller | null;
   /** The object answered it (`mutResult`) at this version: confirmed once the copy reaches it. */
   answeredAt?: number;

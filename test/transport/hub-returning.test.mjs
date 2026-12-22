@@ -21,7 +21,7 @@ function leaveOut(delta, id) {
  * new page load) whose sockets wait for `openSockets()`: the catch-up
  * request runs while they do.
  */
-async function returning(fetch = f.server.fetch) {
+async function returning(fetch = f.server.fetch, app) {
   const before = await f.ready();
   f.hub.close();
   f.disk.files.release();
@@ -37,6 +37,7 @@ async function returning(fetch = f.server.fetch) {
       return f.server.openSocket(url, protocols, handlers);
     },
     fetch,
+    app,
   });
   const on = f.tab();
   f.hold(on);
@@ -45,6 +46,45 @@ async function returning(fetch = f.server.fetch) {
 }
 
 describe("a returning copy's catch-up over HTTP", () => {
+  it("isn't asked for by a first visit, whose copy has no version to catch up from", async () => {
+    // The socket opens after the copy, as over a network: that is when a returning copy asks.
+    let openSockets = () => {};
+    const gate = new Promise((resolve) => (openSockets = resolve));
+    const openSocket = async (...args) => {
+      await gate;
+      return f.server.openSocket(...args);
+    };
+    f.restart({ fetch: f.server.fetch, openSocket });
+    const on = f.tab();
+    f.hold(on);
+    on.open();
+    await until(() => expect(stepsOf(on)).toContain("copy-opened"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(f.server.catchUpRequests).toEqual([]);
+    openSockets();
+    await f.current(on);
+    expect(stepsOf(on)).not.toContain("catch-up-asked");
+  });
+
+  it("goes to the address the host names", async () => {
+    const asked = [];
+    const app = { catchUpUrl: (object, origin) => `${origin}/live/${object.kind}/${object.name}/catch-up?from=here` };
+    const { on } = await returning(async (input, init) => {
+      asked.push(String(input));
+      return f.server.fetch(input, init);
+    }, app);
+    await f.current(on);
+    expect(asked.filter((url) => url.includes("catch-up"))).toEqual([expect.stringMatching(/\/live\/board\/home\/catch-up\?from=here$/)]);
+  });
+
+  it("isn't sent when the host names no address", async () => {
+    const { on, openSockets } = await returning(f.server.fetch, { catchUpUrl: () => null });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(f.server.catchUpRequests).toEqual([]);
+    openSockets();
+    await f.current(on);
+  });
+
   it("is current before its socket opens, the socket's sync goes from where it got to, and no snapshot step is shown", async () => {
     const { before: earlier, on, openSockets } = await returning();
     // A whole snapshot's download is a step a loading screen shows; a returning copy never takes it.

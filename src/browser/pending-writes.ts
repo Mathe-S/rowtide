@@ -24,8 +24,7 @@ export type PendingWrite<Caller> = CopyWrite<Caller> & {
 };
 
 /** A pending write as the copy runs it. */
-export const copyWrite = <Caller>({ id, method, args, now, caller, answeredAt }: PendingWrite<Caller>): CopyWrite<Caller> =>
-  answeredAt === undefined ? { id, method, args, now, caller } : { id, method, args, now, caller, answeredAt };
+export const copyWrite = <Caller>({ tab: _tab, ...write }: PendingWrite<Caller>): CopyWrite<Caller> => write;
 
 export class PendingWrites<Caller> {
   readonly #writes = new Map<string, PendingWrite<Caller>>();

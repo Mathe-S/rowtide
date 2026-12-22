@@ -29,7 +29,8 @@ export const RECEIPT_KEEP_MS = 7 * 24 * 60 * 60_000;
  * its receipt, had it run before, may be gone, so running it could run it
  * twice. A write that ran was recorded no earlier than it was made, so
  * while `madeAt` is within `keepMs` its receipt is still there to answer a
- * repeat. Check before reading the receipt, and refuse the write.
+ * repeat. Check once no receipt was found, and refuse the write: one with a
+ * receipt is answered from it, however old.
  */
 export function writeTooOld(madeAt: number | undefined, now: number, keepMs: number = RECEIPT_KEEP_MS): boolean {
   return madeAt !== undefined && Number.isFinite(madeAt) && now - madeAt > keepMs;

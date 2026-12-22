@@ -22,13 +22,14 @@ export function socketUrl(path: string, origin: string, host?: string): string {
 
 /**
  * The absolute URL of a path the server named, or null unless it starts
- * with `prefix` and stays on the page's own origin. Check every such path
- * with this before sending it a token.
+ * with `prefix` and stays on the page's own origin, both as written and
+ * once resolved (`/live/../api/x` is `/api/x`). Check every such path with
+ * this before sending it a token.
  */
 export function sameOriginUrl(path: string, origin: string, prefix = "/live/"): string | null {
   if (!path.startsWith(prefix)) return null;
   const url = new URL(path, origin);
-  return url.origin === new URL(origin).origin ? url.toString() : null;
+  return url.origin === new URL(origin).origin && url.pathname.startsWith(prefix) ? url.toString() : null;
 }
 
 /** The key a hub and its tabs name an object by: `<kind>/<name>`. */

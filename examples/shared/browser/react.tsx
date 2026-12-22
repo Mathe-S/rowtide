@@ -17,6 +17,9 @@ import type { Workers } from "./tab";
 export type SyncApp<Kind extends string> = { names: AppNames; workers: Workers; loaders: DeviceCodeLoaders<Kind, Caller>; session: Session };
 export type ObjectRef<Kind extends string = string> = { kind: Kind; name: string };
 
+/** The sync each application runs in this tab, for `signOut`. */
+const running = new WeakMap<object, DeviceSync>();
+
 /** Starts sync for `person` after the page is up. The sync code arrives by dynamic import. */
 export function useSync<Kind extends string>(app: SyncApp<Kind>, person: string | null): DeviceSync | null {
   const [sync, setSync] = useState<DeviceSync | null>(null);
@@ -28,16 +31,32 @@ export function useSync<Kind extends string>(app: SyncApp<Kind>, person: string 
     void import("./tab").then(({ startSync }) => {
       if (stopped) return;
       started = startSync(app.names, app.workers, app.session, person, (object, message) => console.error(`Replica ${object.split("/")[0]}: ${message}`));
+      running.set(app, started); // for signOut
       setSync(started);
     });
     return () => {
       stopped = true;
+      running.delete(app);
       setSync(null);
       void started?.stop();
     };
   }, [app, person]);
   // #endregion setup-use-sync
   return sync;
+}
+
+/**
+ * Deletes the person's replicas on this device, then ends the session.
+ * False when they chose to stay: writes still waiting go with the replicas.
+ */
+export async function signOut<Kind extends string>(app: SyncApp<Kind>, person: string): Promise<boolean> {
+  const sync = running.get(app);
+  const waiting = sync?.state.pendingWrites ?? 0;
+  if (waiting && !window.confirm(`${waiting === 1 ? "1 change isn't" : `${waiting} changes aren't`} saved on the server yet. Sign out and lose them?`)) return false;
+  if (sync) await sync.signOut();
+  else await import("./tab").then(({ deleteReplicas }) => deleteReplicas(app.names, person));
+  app.session.forget();
+  return true;
 }
 
 export type Replica = { reader: CopyReader; handle: DeviceCopyHandle };
