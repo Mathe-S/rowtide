@@ -217,8 +217,9 @@ export class ObjectLink<Caller> {
   #missedNotices = false;
   /**
    * The last tab let go and `IDLE_CLOSE_MS` passed with instant writes still
-   * waiting: the link stays, sending them, until they settle or pass the
-   * drop limits, or `MAX_WAITING_MS` more pass.
+   * waiting: the link stays, sending them, until they settle. In a copy that
+   * doesn't save them, only until they pass the drop limits, or
+   * `MAX_WAITING_MS` more pass.
    */
   #idleWithWrites = false;
   /** A saved copy has opened under this link: what it saved was taken up, and from then on this link's list is the whole truth. */
@@ -258,7 +259,7 @@ export class ObjectLink<Caller> {
       // A copy that saves its writes keeps them however long the socket is down.
       () =>
         host.writeLimits ??
-        (host.holder()?.saved
+        (this.#savesWrites
           ? { writes: host.savedWrites?.maxWaiting ?? DEFAULT_SAVED_WAITING_WRITES, ms: Number.POSITIVE_INFINITY }
           : { writes: MAX_WAITING_WRITES, ms: MAX_WAITING_MS }),
     );
@@ -322,6 +323,13 @@ export class ObjectLink<Caller> {
     for (const id of ids) if (!this.pending.has(id)) this.#unanswered.add(id);
   }
 
+  /** The copy keeps its writes on the device, however long the socket is down. With no holder, as the last copy opened did. */
+  get #savesWrites(): boolean {
+    if (this.#host.writeLimits) return false;
+    const holder = this.#host.holder();
+    return holder ? holder.saved === true : this.#adopted;
+  }
+
   /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew. */
   want() {
     this.#wanted++;
@@ -343,18 +351,24 @@ export class ObjectLink<Caller> {
       this.#idleTimer = null;
       if (this.#wanted > 0) return;
       if (!this.#writesWaiting) return this.#closeIdle();
-      // Writes the closed tab made still wait: they go before the link does, within the drop limits' two minutes.
+      // Writes the closed tab made still wait: they go before the link does.
       this.#idleWithWrites = true;
-      this.#idleTimer = setTimeout(() => {
-        this.#idleTimer = null;
-        this.#closeIdle();
-      }, this.#host.writeLimits?.ms ?? MAX_WAITING_MS);
+      this.#waitForWrites();
     }, IDLE_CLOSE_MS);
   }
 
-  /** Instant writes wait for the object and aren't past the drop limits. */
+  /** Closes an idle link after the drop limits' two minutes, unless its copy saves its writes: closing would drop them there too. */
+  #waitForWrites() {
+    this.#idleTimer = setTimeout(() => {
+      this.#idleTimer = null;
+      if (this.#savesWrites && this.#writesWaiting) this.#waitForWrites();
+      else this.#closeIdle();
+    }, this.#host.writeLimits?.ms ?? MAX_WAITING_MS);
+  }
+
+  /** Instant writes wait for the object, and aren't past the drop limits unless the copy saves them. */
   get #writesWaiting(): boolean {
-    return this.pending.size > 0 && !this.#writes.lost;
+    return this.pending.size > 0 && (this.#savesWrites || !this.#writes.lost);
   }
 
   /** Writes waiting keep the link working while no tab has the object open. */
@@ -390,6 +404,7 @@ export class ObjectLink<Caller> {
     this.#opening = false;
     this.#broken = false;
     if (this.#stopped || this.#closed) return;
+    this.#writes.limitsChanged();
     if (!this.#host.holder()) this.#setPhase("waiting");
     this.#drive();
   }

@@ -159,6 +159,24 @@ describe("a browser that closed with writes waiting", () => {
     expect(saved()).toEqual([recent.id]);
   });
 
+  it("tells a saved write's age by the device's own clock, however far that is from the object's", () => {
+    const DAYS = 24 * 60 * 60_000;
+    // The device's clock is ten days ahead, so the write's `now` is ten days before the device's.
+    const made = { ...add("tea"), now: NOW, clockOffset: -10 * DAYS };
+    const deviceTime = NOW + 10 * DAYS;
+    writes.write(runner, made);
+    expect(copy.savedWrites.all()).toEqual([made]);
+    expect(reopened({ oldest: deviceTime - 1 }).opened).toMatchObject({ writes: [{ id: made.id, now: NOW, clockOffset: -10 * DAYS }], ended: [] });
+    expect(reopened({ oldest: deviceTime + 1 }).opened).toMatchObject({ writes: [], ended: [{ id: made.id, madeAt: NOW, outcome: "expired" }] });
+  });
+
+  it("keeps what it knows of the device's clock when a tab sends the write again without it", () => {
+    const { clockOffset, ...resent } = { ...add("tea"), clockOffset: -5_000 };
+    writes.write(runner, { ...resent, clockOffset });
+    new CopyWrites(copy).replace(runner, [resent], { adopt: true });
+    expect(copy.savedWrites.all()).toEqual([{ ...resent, clockOffset }]);
+  });
+
   it("treats the hub's list as the whole truth once a link has taken the saved writes up", () => {
     const settledAway = rename("a", "oat milk");
     const kept = add("tea");
@@ -251,6 +269,22 @@ describe("the copy's layout", () => {
     const made = { id: "later", method: "items.add", args: { title: "tea" }, now: NOW, caller: ANN };
     next.write(runner, made);
     expect(saved(again)).toEqual(["later"]);
+  });
+
+  it("adds the clock column to a copy that saved writes before it, and keeps them", async () => {
+    const made = rename("a", "oat milk");
+    writes.write(runner, made);
+    // As 0.2.0-alpha.0 left it.
+    copy.db.exec("ALTER TABLE _pending DROP COLUMN clock_offset");
+    copy.close();
+    let created = null;
+    const again = await store.openCopy({ ...OPEN, afterOpen: (_copy, opened) => (created = opened.created) });
+    expect(created).toBe(false);
+    expect(again.savedWrites.all()).toEqual([made]);
+    const next = new CopyWrites(again);
+    next.replace(runner, [], { adopt: true });
+    next.write(runner, { ...add("tea"), id: "later", clockOffset: 7 });
+    expect(again.savedWrites.all()).toMatchObject([{ id: made.id }, { id: "later", clockOffset: 7 }]);
   });
 
   it("carries the saved writes into the copy built for a new schema", async () => {
@@ -506,6 +540,20 @@ describe("a link over a saved copy", () => {
     expect(after.muts()).toEqual([]);
     expect(after.link.pending.size).toBe(0);
     expect(after.late()).toMatchObject([{ id: "w1", outcome: "expired" }]);
+  });
+
+  it("keeps a new write on a device whose clock is days ahead of the object's", async () => {
+    const DAYS = 24 * 60 * 60_000;
+    const before = browser();
+    await settle();
+    before.receive({ t: "authOk", now: Date.now() - 10 * DAYS });
+    const answer = await before.link.write({ id: "w1", method: "items.add", args: { title: "tea" } }, ANN, "tab");
+    expect(answer.now).toBeLessThan(Date.now() - 9 * DAYS);
+    const after = browser();
+    await settle();
+    // The object still gets the time as its own clock has it, and nothing more.
+    expect(after.muts()).toEqual([{ t: "mut", id: "w1", method: "items.add", args: { title: "tea" }, now: answer.now }]);
+    expect(after.late()).toBeUndefined();
   });
 
   it("forgets what its tab was told had ended, and keeps what no tab heard of", async () => {

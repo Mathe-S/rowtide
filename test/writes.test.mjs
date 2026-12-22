@@ -189,7 +189,7 @@ describe("a link", () => {
     const { writes: waiting, sent, heard, open } = link();
     waiting.learnClock(NOW + 500);
     const first = waiting.stamp({ id: "w1", method: "items.add", args: { title: "tea" } }, ANN, "tab1");
-    expect(first).toEqual({ id: "w1", method: "items.add", args: { title: "tea" }, now: NOW + 500, caller: ANN, tab: "tab1" });
+    expect(first).toEqual({ id: "w1", method: "items.add", args: { title: "tea" }, now: NOW + 500, clockOffset: 500, caller: ANN, tab: "tab1" });
     waiting.keep(first);
     open(true);
     waiting.flush();

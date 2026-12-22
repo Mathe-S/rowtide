@@ -249,6 +249,44 @@ describe("writes that outlive their tab", () => {
     expect(f.board.ran).toEqual([]);
   });
 
+  /** The board's writer offline, with one write waiting. */
+  async function offlineWriter(app) {
+    f.restart({ app });
+    fakeClock();
+    const on = await writer();
+    const back = f.drop();
+    await until(() => expect(on.status()?.phase).toBe("retrying"));
+    expect(await on.write("cards.setBody", { id: "a", body: "house!" }, "w1")).toMatchObject({ local: true });
+    return { on, back };
+  }
+
+  it("wait as long as the device is offline in a saved copy, and go when the object is back", async () => {
+    const { on, back } = await offlineWriter();
+    on.close();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(on.settled("w1")).toBeUndefined();
+    back();
+    await until(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(on.settled("w1")).toMatchObject({ ok: true });
+    }, 120_000);
+    expect(f.board.ran).toEqual(["w1"]);
+    await until(() => expect(f.server.openSockets(f.board)).toHaveLength(0));
+  });
+
+  it("wait in a saved copy past the host's count too: only new ones are refused", async () => {
+    const { on, back } = await offlineWriter({ savedWrites: { maxWaiting: 1 } });
+    expect(await on.write("cards.setBody", { id: "b", body: "car!" }, "w2")).toEqual({ local: false, reason: "lost" });
+    on.close();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(on.settled("w1")).toBeUndefined();
+    back();
+    await until(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(on.settled("w1")).toMatchObject({ ok: true });
+    }, 120_000);
+  });
+
   it("still close 10 s after the last tab lets go when none wait", async () => {
     fakeClock();
     const on = await writer();
@@ -257,6 +295,45 @@ describe("writes that outlive their tab", () => {
     expect(f.server.openSockets(f.board)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(2_000);
     await until(() => expect(f.server.openSockets(f.board)).toHaveLength(0));
+  });
+});
+
+describe("a hub that restarted while the device was offline", () => {
+  it("doesn't give the connection up after two minutes once a saved copy is open", async () => {
+    const first = f.tab();
+    const holder = f.hold(first);
+    first.open();
+    await f.current(first);
+    f.hub.close();
+    await holder.close();
+    f.server.objects.delete(f.board.path);
+    fakeClock();
+    f.restart({ online: () => false });
+    const on = f.tab();
+    on.open();
+    // The tab hands its write over before any tab holds the copies.
+    on.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "house!" }, now: Date.now() } });
+    await until(() => expect(on.writes()).toMatchObject({ pending: 1 }));
+    await vi.advanceTimersByTimeAsync(30_000);
+    f.hold(on);
+    await until(() => expect(on.status()?.version).toBe(1));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(on.writes()).toMatchObject({ pending: 1, lost: false });
+    expect(await on.write("cards.setBody", { id: "b", body: "car!" }, "w2")).toMatchObject({ local: true });
+  });
+
+  it("takes the connection as lost again only while no saved copy is open", async () => {
+    f.server.objects.delete(f.board.path);
+    fakeClock();
+    f.restart({ online: () => false });
+    const on = f.tab();
+    on.open();
+    on.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "house!" }, now: Date.now() } });
+    await until(() => expect(on.writes()).toMatchObject({ pending: 1 }));
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    await until(() => expect(on.writes()).toMatchObject({ lost: true }));
+    f.hold(on);
+    await until(() => expect(on.writes()).toMatchObject({ pending: 1, lost: false }));
   });
 });
 
