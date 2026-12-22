@@ -1,0 +1,71 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  simulation:
+    name: An hour of new simulated runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm sim --minutes 60
+      # What a failure needs to be run again: `pnpm sim --plan <file>`.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: failing-runs
+          path: node_modules/.cache/rowtide-simulation/failures
+          include-hidden-files: true
+
+  replay:
+    name: A thousand simulated runs in workerd
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:workers
+        env:
+          TRACES: 1000
+
+  browsers:
+    name: Workers and two builds (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm dlx playwright@1.64.1 install --with-deps ${{ matrix.browser }}
+      - run: node test/browser/run.mjs --${{ matrix.browser }}
+      - run: node test/browser/two-builds.mjs --${{ matrix.browser }}

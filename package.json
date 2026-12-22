@@ -65,6 +65,7 @@
     "excerpts": "node scripts/excerpts.mjs",
     "excerpts:types": "node scripts/excerpts.mjs --types",
     "test": "vitest run",
+    "sim": "node test/simulation/sim.mjs",
     "test:workers": "vitest run --config test/workers/vitest.config.mjs",
     "test:browser": "node test/browser/run.mjs",
     "test:two-builds": "node test/browser/two-builds.mjs",
@@ -81,7 +82,7 @@
     }
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "0.12.21",
+    "@cloudflare/vitest-plugin": "1.13.2",
     "@cloudflare/workers-types": "5.20261110.1",
     "@types/react": "19.3.0",
     "@typescript/native": "npm:typescript@7.0.2",
@@ -92,7 +93,7 @@
     "react-dom": "19.3.1",
     "typescript": "5.9.3",
     "vite": "8.3.7",
-    "vitest": "3.2.7"
+    "vitest": "4.1.12"
   },
   "dependencies": {
     "@sqlite.org/sqlite-wasm": "3.54.1-build1"

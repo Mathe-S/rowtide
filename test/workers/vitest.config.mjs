@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { defineWorkersConfig } from "@cloudflare/vitest-pool-workers/config";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import { defineConfig } from "vitest/config";
 
 /**
  * The server half against real Durable Object SQLite in workerd: the
@@ -12,22 +13,19 @@ import { defineWorkersConfig } from "@cloudflare/vitest-pool-workers/config";
 const here = fileURLToPath(new URL("./", import.meta.url));
 const src = fileURLToPath(new URL("../../src/", import.meta.url));
 
-export default defineWorkersConfig({
+export default defineConfig({
   root: here,
+  plugins: [cloudflareTest({ main: "./worker.mjs", wrangler: { configPath: "./wrangler.jsonc" } })],
   resolve: {
     // The examples import the package by name; here it is this repository's source, not a tarball.
     alias: [{ find: /^@rowtide\/sync\/(core|browser|cloudflare|react)$/, replacement: `${src}$1/index.ts` }],
   },
   test: {
     include: ["**/*.workers.mjs"],
-    poolOptions: {
-      workers: {
-        main: "./worker.mjs",
-        wrangler: { configPath: "./wrangler.jsonc" },
-        // Every test opens objects under names of its own; sockets outlive a test's storage frame.
-        isolatedStorage: false,
-        singleWorker: true,
-      },
-    },
+    // The simulation's traces, made in Node (replay.workers.mjs).
+    globalSetup: ["./traces.mjs"],
+    // One runtime for all: every test opens objects under names of its own.
+    maxWorkers: 1,
+    isolate: false,
   },
 });
