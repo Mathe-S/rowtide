@@ -7,11 +7,12 @@ such change is listed here with what to do about it.
 ## 0.2.0-beta.1
 
 Fixes to replicas that missed rows or kept rows they shouldn't
-([#14](https://github.com/Mathe-S/rowtide/issues/14)). There is nothing to
-change in a host that calls `createSyncTables` and `reconcileTriggers` on
-every start; the sync protocol and the replica format are the same. Deploy
-the server and the page in any order: the first fix holds with either of
-them older.
+([#14](https://github.com/Mathe-S/rowtide/issues/14)). A host that calls
+`createSyncTables` and `reconcileTriggers` on every start has one thing to
+look at: triggers of its own that write the table they watch (the second
+fix). The sync protocol and the replica format are the same. Deploy the
+server and the page in any order: the first fix holds once the page is new,
+with a server of either version.
 
 - **A device could miss changes and say it was current.** It asked to catch
   up again on an open socket, which takes its replica back to its saved
@@ -23,11 +24,20 @@ them older.
 - **`INSERT OR REPLACE` left the replaced row on the device of whoever held
   it.** `reconcileTriggers` turns SQLite's `recursive_triggers` on, so the
   log sees the row go. This holds for triggers of your own too: one that
-  writes the table it watches now runs itself.
+  writes the table it watches now runs itself, and needs a `WHEN` that ends
+  it, or every such write fails
+  ([example](docs/schema-and-migrations.md#on-the-server)).
 - **An object wiped and used again left old rows on devices.** A new
   object's first version is the time in milliseconds instead of 0. Existing
   objects keep their versions. If you create `_sync_version` in your own
   migrations, start `v`, `at` and `pruned` as `SYNC_TABLES_SQL` does.
+- **A row asked for could be forgotten.** After a catch-up past the change
+  log, a commit that came before the asked rows could take one off the list;
+  if the connection dropped then, the device kept its old row until it was
+  next written.
+- **A device could stay `catching-up` with nothing left to fetch**, until the
+  next commit, when the change log no longer reached its version. It also
+  listed every row again on each visit until then.
 - **New: a `revision` for the rules.** Change it when you change a row
   condition, `scoped`, `scope`, `history` or a mask's expression, and every
   device drops the rows it may no longer hold and fetches the rest again

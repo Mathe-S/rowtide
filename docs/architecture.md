@@ -138,7 +138,8 @@ ends after 10 seconds, or when the replica stops syncing.
 4. **Catch-up.** If the log reaches the device's version and holds at most
    5,000 entries since, the server sends deltas of at most 500 rows each.
    Otherwise it sends `visible` (row IDs and versions) per table, and the
-   device asks for the rows it lacks with `rows`. A `visible` also follows
+   device asks for the rows it lacks with `rows`; an empty delta after the
+   lists says they were all. A `visible` also follows
    deltas for a table whose `dependsOn` was written.
 5. **Current.** Deltas of each later commit follow until the socket
    closes. A role change sends a new snapshot; no role sends `forbidden`,

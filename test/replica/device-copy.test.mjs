@@ -462,8 +462,8 @@ describe("visible", () => {
     expect([copy.version, copy.savedVersion, copy.pending]).toEqual([20, 10, 2]);
     copy.applyDelta(delta(20, 20, [upsert("cards", READER_CARD_COLUMNS, [["b", "mia", "the car", 0]])]));
     copy.applyDelta(delta(20, 20, [upsert("card_tags", ["card_id", "tag"], [["a", "pet"]], ['["a","pet"]'])]));
-    expect([copy.pending, copy.savedVersion]).toEqual([0, 10]);
-    // The next commit's delta proves the catch-up complete.
+    // The lists came in one go and every row asked for is here: the catch-up is whole.
+    expect([copy.pending, copy.savedVersion]).toEqual([0, 20]);
     copy.applyDelta(delta(20, 21, []));
     expect(copy.savedVersion).toBe(20);
     // Back in step, held rows are current: only missing ones are asked for.
@@ -478,6 +478,24 @@ describe("visible", () => {
         ),
       ).rows,
     ).toEqual([{ t: "rows", table: "cards", ids: ["n"] }]);
+  });
+
+  it("is whole after a catch-up past the change log that leaves nothing to ask for, once the object says that was all", () => {
+    applied(copy.applyVisible(visible(20, "cards", [["a", 8]])));
+    applied(copy.applyVisible(visible(20, "card_tags", [])));
+    expect([copy.version, copy.savedVersion, copy.pending]).toEqual([20, 10, 0]);
+    copy.applyDelta(delta(20, 20, []));
+    expect(copy.savedVersion).toBe(20);
+  });
+
+  it("goes on waiting for a row asked for when a commit in between makes the one held look current", () => {
+    expect(applied(copy.applyVisible(visible(20, "cards", [["a", 15]]))).rows).toEqual([{ t: "rows", table: "cards", ids: ["a"] }]);
+    // Before the answer: a commit elsewhere, and the list of cards again since its rule reads what was written.
+    copy.applyDelta(delta(20, 21, []));
+    expect(applied(copy.applyVisible(visible(21, "cards", [["a", 15]]))).rows).toEqual([]);
+    expect([copy.pending, copy.savedVersion]).toEqual([1, 10]);
+    copy.applyDelta(delta(21, 21, [upsert("cards", READER_CARD_COLUMNS, [["a", "mia", "the new house", 0]])]));
+    expect(copy.pending).toBe(0);
   });
 
   it("asks once for a row a later visible lists again, and splits long lists", () => {

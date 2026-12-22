@@ -149,7 +149,9 @@ turns `recursive_triggers` on, which lasts only as long as the object's
 connection. Without it SQLite runs no delete trigger for the row that
 `INSERT OR REPLACE` takes away, and the person who held that row would keep
 it. Triggers of your own run by the same setting: one that writes the table
-it watches now runs itself.
+it watches now runs itself, and without a `WHEN` that ends it every such
+write fails ("too many levels of trigger recursion"). An `updated_at`
+trigger needs `WHEN NEW.updated_at IS OLD.updated_at`, say.
 
 ## Changing a rule
 
@@ -172,6 +174,10 @@ every device compare its rows with the ones it may hold at its next `sync`:
 rows no longer allowed leave the replica, and the rest are fetched again,
 with their masks as they are now. That costs each device about as much as a
 snapshot, once. The first revision you set counts as a change too.
+
+After rolling back to a build from before the change, deploy it again with a
+new text. The devices were sent rows under the old rules in between, and a
+build on 0.2.0-beta.0 or older can't leave a note of that.
 
 A device hears of it when it next connects. After a deploy that is at once,
 since a deploy closes every socket.

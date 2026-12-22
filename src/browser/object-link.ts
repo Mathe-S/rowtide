@@ -56,8 +56,8 @@ import { TokenRefresh } from "./session-tokens.js";
  *   changes the copy never got. Each `sync` has a number, the object puts it
  *   on what it sends, and what carries an older one is dropped here, all but
  *   its notice. An object of an older build numbers nothing: a second
- *   `sync` goes to it on a new socket, unless the first ended in a `snapshot`
- *   or an error, after which it sends nothing more.
+ *   `sync` goes to it on a new socket, unless the first ended in a
+ *   `snapshot`, after which it sends nothing more.
  * - **Socket**: the
  *   token in the subprotocol list only, a keepalive every 30 s and as a tab
  *   wakes, a fresh
@@ -232,7 +232,7 @@ export class ObjectLink<Caller> {
   #socketAsked = 0;
   /** The object puts the `sync`'s number on what it sends. Per socket: its build may change between two. */
   #numbered = false;
-  /** The object sends no rows until the next `sync`: the socket has sent none, or its last one ended in a `snapshot` or an error. */
+  /** The object sends no rows until the next `sync`: the socket has sent none, or its last one ended in a `snapshot`. An error doesn't say so: it may answer something else. */
   #quiet = true;
   /**
    * A socket dropped, and the next one's `sync` isn't answered yet: commits
@@ -726,7 +726,7 @@ export class ObjectLink<Caller> {
         said = true;
         this.#host.notify({ t: "status", object: this.key, status: this.#status });
       };
-      if (this.#socket && !this.#syncQueued) await this.#sendSync(holder, opened.id);
+      if (this.#socket && !this.#syncQueued) await this.#withCopy((now, id) => this.#sendSync(now, id));
       else {
         // The socket isn't there yet: catch up over the page's connection meanwhile. Its `sync` waits in the queue behind this.
         // A copy without a version has nothing to catch up from: its snapshot comes with the socket.
@@ -871,7 +871,6 @@ export class ObjectLink<Caller> {
           if (this.pending.has(message.id)) this.#take({ t: "refused", id: message.id, error: message.error });
           return;
         }
-        this.#quiet = true;
         return this.#enqueue(() => this.#syncError(message.error.code));
       case "mutResult":
         // Settles once the copy reaches its version: a delta carries the write's rows.
@@ -976,7 +975,7 @@ export class ObjectLink<Caller> {
     const heard = this.#writes.settle([...settled.values()]);
     if (!this.#saves) for (const id of heard) if (settled.get(id)?.ok === false) this.#leaveOut.add(id);
     this.#ended(result.ended, heard);
-    if (result.status !== "applied" && this.#host.holder() === holder) await this.#sendSync(holder, copy.id);
+    if (result.status !== "applied" && this.#host.holder() === holder) await this.#withCopy((now, id) => this.#sendSync(now, id));
   }
 
   async #snapshot(holder: Holder, id: number, path: string, schema: string) {

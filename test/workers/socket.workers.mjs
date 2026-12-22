@@ -167,7 +167,7 @@ describe("catching up", () => {
     const reader = await open(READER);
     reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: from });
     const messages = await drain(reader);
-    expect(messages.map((message) => message.t)).toEqual(["visible", "visible"]);
+    expect(messages.map((message) => message.t)).toEqual(["visible", "visible", "delta"]);
     expect(messages).toEqual([
       {
         t: "visible",
@@ -179,6 +179,8 @@ describe("catching up", () => {
         ],
       },
       { t: "visible", version: at, table: "card_tags", rows: [['["a","pet"]', at]] },
+      // That was all, for a device that has nothing to ask for.
+      { t: "delta", from: at, to: at, tables: [], applied: [] },
     ]);
     // Then deltas, as for any synced socket.
     await mutate("cards.update", { id: "d", archived: true });
@@ -193,10 +195,12 @@ describe("catching up", () => {
         MAX_CATCH_UP_ROWS,
       ),
     );
+    // The log reaches the replica; there is only too much in it.
+    await object.inObject((state) => state.storage.sql.exec("UPDATE _sync_version SET pruned = 0"));
     const editor = await open(EDITOR);
     editor.send({ t: "sync", protocol: 1, schema: label("editor"), version: 0 });
     const messages = await drain(editor);
-    expect(messages.map((message) => message.t === "visible" && message.table)).toEqual(["cards", "card_tags", "card_comments"]);
+    expect(messages.map((message) => (message.t === "visible" ? message.table : message.t))).toEqual(["cards", "card_tags", "card_comments", "delta"]);
   });
 
   it("splits a large change into deltas of bounded size", async () => {
@@ -790,6 +794,7 @@ describe("an object wiped and used again", () => {
     expect(sent).toEqual([
       { t: "visible", version: again.version + 1, table: "cards", rows: [["new", again.version + 1]] },
       { t: "visible", version: again.version + 1, table: "card_tags", rows: [] },
+      { t: "delta", from: again.version + 1, to: again.version + 1, tables: [], applied: [] },
     ]);
   });
 });
@@ -808,7 +813,7 @@ describe("the rules' revision", () => {
     const reader = await open(READER);
     reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: at });
     const lists = await drain(reader);
-    expect(lists.map((message) => message.t)).toEqual(["visible", "visible"]);
+    expect(lists.map((message) => message.t)).toEqual(["visible", "visible", "delta"]);
     // Newer than the replica, though the rows weren't written, so it asks for them: a mask may say something else now.
     expect(lists[0].rows).toEqual([["a", at + 1]]);
     await start("3");
@@ -838,10 +843,16 @@ describe("the rules' revision", () => {
     expect(await listed("2")).toEqual([["d", at + 1]]);
   });
 
-  it("isn't looked at without one", async () => {
+  it("isn't looked at without one, and is a change again after a build without one ran", async () => {
     const at = await version();
-    await object.inObject((state) => void reconcileTriggers(state.storage, cardsSync));
+    await start(undefined);
     expect(await version()).toBe(at);
+    await start("1");
+    // Rolled back: devices are sent rows under the old rules.
+    await start(undefined);
+    expect(await version()).toBe(at + 1);
+    await start("1");
+    expect(await version()).toBe(at + 2);
   });
 });
 

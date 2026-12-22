@@ -199,13 +199,17 @@ export function reconcileTriggers(storage: DurableObjectStorage, rules: LoggedRu
   const { sql } = storage;
   if (rules?.tables.size) sql.exec("PRAGMA recursive_triggers = ON");
   const changed = reconcileTriggerNames(storage, rules);
-  if (rules?.revision !== undefined) reconcileRevision(storage, rules.revision, Date.now());
+  reconcileRevision(storage, rules?.revision, Date.now());
   return changed;
 }
 
-/** Has every device reconcile once when the rules' revision isn't the one the object last ran. */
-function reconcileRevision(storage: DurableObjectStorage, revision: string, now: number) {
+/** Has every device reconcile once when the rules' revision isn't the one the object last ran. Rules without one forget the last: after a rollback, the same revision is a change again. */
+function reconcileRevision(storage: DurableObjectStorage, revision: string | undefined, now: number) {
   const { sql } = storage;
+  if (revision === undefined) {
+    if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sync_meta'").toArray().length) sql.exec("DELETE FROM _sync_meta WHERE key = 'rules'");
+    return;
+  }
   sql.exec("CREATE TABLE IF NOT EXISTS _sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID");
   const last = sql.exec<{ value: string }>("SELECT value FROM _sync_meta WHERE key = 'rules'").toArray()[0];
   if (last?.value === revision) return;

@@ -316,7 +316,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const counts = logReaches(sql, from) ? this.#counts(from, version, pass) : null;
     if (!counts || (onSync && counts.reduce((total, count) => total + count.n, 0) > MAX_CATCH_UP_ROWS)) {
       for (const table of held) peer.send(visibleMessage(visibleIds(this.#source, caller, table)));
-      if (changed) peer.send({ t: "delta", from: version, to: version, tables: [], applied: [], changed });
+      // After the lists: a device that has nothing to ask for learns from it that this was all.
+      peer.send({ t: "delta", from: version, to: version, tables: [], applied: [], ...(changed ? { changed } : {}) });
       return this.#keep(peer, { v: version, role: caller.role });
     }
     const written = new Set(unlogged);

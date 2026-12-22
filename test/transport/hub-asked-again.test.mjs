@@ -18,9 +18,10 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 30));
  * Two tabs, the first holding the copy, which is a commit past what it was
  * built at. Then the first closes, a commit writes card a with no holder to
  * take it, and the second tab opens the copy while a `visible` list of that
- * commit and the next commit arrive.
+ * commit and the next commit arrive. `before` runs with the first tab still
+ * there; `change` alters the second's holder.
  */
-async function handOver() {
+async function handOver(before = () => undefined, change = () => undefined) {
   const first = f.tab();
   const second = f.tab();
   f.hold(first);
@@ -29,12 +30,14 @@ async function handOver() {
   await f.current(second);
   for (const text of ["car 1", "car 2"]) f.board.commit({ upsert: [["b", PERSON, text, 0]] });
   await f.current(second);
+  before();
   f.disk.files.release();
   await f.locks.letGo(`${TAB_LOCK_PREFIX}${first.id}`);
   await until(() => expect(second.state()?.holder).toBe(false));
   f.board.commit({ upsert: [["a", PERSON, "NEW", 0]] });
   await settled();
   const holder = f.holder();
+  change(holder);
   const open = holder.open.bind(holder);
   let taken;
   const opened = new Promise((resolve) => {
@@ -72,6 +75,42 @@ describe("sync sent again on an open socket", () => {
     await untilRetried(async () => expect(await bodies(on)).toEqual(["NEW", "car 3"]));
     await f.current(on);
     expect(f.board.sockets).toBe(2);
+  });
+
+  it("doesn't take an error for the end of what such an object sends", async () => {
+    f.board.numbersSyncs = false;
+    fakeClock();
+    // The answer to a refused token, say: the socket stays synced.
+    const refused = () => f.board.broadcast({ t: "error", error: { code: "unauthenticated" } });
+    const on = await handOver(refused, () => {
+      const receive = f.board.receive.bind(f.board);
+      f.board.receive = (connection, message) => {
+        if (message.t === "sync" && connection.synced !== null) {
+          // Sent as the `sync` was on its way.
+          f.board.receive = receive;
+          f.board.sendVisible("card_tags");
+          f.board.commit({ upsert: [["b", PERSON, "car 4", 0]] });
+        }
+        receive(connection, message);
+      };
+    });
+    await untilRetried(async () => expect((await bodies(on))[0]).toBe("NEW"));
+    await f.current(on);
+  });
+
+  it("is tried again when the copy fails as it asks", async () => {
+    fakeClock();
+    let failures = 1;
+    const on = await handOver(undefined, (holder) => {
+      const ask = holder.syncMessage.bind(holder);
+      holder.syncMessage = (args) => {
+        if (failures-- > 0) throw new Error("disk I/O error");
+        return ask(args);
+      };
+    });
+    await untilRetried(async () => expect(await bodies(on)).toEqual(["NEW", "car 3"]));
+    await f.current(on);
+    expect(f.board.sockets).toBe(1);
   });
 
   it("stays on its socket after a snapshot, which ends what such an object sends", async () => {
