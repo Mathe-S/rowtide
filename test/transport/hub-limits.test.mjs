@@ -145,16 +145,14 @@ describe("a replica compared with the object's rows", () => {
 
   it("is fetched again for a later difference, once it had been the same", async () => {
     f.board.checks = true;
-    f.board.misread = true;
+    f.board.misread = 1;
     const on = f.tab();
     f.hold(on);
     on.open();
     // The first check differs; the one after the snapshot doesn't.
-    await until(() => expect(checked(on)).toHaveLength(1));
-    f.board.misread = false;
-    await until(() => expect(checked(on).at(-1).mismatches).toEqual([]));
+    await until(() => expect(checked(on).map(({ mismatches }) => mismatches.length)).toEqual([1, 0]));
     const before = f.board.snapshots;
-    f.board.misread = true;
+    f.board.misread = 1;
     f.server.openSockets(f.board)[0].connection.close(1006, "gone");
     await until(() => expect(f.board.snapshots).toBe(before + 1), 3_000);
   });

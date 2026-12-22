@@ -67,7 +67,7 @@ export class FakeObject {
   namesChanges = true;
   /** What it sends carries the number of the `sync` it answers; off for an object of an older build. */
   numbersSyncs = true;
-  /** Offers each `sync` a check of its rows and answers it from `cards`; `misread` answers as if the table held another row. */
+  /** Offers each `sync` a check of its rows and answers it from `cards`; `misread` answers as if the table held another row: always, or that many times. */
   checks = false;
   misread = false;
 
@@ -133,6 +133,7 @@ export class FakeObject {
     }
     if (message.t === "check") {
       const rows = [...this.cards.values(), ...(this.misread ? [["other", null, "", 0]] : [])];
+      if (typeof this.misread === "number" && this.misread > 0) this.misread--;
       return this.#sync(connection, {
         t: "check",
         version: this.version,

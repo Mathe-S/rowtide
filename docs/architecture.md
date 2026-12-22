@@ -134,7 +134,7 @@ ends after 10 seconds, or when the replica stops syncing.
    `sync` again. Each `sync` has a number, `n`, which the server puts on what
    it sends for it. Asking again takes the replica back to its saved version,
    so the link drops what carries an earlier number. A server from before
-   0.2.0-beta.1 sends none: there the link asks again on a new socket.
+   0.2.0-beta.2 sends none: there the link asks again on a new socket.
 4. **Catch-up.** If the log reaches the device's version and holds at most
    5,000 different rows since, the server sends deltas of at most 500 rows
    or about 256 KB each.

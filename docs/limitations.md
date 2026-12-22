@@ -172,7 +172,7 @@ shared worker from either build.
   replicas closed while commits arrived, and could keep a row replaced with
   `INSERT OR REPLACE` or rows of an object that was wiped and used again
   ([#14](https://github.com/Mathe-S/rowtide/issues/14)). Both sides have the
-  fixes from 0.2.0-beta.1 on. A replica that already misses a row gets it
+  fixes from 0.2.0-beta.2 on. A replica that already misses a row gets it
   when the row is next written; set a rules `revision` when you upgrade to
   have every device compare its rows once
   ([how](./schema-and-migrations.md#changing-a-rule)).
