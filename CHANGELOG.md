@@ -4,7 +4,31 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
-## Unreleased
+## 0.2.0-beta.0
+
+The first beta. The four things that stood between the alpha and this one
+are done: waiting writes outlive the browser, the engine's tests are public
+and run in three browsers, the guides' code compiles and their claims were
+checked against the source, and a deploy no longer leaves the newer tab
+without replicas. There is nothing to change in a host that runs
+0.2.0-alpha.1; the sync protocol and the replica format are the same.
+
+**What it supports.** SQLite replicas in the browser kept current from
+Durable Objects, visibility rules per role, optimistic writes that outlive
+the browser, and React 19 hooks. The API may still change in any 0.x minor
+version.
+
+**Browsers.** Every commit is tested in Chromium, WebKit and Firefox as
+Playwright ships them: the workers, a deploy and a rollback with tabs of
+two builds open, and both examples. Private windows in WebKit keep replicas
+in memory only.
+
+**Limits that remain.** Cloudflare only; the last write in server order
+wins; no transaction spans two objects; one application in production; no
+independent security review yet. All of them are in
+[the limitations](docs/limitations.md).
+
+Since 0.2.0-alpha.1:
 
 - **A tab opened after a deploy had no replicas until every tab of the older
   build closed.** The build whose page was opened last now gets them, usually
@@ -18,6 +42,10 @@ such change is listed here with what to do about it.
   once. Before, its `settled` waited for the next holder.
 - Each time a replica opens, the hub takes up every write saved in it, not
   only the first time, since another build's hub may have used it meanwhile.
+- **A dismissed notice could come back.** `clearLateOutcomes` took an outcome
+  off the list before the replica had forgotten it, so closing or reloading
+  the last tab at once showed it again. It now goes from the list once the
+  replica has forgotten it.
 
 ## 0.2.0-alpha.1
 

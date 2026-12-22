@@ -6,7 +6,7 @@ request, writes to it at once and sends the write to a Durable Object,
 which is the authority. The server sends every replica the changes its
 role may hold.
 
-**Alpha.** The API, the wire protocol and the storage formats may change
+**Beta.** The API, the wire protocol and the storage formats may change
 in any 0.x minor version. Read [the limitations](docs/limitations.md) first.
 
 ## Before you install
@@ -26,12 +26,11 @@ in any 0.x minor version. Read [the limitations](docs/limitations.md) first.
   is as it is lives in the [guides](#guides), not in the log.
 
 ```sh
-pnpm add @rowtide/sync@alpha @sqlite.org/sqlite-wasm@3.54.1-build1
+pnpm add @rowtide/sync @sqlite.org/sqlite-wasm@3.54.1-build1
 ```
 
-The tag matters: npm's `latest` still names the first version,
-`0.1.0-alpha.0`. Pre-releases go out under `alpha`. The SQLite version is the one
-Rowtide is built and tested against; a newer one may not type-check.
+The SQLite version is the one Rowtide is built and tested against; a newer
+one may not type-check.
 
 - Reads come from SQLite in the browser (WASM, on the origin private file
   system). Where the browser has `SharedWorker`, every tab shares one

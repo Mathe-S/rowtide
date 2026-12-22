@@ -1,6 +1,6 @@
 # Contributing
 
-Rowtide is in alpha and its API still moves. Open an issue before a large
+Rowtide is in beta and its API still moves. Open an issue before a large
 change, so the design is agreed before the work.
 
 ## Set up

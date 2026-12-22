@@ -257,7 +257,8 @@ export function LateWrites({ handle }: { handle: DeviceCopyHandle | null }) {
 
 Each outcome has the write's `id` and `method`, `madeAt`, `endedAt`,
 `outcome` (`refused` or `expired`) and, for a refusal, the server's `error`.
-`clear(ids)` forgets those, `clear()` all of them. Without React,
+`clear(ids)` forgets those, `clear()` all of them; they leave the list once
+the replica has forgotten them, so a notice that went stays gone. Without React,
 `handle.lateOutcomes`, `handle.onLateOutcomes(listener)` and
 `handle.clearLateOutcomes(ids?)` are the same thing. A refused write whose
 tab did hear `settled` is not listed. The replica keeps the newest 200

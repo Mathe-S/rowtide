@@ -8,9 +8,11 @@ was reviewed and what the registry serves.
 
 1. Set the version in `package.json` and add its entry to
    [CHANGELOG.md](CHANGELOG.md). Merge to `main` and wait for CI.
-   In the same commit, set the release's tag and the SQLite version in
-   the install and clone lines of [README.md](README.md) and
-   [docs/quickstart.md](docs/quickstart.md): readers copy them.
+   In the same commit, set the version and the SQLite version in the
+   install and clone lines of [README.md](README.md),
+   [docs/quickstart.md](docs/quickstart.md) and the
+   [landing page](site/public/index.html): readers copy them. The tarball's
+   name in `examples/package.json` holds the version too.
 2. On that commit, from a clean checkout:
 
    ```sh
@@ -40,10 +42,11 @@ was reviewed and what the registry serves.
 2. Publish the tarball itself:
 
    ```sh
-   npm publish rowtide-sync-<version>.tgz --access public --tag alpha
+   npm publish rowtide-sync-<version>.tgz --access public --tag beta
    ```
 
-   Pre-releases go out under `alpha`, never `latest`.
+   A release goes out under `beta` first. `latest`, which a plain install
+   takes, moves only once the registry's copy is checked (below).
 
 ## After
 
@@ -59,6 +62,13 @@ was reviewed and what the registry serves.
 
 2. Install it in a copy of [examples/](examples/README.md) outside the
    repository (`"@rowtide/sync": "<version>"`), then build and run both.
+3. Point `latest` at it:
+
+   ```sh
+   npm dist-tag add @rowtide/sync@<version> latest
+   ```
+
+4. Deploy the landing page if it changed ([how](site/README.md)).
 
 ## When a publish half-happens
 

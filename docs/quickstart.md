@@ -4,7 +4,7 @@ This guide goes from an empty folder to one synced table: a board of
 notes kept in a Durable Object, copied into a SQLite replica in each
 browser, and written to optimistically. The files are those of the
 [notes example](../examples/notes/definition.ts), with a shorter page.
-Rowtide is alpha; expect the API to change.
+Rowtide is in beta; expect the API to change.
 
 Rowtide supplies the change log, visibility, snapshots, receipts, socket
 delivery, the replica, the hub and the React hooks. The host keeps its
@@ -19,17 +19,15 @@ explains how the pieces fit.
 You need Node, pnpm and git. In an empty folder:
 
 ```sh
-pnpm add @rowtide/sync@alpha @sqlite.org/sqlite-wasm@3.54.1-build1
+pnpm add @rowtide/sync @sqlite.org/sqlite-wasm@3.54.1-build1
 pnpm add drizzle-orm react react-dom
 pnpm add -D vite wrangler typescript @cloudflare/workers-types @types/react @types/react-dom
 pnpm pkg set type=module
 ```
 
-Keep the `@alpha`: npm's `latest` is still 0.1, which lacks exports the
-shared files import. Keep the SQLite version too: it is the one Rowtide
-0.2.0-alpha.1 depends on, and 3.55 doesn't type-check beside it. pnpm may
-warn that it ignored the build scripts of `esbuild` and `workerd`; this
-guide works without them.
+Keep the SQLite version: it is the one Rowtide 0.2.0-beta.0 depends on, and
+3.55 doesn't type-check beside it. pnpm may warn that it ignored the build
+scripts of `esbuild` and `workerd`; this guide works without them.
 
 Rowtide imports no schema library; the examples use Drizzle. React is an
 optional peer, needed only for `@rowtide/sync/react`.
@@ -40,7 +38,7 @@ The package doesn't hold the examples, so take them from the repository, at
 the tag of the version you installed. Still in your folder:
 
 ```sh
-git clone --depth 1 --branch v0.2.0-alpha.1 https://github.com/Mathe-S/rowtide.git ../rowtide
+git clone --depth 1 --branch v0.2.0-beta.0 https://github.com/Mathe-S/rowtide.git ../rowtide
 cp -R ../rowtide/examples/shared ../rowtide/examples/tsconfig*.json .
 mkdir -p notes/src
 cp ../rowtide/examples/notes/index.html ../rowtide/examples/notes/vite.config.ts ../rowtide/examples/notes/wrangler.jsonc notes/
