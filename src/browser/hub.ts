@@ -211,8 +211,10 @@ export class SyncHub<Caller> {
     const tab: Tab = { port, id: null, person: null, viewAs: false, objects: new Map(), ended: null, alive: true, hello: 0, live: new Map() };
     this.#tabs.add(tab);
     port.onmessage = (event) => {
-      if (!tab.alive) return;
-      this.#onTab(tab, event.data as TabMessage, event);
+      const message = event.data as TabMessage;
+      // A closing tab's lock may be granted before the last it posted is here: only its writes still matter.
+      if (!tab.alive && !(message.t === "resend" || (message.t === "call" && message.op === "write"))) return;
+      this.#onTab(tab, message, event);
     };
     this.#post(tab, { t: "hello?" });
   }
@@ -260,7 +262,8 @@ export class SyncHub<Caller> {
         return this.#askedToYield(tab, message.generation);
       case "call": {
         const link = this.#links.get(objectKeyOf(message.object));
-        if (!link) return this.#post(tab, { t: "answer", id: message.id, error: "The object isn't open" });
+        // A call posted before the session became another person's would run as them.
+        if (!link || tab.person !== this.#session?.person) return this.#post(tab, { t: "answer", id: message.id, error: "The object isn't open" });
         const work =
           message.op === "query"
             ? this.#caller().then((caller) => link.query(message.method, message.args, caller))
@@ -274,7 +277,7 @@ export class SyncHub<Caller> {
       }
       case "resend": {
         const link = this.#links.get(objectKeyOf(message.object));
-        if (link) void this.#runWrite(() => this.#caller().then((caller) => link.resend(message.write, caller, tab.id)));
+        if (link && tab.person === this.#session?.person) void this.#runWrite(() => this.#caller().then((caller) => link.resend(message.write, caller, tab.id)));
         return;
       }
       case "forget":

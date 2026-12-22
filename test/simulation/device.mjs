@@ -109,6 +109,8 @@ export class SimDevice {
     this.tabs = [];
     const { hub } = this;
     this.hub = null;
+    // What only the hub had goes with it.
+    for (const write of this.writes.values()) write.left = false;
     this.#refusals.clear();
     // Its timers go with it.
     hub.close();
@@ -133,15 +135,21 @@ export class SimDevice {
     const post = channel.one.postMessage;
     channel.one.postMessage = (message, transfer) => {
       if (message.t === "settled") this.posted.add(message.id);
+      if (message.t === "answer") this.#answered(tab, message);
       post(message, transfer);
     };
-    const tab = { id, port: channel.other, holder: null, status: null, answers: new Map(), end: null };
+    const tab = { id, port: channel.other, holder: null, status: null, answers: new Map(), asked: new Map(), attached: false, end: null };
     tab.end = () => {
       channel.close();
       tab.holder?.close();
       tab.holder = null;
     };
     this.hub.connect(channel.one);
+    const read = channel.one.onmessage;
+    channel.one.onmessage = (event) => {
+      if (event.data.t === "holder") tab.attached = true;
+      read(event);
+    };
     channel.other.onmessage = ({ data }) => this.#heard(tab, data);
     channel.other.postMessage({ t: "hello", v: TRANSPORT_VERSION, tab: id, person: this.person, viewAs: false, wipes: [] });
     channel.other.postMessage({ t: "open", object: SPEC });
@@ -149,12 +157,24 @@ export class SimDevice {
     return tab;
   }
 
-  /** The tab closes, or its page crashes: its ports stop at once, and the hub hears of its lock later. */
-  closeTab(at) {
+  /**
+   * The tab's page crashes: its ports stop at once, and the hub hears of its
+   * lock later. Or it `leaves`, as when a person closes it: what it posted
+   * still arrives, and its goodbye after that. Not one whose holder the hub
+   * hasn't read of: the next holder can't come before it.
+   */
+  closeTab(at, leaves = false) {
     const [tab] = this.tabs.splice(at, 1);
     if (!tab) return;
     const held = tab.holder !== null;
-    tab.end();
+    if (leaves && (!held || tab.attached)) {
+      // A tab whose replica has no rows asks no hub (`DeviceSync.#write`).
+      for (const write of tab.asked.values()) write.left = write.ready;
+      tab.port.postMessage({ t: "bye" });
+      tab.port.onmessage = null;
+      tab.holder?.close();
+      tab.holder = null;
+    } else tab.end();
     for (const connection of [...this.#connections]) if (connection.from === tab) connection.cut();
     if (held) this.#releaseDisk();
     const name = `${TAB_LOCK_PREFIX}${tab.id}`;
@@ -195,6 +215,7 @@ export class SimDevice {
     });
     const channel = world.channel(`${tab.id} holder`, this);
     serveRpc(channel.other, holder.handlers(), undefined, HOLDER_IMMEDIATE_OPS);
+    tab.attached = false;
     tab.port.postMessage({ t: "holder", generation: `${tab.id}-holder` }, [channel.one]);
     tab.holder = { close: () => channel.close() };
     this.counts.holders++;
@@ -241,8 +262,9 @@ export class SimDevice {
     const tab = this.tabs[at % this.tabs.length];
     if (!tab) return;
     const call = ++this.#calls;
-    const write = { id, method, args, accepted: false, heard: null, late: null, tab };
+    const write = { id, method, args, accepted: false, heard: null, late: null, tab, ready: (tab.status?.version ?? null) !== null };
     this.writes.set(id, write);
+    tab.asked.set(call, write);
     tab.answers.set(call, ({ value }) => {
       if (value?.local && "value" in value) {
         write.accepted = true;
@@ -250,6 +272,16 @@ export class SimDevice {
       } else write.refused = true;
     });
     tab.port.postMessage({ t: "call", id: call, op: "write", object: OBJECT, write: { id, method, args } });
+  }
+
+  /** The hub answered a tab, which may have closed and never read it. */
+  #answered(tab, { id, value }) {
+    const write = tab.asked.get(id);
+    if (!write) return;
+    tab.asked.delete(id);
+    // Told to send it another way, just before it closed: nobody did (docs/limitations.md).
+    if (!value?.local) write.left = false;
+    else if ("value" in value && write.left) write.accepted = true;
   }
 
   wake() {

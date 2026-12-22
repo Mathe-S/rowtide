@@ -191,4 +191,28 @@ export const MUTANTS = [
     caught: ["replica"],
     seed: 573_603_934_491,
   },
+  {
+    name: "a write is left to the tab that closed on it",
+    file: "src/browser/object-link.ts",
+    from: "if (answer.local || tab === null || this.#host.hasTab(tab)) return answer;",
+    to: "return answer;",
+    caught: ["told"],
+    seed: 116,
+  },
+  {
+    name: "a closed tab's last write is not read",
+    file: "src/browser/hub.ts",
+    from: "if (!tab.alive && !(message.t === \"resend\" || (message.t === \"call\" && message.op === \"write\"))) return;",
+    to: "if (!tab.alive) return;",
+    caught: ["told"],
+    seed: 116,
+  },
+  {
+    name: "a write taken without a caller stays without",
+    file: "src/browser/object-link.ts",
+    from: "const as = caller ?? this.#caller;",
+    to: "const as = caller;",
+    caught: ["replica"],
+    seed: 3841,
+  },
 ];
