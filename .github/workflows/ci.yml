@@ -74,6 +74,34 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
+  bench:
+    name: Benchmarks against the base branch
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # In turns on one machine, twice each: a note in the summary, never a failure, as a shared runner is noisy.
+      - run: |
+          git worktree add ../base "$BASE"
+          if [ ! -e ../base/test/bench/run.mjs ]; then echo "The base branch has no benchmarks." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          (cd ../base && pnpm install --frozen-lockfile)
+          for turn in 1 2; do
+            (cd ../base && pnpm bench --ms 300 --out "$RUNNER_TEMP/base-$turn.json")
+            pnpm bench --ms 300 --out "$RUNNER_TEMP/new-$turn.json"
+          done
+          node test/bench/run.mjs --with "$RUNNER_TEMP/new-1.json" --with "$RUNNER_TEMP/new-2.json" --compare "$RUNNER_TEMP/base-1.json" --compare "$RUNNER_TEMP/base-2.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
   examples:
     name: Examples from the tarball, in a browser (${{ matrix.browser }})
     runs-on: ubuntu-latest
