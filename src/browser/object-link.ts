@@ -235,7 +235,9 @@ export class ObjectLink<Caller> {
   /**
    * Writes that ended here, or that a tab sends another way, while no copy
    * was open to forget them: every opening takes up what the copy saved
-   * (another hub may have used it meanwhile), but for these.
+   * (another hub may have used it meanwhile), but for these. A copy opened
+   * in memory because the files were busy can't forget them either: they
+   * stay here for the next saved one.
    */
   #leaveOut = new Set<string>();
   /** Writes let go when the holder stalled, that it may still run and that are then undone. */
@@ -623,6 +625,8 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     const copy = this.#copy;
     this.#writes.keep(pending);
+    // With no holder nothing else opens a socket for it.
+    if (!holder) this.#drive();
     if (!holder || !copy || copy.generation !== holder.generation || this.#status.version === null) return;
     try {
       const result = await holder.call<CopyWriteResult>("write", { id: copy.id, write: copyWrite(pending), keep: true } satisfies WriteArgs<Caller>);
@@ -638,7 +642,12 @@ export class ObjectLink<Caller> {
   #drive() {
     if (this.#closed || this.#stopped || !this.#needed || !this.#host.session()) return;
     const holder = this.#host.holder();
-    if (!holder) return this.#setPhase("waiting");
+    if (!holder) {
+      this.#setPhase("waiting");
+      // Writes this link keeps go out all the same: another build may have the copies for long.
+      if (this.pending.size && !this.#socket && !this.#connecting && !this.#retryTimer) void this.#connect();
+      return;
+    }
     // The copy opens and the socket connects side by side; `sync` goes once both are there.
     if ((!this.#copy || this.#copy.generation !== holder.generation) && !this.#opening) {
       this.#opening = true;
@@ -711,7 +720,7 @@ export class ObjectLink<Caller> {
       if (!token) return this.#host.signedOut();
       this.#stepped.clear();
       this.#step("token");
-      this.#setPhase("connecting");
+      if (this.#host.holder()) this.#setPhase("connecting");
       const socket = await (this.#host.openSocket ?? this.#wire.openSocket)(this.#host.socketUrl(this.spec), this.#wire.protocols(token), {
         message: (data) => this.#receive(socket, data),
         close: (code) => this.#lost(socket, code),
@@ -920,7 +929,9 @@ export class ObjectLink<Caller> {
       if (item.t === "refused" && !settled.has(item.id)) settled.set(item.id, { id: item.id, ok: false, error: item.error });
       if (item.t === "delta") for (const id of item.applied) if (!settled.has(id)) settled.set(id, { id, ok: true });
     }
-    this.#ended(result.ended, this.#writes.settle([...settled.values()]));
+    const heard = this.#writes.settle([...settled.values()]);
+    if (!this.#saves) for (const id of heard) if (settled.get(id)?.ok === false) this.#leaveOut.add(id);
+    this.#ended(result.ended, heard);
     if (result.status !== "applied" && this.#host.holder() === holder) await this.#sendSync(holder, copy.id);
   }
 
@@ -1110,7 +1121,7 @@ export class ObjectLink<Caller> {
     const writes = opened.writes ?? [];
     // Ended here with no copy open, or sent another way by the tab that got no answer.
     const over = writes.filter((write) => this.#leaveOut.has(write.id) && !this.pending.has(write.id)).map((write) => write.id);
-    this.#leaveOut.clear();
+    if (this.#saves) this.#leaveOut.clear();
     this.#writes.adopt(over.length ? writes.filter((write) => !over.includes(write.id)) : writes);
     this.#forget(over);
     // Seen by the person, or heard by a tab, while no copy was open.
@@ -1136,6 +1147,7 @@ export class ObjectLink<Caller> {
       for (const id of ids) this.#leaveOut.add(id);
     };
     if (ids.length === 0) return;
+    if (!this.#saves) later();
     if (!holder || !copy || copy.generation !== holder.generation) return later();
     void holder.call<string[]>("forget", { id: copy.id, ids: [...ids] } satisfies ForgetArgs).then(
       (tables) => {

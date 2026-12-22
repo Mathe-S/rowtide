@@ -33,6 +33,8 @@ export type HoldOptions = {
 export type Hold = {
   /** What the hub knows this tab's running SQLite worker by; null while the tab waits for the lock or the worker starts. */
   readonly generation: string | null;
+  /** This tab has the lock and its SQLite worker is starting. */
+  readonly starting: boolean;
   /** Gives the hub a new port to the running SQLite worker (a restarted hub lost the last one). */
   reattach(): void;
   stop(): Promise<void>;
@@ -43,6 +45,7 @@ export function holdCopies(options: HoldOptions): Hold {
   let stopped = false;
   let letGo: (() => void) | null = null;
   let running: { worker: Worker; generation: string } | null = null;
+  let starting = false;
   const attach = (worker: Worker, generation: string) => {
     const channel = new MessageChannel();
     worker.postMessage({ t: "serve" }, [channel.port1]);
@@ -52,17 +55,21 @@ export function holdCopies(options: HoldOptions): Hold {
     .request(options.lock, { signal: abort.signal }, async () => {
       if (stopped) return;
       const generation = crypto.randomUUID();
+      starting = true;
       let worker: Worker;
       try {
         worker = options.createWorker();
       } catch {
+        starting = false;
         return options.onFailed?.();
       }
       const rpc = new RpcClient(worker as unknown as RpcPort);
       worker.addEventListener("error", () => rpc.fail(new Error("The SQLite worker failed to start")));
       try {
         await rpc.call("hello");
+        starting = false;
       } catch {
+        starting = false;
         worker.terminate();
         return options.onFailed?.();
       }
@@ -87,6 +94,9 @@ export function holdCopies(options: HoldOptions): Hold {
   return {
     get generation() {
       return running?.generation ?? null;
+    },
+    get starting() {
+      return starting;
     },
     reattach() {
       const now = running as { worker: Worker; generation: string } | null;

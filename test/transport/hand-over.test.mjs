@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { HOLDER_IMMEDIATE_OPS, serveRpc, startDeviceSync } from "../../src/browser/index.ts";
-import { HOLDER_LOCK, tabApp } from "../support/transport/app.mjs";
+import { CopyHolder, CopyStore, HOLDER_IMMEDIATE_OPS, serveRpc, startDeviceSync } from "../../src/browser/index.ts";
+import { HOLDER_LOCK, LOCATION, runner, tabApp } from "../support/transport/app.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
 import { boardSpec, PERSON, testHub, TestTab, tokenFor, until } from "../support/transport/test-hub.mjs";
 
@@ -133,6 +133,90 @@ describe("a hub asked to let its holder go", () => {
     expect(f.muts().filter((message) => message.id === "write-refused")).toHaveLength(1);
   });
 
+  it("sends a write made offline once the network is back, though it has no holder", async () => {
+    const before = f.holder();
+    const tab = await holding("one", before);
+    const back = f.drop();
+    const id = randomUUID();
+    await tab.write("cards.create", { id, body: "made offline" }, "write-offline");
+    tab.send({ t: "holder-release", generation: "one" });
+    await until(() => expect(tab.state().holder).toBe(false));
+    await before.close();
+    back();
+    await until(() => expect(tab.settled("write-offline")).toMatchObject({ ok: true }));
+    expect(f.board.cards.has(id)).toBe(true);
+    expect(tab.status().phase).toBe("waiting");
+  });
+
+  describe("with a holder in memory between two that save (the files were busy)", () => {
+    const memoryHolder = () =>
+      new CopyHolder({
+        openStore: () => CopyStore.open({ mode: "memory", sqlite3: f.sqlite3 }, { location: LOCATION, loadSqlite: async () => f.sqlite3, unusedMs: 1e12 }),
+        fetch: f.server.fetch,
+        loadRunner: async () => runner,
+      });
+    /** `tab` holds in memory for as long as `during` runs, then on the files again. */
+    async function throughMemory(tab, during = async () => undefined) {
+      const memory = memoryHolder();
+      const channel = tab.hold(memory, "in memory");
+      f.ports.push(channel.port1, channel.port2);
+      await until(() => expect(tab.status()?.phase).toBe("current"));
+      await during();
+      tab.send({ t: "holder-release", generation: "in memory" });
+      await until(() => expect(tab.state().holder).toBe(false));
+      await memory.close();
+      f.hold(tab);
+      await until(() => expect(tab.status()?.phase).toBe("current"));
+      await until(async () => expect((await tab.inspect()).writes).toEqual([]));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    for (const when of ["before", "during"])
+      it(`doesn't take up a write refused ${when} it`, async () => {
+        const saved = f.holder();
+        const tab = await holding("one", saved);
+        f.board.holdMutations = true;
+        await tab.write("cards.setBody", { id: "a", body: "refused" }, "write-refused");
+        await until(() => expect(f.board.held).toHaveLength(1));
+        tab.send({ t: "holder-release", generation: "one" });
+        await until(() => expect(tab.state().holder).toBe(false));
+        await saved.close();
+        f.board.cards.delete("a");
+        const refuse = async () => {
+          f.board.release();
+          await until(() => expect(tab.settled("write-refused")).toMatchObject({ ok: false }));
+        };
+        if (when === "before") await refuse();
+        await throughMemory(tab, when === "during" ? refuse : undefined);
+        expect(tab.late() ?? []).toEqual([]);
+        expect(f.muts()).toHaveLength(1);
+      });
+
+    it("doesn't take up a write its tab sends another way", async () => {
+      const saved = f.holder();
+      const handlers = saved.handlers.bind(saved);
+      let ran = false;
+      saved.handlers = () => {
+        const all = handlers();
+        // It runs and is saved, and the holder goes before it answers.
+        const write = async (args, event) => {
+          await all.write(args, event);
+          ran = true;
+          return new Promise(() => undefined);
+        };
+        return { ...all, write };
+      };
+      const tab = await holding("one", saved);
+      const write = tab.write("cards.create", { id: randomUUID(), body: "sent another way" }, "write-gone");
+      await until(() => expect(ran).toBe(true));
+      tab.send({ t: "holder-release", generation: "one" });
+      expect(await write).toEqual({ local: false, reason: "not-ready" });
+      await saved.close();
+      await throughMemory(tab);
+      expect(f.muts()).toEqual([]);
+    });
+  });
+
   /** A holder whose calls wait while it is frozen. */
   function freezable() {
     const holder = f.holder();
@@ -245,6 +329,20 @@ describe("tabs of two builds", () => {
     });
     return Object.assign(channel.port1, { terminate: () => undefined });
   }
+
+  /** One that takes `ms` to start. */
+  const slowWorker = (ms) => {
+    const worker = sqliteWorker();
+    const post = worker.postMessage.bind(worker);
+    return {
+      postMessage: (message, transfer) => void (message.op === "hello" ? setTimeout(post, ms, message) : post(message, transfer)),
+      addEventListener: () => undefined,
+      terminate: () => undefined,
+      set onmessage(listener) {
+        worker.onmessage = listener;
+      },
+    };
+  };
 
   function scene() {
     vi.stubGlobal("Worker", class {});
@@ -363,6 +461,27 @@ describe("tabs of two builds", () => {
     await ready(b);
     await waiting(a2);
     expect(f.board.cards.has(id)).toBe(true);
+    await close();
+  });
+
+  it("keeps the copies with a tab whose worker is starting while a write of its own waits offline", async () => {
+    const { build, open, close } = scene();
+    const older = build();
+    const a1 = open(older, 1_000);
+    await ready(a1);
+    const a2 = open(older, 2_000, () => slowWorker(900));
+    await ready(a2);
+    const back = f.drop();
+    const id = randomUUID();
+    const write = await a2.copy.write("cards.create", { id, body: "offline" });
+    await a1.sync.stop();
+    // a2 has the lock and its hub no holder yet: b announces itself, then asks.
+    const b = open(build(), 3_000);
+    await until(() => expect(a2.sync.state.holding).toBe(true));
+    await waiting(b);
+    back();
+    expect(await write.settled).toEqual({ ok: true });
+    await until(() => expect(b.sync.state.holding).toBe(true));
     await close();
   });
 

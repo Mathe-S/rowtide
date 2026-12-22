@@ -522,7 +522,7 @@ class TabSync implements DeviceSync {
   }
 
   #holdCopies(locks: LockManager): Hold {
-    return holdCopies({
+    const hold = holdCopies({
       lock: this.#app.holderLock,
       locks,
       createWorker: this.#options.workers?.sqliteWorker ?? this.#app.createSqliteWorker,
@@ -533,10 +533,13 @@ class TabSync implements DeviceSync {
         this.#update();
       },
       onFailed: () => {
+        // One replaced meanwhile (`#queueAgain`) leaves the try to the hold that took its place.
+        if (this.#hold !== hold) return;
         this.#cantHold = true;
         this.#watchHandOver();
       },
     });
+    return hold;
   }
 
   /** This tab asks other builds for the copies while its hub has no holder and it waits for the lock. */
@@ -546,15 +549,16 @@ class TabSync implements DeviceSync {
 
   /**
    * A later page of another build is there. The holding tab lets go once its
-   * hub is idle. A tab that waits for the lock steps behind only when its hub
-   * has no holder: until then it is next, so this build's waiting writes stay
-   * with the hub that has them if the holding tab closes.
+   * hub is idle, and one whose worker is starting once it is asked again. A
+   * tab that waits for the lock steps behind only when its hub has no holder
+   * and none of its writes waits: until then it is next, so this build's
+   * waiting writes stay with the hub that has them if the holding tab closes.
    */
   #letGo() {
     if (!this.#hold) return;
     const { generation } = this.#hold;
     if (generation) this.#send({ t: "holder-yield", generation });
-    else if (!this.#hubState?.holder) this.#queueAgain();
+    else if (!this.#hold.starting && !this.#hubState?.holder && !this.#state.pendingWrites) this.#queueAgain();
   }
 
   /** Lets the holder lock go, or stops waiting for it, and waits for it again behind the tabs that wait now. */
