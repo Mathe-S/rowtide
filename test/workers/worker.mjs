@@ -4,6 +4,8 @@ import { route } from "../../examples/shared/worker";
 import { definition as simulatedDefinition } from "../simulation/definition.mjs";
 import { cardsDefinition, plainDefinition } from "./definitions.mjs";
 
+export { LiveObject } from "../live/worker.mjs";
+
 /** The Worker under test: the examples' routes and object, with the notes example's definition and the test-only ones. */
 
 export class CardsObject extends SyncObject {

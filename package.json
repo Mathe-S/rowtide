@@ -67,6 +67,7 @@
     "test": "vitest run",
     "sim": "node test/simulation/sim.mjs",
     "bench": "node test/bench/run.mjs",
+    "live": "node test/live/run.mjs",
     "test:workers": "vitest run --config test/workers/vitest.config.mjs",
     "test:browser": "node test/browser/run.mjs",
     "test:two-builds": "node test/browser/two-builds.mjs",
