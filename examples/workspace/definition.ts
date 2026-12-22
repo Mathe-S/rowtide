@@ -121,7 +121,7 @@ CREATE TABLE assignments (
       documents: visibility(documents, {
         roles: {
           owner: { rows: all },
-          // A private column: a member's replica has no `owner_note` at all.
+          // A private column: a member is never sent it, so `owner_note` is empty in their replica.
           member: { rows: () => eq(documents.shared, true), columns: ["id", "title", "shared"] },
         },
       }),

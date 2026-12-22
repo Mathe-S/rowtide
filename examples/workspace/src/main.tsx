@@ -1,7 +1,7 @@
 import { useCopyStatus } from "@rowtide/sync/react";
 import { StrictMode, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { callServer, refusalText, useLiveQuery, useReplica, useSync, write, type Replica } from "../../shared/browser/react";
+import { callServer, refusalText, signOut, useLiveQuery, useReplica, useSync, write, type Replica } from "../../shared/browser/react";
 import { Page, SignIn, SyncStatus } from "../../shared/browser/shell";
 import type { Document, Member, Task } from "../definition";
 import { app } from "./app";
@@ -269,12 +269,11 @@ function Team({ person }: { person: string }) {
 
 function App() {
   const [person, setPerson] = useState(() => app.session.person()?.sub ?? null);
-  const signOut = () => {
-    app.session.forget();
-    setPerson(null);
+  const leave = async () => {
+    if (person && (await signOut(app, person))) setPerson(null);
   };
   return (
-    <Page title="Workspace" person={person} onSignOut={signOut}>
+    <Page title="Workspace" person={person} onSignOut={() => void leave()}>
       {person ? <Team person={person} /> : <SignIn session={app.session} onSignedIn={setPerson} />}
     </Page>
   );

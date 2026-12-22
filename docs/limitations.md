@@ -36,9 +36,12 @@ not kept:
   writes answer `lost` past 200 waiting writes or two minutes;
 - past the host's count for a saved replica (1,000), where new instant
   writes answer `lost` while the socket is down;
-- when every tab closes the object but the one that wrote stays open: after
-  about two minutes without the server its waiting writes settle as
-  `unavailable` and are dropped ([limits](./writes.md#limits));
+- in a memory replica whose object every tab closed: after about two
+  minutes without the server its waiting writes settle as `unavailable` and
+  are dropped ([limits](./writes.md#limits));
+- when the page is asked to reload for a newer schema, or the replica stops
+  for a schema it can't follow, while a tab waits for them: they settle as
+  `unavailable` and are dropped;
 - when the replica is deleted: sign-out, another person signing in, access
   lost, or the browser evicting its files;
 - when a page of an older version of Rowtide opens the replica: it rebuilds

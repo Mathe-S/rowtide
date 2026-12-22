@@ -46,6 +46,7 @@ sends a confirmed write.
 - The method ran without an unexpected throw. A throw that `refusal` doesn't
   map to a wire error is `unavailable`. So is a change to, or the removal
   of, a row that holds a BLOB: the undo log can't record the old value.
+  Adding such a row works.
 
 ## Running a write in the replica
 
@@ -168,8 +169,8 @@ A device learns that a write was committed in one of two ways:
   The rebase has undone it in the replica.
 - `{ ok: false, error }` with `forbidden` or `unavailable`: the write was
   still waiting when the object stopped syncing (no access any more, a
-  schema mismatch, `reload`, the session ended) or was
-  [closed for being idle](#limits). An open replica forgets the write, so it
+  schema mismatch, `reload`, the session ended) or, in a memory replica,
+  was [closed for being idle](#limits). An open replica forgets the write, so it
   is not sent again. The server may already have run it, if it was sent.
 - `{ ok: false, error }` with `unavailable` after `DeviceSync.stop()`: only
   this tab stopped waiting. The hub still holds the write and sends it, or
@@ -189,7 +190,8 @@ A saved replica keeps its waiting writes in its own SQLite file, in two
 internal tables:
 
 - `_pending`: one row per waiting write (ID, method, arguments, the time it
-  was made, the caller), in order. The row is written in the transaction
+  was made, how the device's clock was corrected to get it, the caller), in
+  order. The row is written in the transaction
   that runs the write and deleted in the one that settles it, so the rows a
   write changed, how to undo them and the write itself are saved together
   or not at all.
@@ -210,9 +212,12 @@ object:
 
 At step 1, a saved write older than `savedWrites.maxAgeMs` (seven days
 unless the host says otherwise) is not sent: it is undone and recorded as
-`expired`. That is the only time the client checks a write's age. A tab that
-stays open and offline for longer still sends its writes when the socket
-returns, and the server's `writeTooOld` refuses them.
+`expired`. The age is measured on the device's own clock, so a device whose
+clock is days wrong still keeps its writes as long as the clock stays that
+way. If the clock is set far ahead between two visits, a newer write can
+look too old. That is the only time the client checks a write's age. A tab
+that stays open and offline for longer still sends its writes when the
+socket returns, and the server's `writeTooOld` refuses them.
 
 <!-- excerpt: examples/excerpts/browser/writes.tsx#writes-limits -->
 ```ts
@@ -301,7 +306,7 @@ snapshot.
 
 - **A saved replica.** Waiting writes are in the file
   ([above](#writes-that-outlive-the-browser)). There is no time limit while
-  the socket is down and a tab has the object open. Once
+  the socket is down. Once
   `savedWrites.maxWaiting` writes wait (1,000,
   `DEFAULT_SAVED_WAITING_WRITES`) and the socket is down, the next write
   makes the link `lost`.
@@ -319,17 +324,18 @@ snapshot.
   confirmed write instead; the examples refuse it and say the connection has
   been down too long.
 - **A restarted hub.** A tab keeps its own writes until they settle and
-  sends them again to a hub that restarted.
+  sends them again to a hub that restarted. That hub doesn't know what kind
+  of replica it has until a tab opens one. If that takes two minutes, the
+  link is `lost`, until a saved replica opens.
 - **Closing an object.** When the last tab closes an object, its socket
   closes after 10 seconds (`IDLE_CLOSE_MS`). With writes still waiting the
-  link stays, and keeps trying to send them, until they settle, it is
-  `lost`, or two more minutes pass. Then it closes:
-  - A write whose tab has gone stays in a saved replica's file, for the next
-    time the object opens.
-  - A write whose tab is still there settles as `unavailable` and is
-    dropped, from a saved replica too. In an application that closes an
-    object's handle when the person moves to another screen, keep the handle
-    open until its writes have settled.
+  link stays and keeps trying to send them:
+  - From a saved replica, until they settle, however long that takes.
+  - From a memory replica, until they settle, the link is `lost`, or two
+    more minutes pass. Then it closes, and the writes settle as
+    `unavailable` and are dropped. In an application that closes an object's
+    handle when the person moves to another screen, keep the handle open
+    until its writes have settled.
 
 ## Transaction boundaries
 

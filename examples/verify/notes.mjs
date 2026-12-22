@@ -12,6 +12,18 @@ const has = (page, body) => until(async () => (await bodies(page)).includes(body
 const gone = (page, body) => until(async () => !(await bodies(page)).includes(body), `"${body}" never went`);
 const note = (page, body) => page.getByTestId("note").filter({ hasText: body });
 
+/** Whether any file in the origin's private file system holds `text`. */
+const onDisk = (page, text) =>
+  page.evaluate(async (wanted) => {
+    const holds = async (directory) => {
+      for await (const entry of directory.values()) {
+        if (entry.kind === "directory" ? await holds(entry) : (await (await entry.getFile()).text()).includes(wanted)) return true;
+      }
+      return false;
+    };
+    return holds(await navigator.storage.getDirectory());
+  }, text);
+
 async function add(page, body) {
   await page.getByTestId("new-note").fill(body);
   await page.getByTestId("add").click();
@@ -229,6 +241,31 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
       await current(third);
       await has(third, "kept through a close");
       expect((await third.getByTestId("late").count()) === 0, "a dismissed notice came back");
+    });
+
+    await check("signing out with a write waiting asks first, and staying keeps it", async () => {
+      await adaContext.setOffline(true);
+      proxy.cut();
+      await add(third, "not sent yet");
+      await until(async () => (await status(third)).pending === 1, "the write should be waiting");
+      const asked = new Promise((resolve) => third.once("dialog", (dialog) => void dialog.dismiss().then(() => resolve(dialog.message()))));
+      await third.getByTestId("sign-out").click();
+      expect((await asked).includes("1 change"), "the question doesn't say what would be lost");
+      await has(third, "not sent yet");
+      await adaContext.setOffline(false);
+      proxy.restore();
+      await wake(third);
+      await until(async () => (await status(third)).pending === 0, "the waiting write never settled", 30_000);
+      await has(bo, "not sent yet");
+    });
+
+    await check("signing out takes the person's rows off the device", async () => {
+      expect(await onDisk(third, "kept through a close"), "the replica's file should hold her notes until she signs out");
+      await third.getByTestId("sign-out").click();
+      await third.getByTestId("sign-in").waitFor();
+      expect(!(await onDisk(third, "kept through a close")), "her notes are still on the device");
+      await third.reload();
+      await third.getByTestId("sign-in").waitFor();
     });
 
     await check("no page raised an error", async () => expect(problems.length === 0, problems.join("; ")));

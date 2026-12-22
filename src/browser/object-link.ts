@@ -1055,7 +1055,6 @@ export class ObjectLink<Caller> {
     }
   }
 
-  /** A write its tab sent to the object instead ran in the copy after all: it is undone there. */
   /** What a copy listed when it opened: saved writes to take up, and the ended ones no tab heard of. */
   #takeUp(opened: OpenedCopy<Caller>) {
     // Older holders answer without the lists.
@@ -1112,6 +1111,7 @@ export class ObjectLink<Caller> {
     if (unheard.length) this.#setLate([...this.#late, ...unheard]);
   }
 
+  /** A write its tab sent to the object instead ran in the copy after all: it is undone there. */
   #undoLate(holder: Holder, id: number, write: string) {
     this.#enqueue(() =>
       this.#withCopy(async (now, copy) => {

@@ -4,7 +4,7 @@
 // #region quickstart-imports
 import { StrictMode, useState, type FormEvent } from "react";
 import { useLateOutcomes } from "@rowtide/sync/react";
-import { refusalText, useLiveQuery, useReplica, useSync, write } from "../../shared/browser/react";
+import { refusalText, signOut, useLiveQuery, useReplica, useSync, write } from "../../shared/browser/react";
 import { Page, SignIn, SyncStatus } from "../../shared/browser/shell";
 // #endregion quickstart-imports
 import type { Note } from "../../notes/definition";

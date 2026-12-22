@@ -375,7 +375,7 @@ imports, from packages and `shared/`:
 ```tsx
 import { StrictMode, useState, type FormEvent } from "react";
 import { useLateOutcomes } from "@rowtide/sync/react";
-import { refusalText, useLiveQuery, useReplica, useSync, write } from "../../shared/browser/react";
+import { refusalText, signOut, useLiveQuery, useReplica, useSync, write } from "../../shared/browser/react";
 import { Page, SignIn, SyncStatus } from "../../shared/browser/shell";
 ```
 
@@ -448,12 +448,11 @@ And the page around it, with the demo sign-in:
 ```tsx
 function App() {
   const [person, setPerson] = useState(() => app.session.person()?.sub ?? null);
-  const signOut = () => {
-    app.session.forget();
-    setPerson(null);
+  const leave = async () => {
+    if (person && (await signOut(app, person))) setPerson(null);
   };
   return (
-    <Page title="Notes" person={person} onSignOut={signOut}>
+    <Page title="Notes" person={person} onSignOut={() => void leave()}>
       {person ? <Board person={person} /> : <SignIn session={app.session} onSignedIn={setPerson} />}
     </Page>
   );

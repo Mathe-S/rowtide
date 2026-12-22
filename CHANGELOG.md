@@ -12,12 +12,35 @@ such change is listed here with what to do about it.
   between two builds. No change to the package's code.
 - The examples' catch-up route refuses a body that isn't JSON, or isn't a
   sync message, as `bad_message`, as the socket does. It answered 500.
-
 - Every `ts` and `tsx` block in the README and the guides is now a region
   of a type-checked file (`examples/excerpts/`, or an example), and
   `pnpm check` fails when one differs. Each guide was read against the
   source; what changed is in the pull request. The quickstart was walked
   from an empty folder and now completes as written.
+
+Reading the source for the guides turned up these, now fixed:
+
+- **Saved replicas stayed after a view.** When a session that began as the
+  person's own turned into a view (`viewAs`), ending it deleted only the
+  replicas in memory and forgot the sign-out. The saved ones now go too, and
+  a sign-out already owed to a person is carried out during a view of them.
+- **Offline writes in a saved replica were dropped** when every tab closed
+  their object and two minutes passed. They now wait until they settle.
+- **A shared worker restarted offline gave the connection up after two
+  minutes** (`lost`) though its replica was saved.
+- **A device clock days ahead expired new writes** the next time the replica
+  opened. The write's age is now measured on the device's own clock. The
+  correction is kept in a new column of `_pending`; the replica format is
+  still 3, and 0.2.0-alpha.0 reads the file.
+- `sameOriginUrl` checks its prefix after `..` is resolved as well.
+- A write that changes or deletes a row holding a BLOB always goes to the
+  server. Some BLOBs were taken for JSON and came back changed after an
+  undo. A replica built before this keeps its old triggers until it is
+  built again.
+- A first visit no longer asks for a catch-up it can't use, and
+  `HubApp.catchUpUrl` names the address, or none.
+- The examples delete the person's replicas on sign-out, and ask first when
+  writes are waiting.
 
 ## 0.2.0-alpha.0
 
@@ -43,9 +66,9 @@ Waiting writes outlive the browser.
   snapshot and drops the writes saved in it; expect that while pages of
   both versions are open after your deploy, and after a rollback.
 - **Tab and hub messages changed.** Raise your `transportVersion`.
-- **Keep receipts at least `savedWrites.maxAgeMs`**, and refuse older
-  writes with `writeTooOld` before reading the receipt. Otherwise a write
-  can run twice.
+- **Keep receipts at least `savedWrites.maxAgeMs`**, and refuse a write
+  with no receipt that is older than that (`writeTooOld`). Otherwise a
+  write can run twice.
 - **Check your instant methods for a replay days later**
   ([guide](docs/writes.md#days-later)).
 - **Show late outcomes**, or people lose work without a word.

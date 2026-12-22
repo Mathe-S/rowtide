@@ -20,6 +20,9 @@ function onWake(listener: () => void): () => void {
   };
 }
 
+/** Deletes the person's replicas when no sync runs in this tab to do it. */
+export const deleteReplicas = (names: AppNames, person: string) => signOuts(names.signOut).signOutDeviceCopies(person, null);
+
 export function startSync(
   names: AppNames,
   workers: Workers,

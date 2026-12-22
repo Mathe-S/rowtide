@@ -104,10 +104,11 @@ What Rowtide does:
 - Deletes a replica the server answered `forbidden` for.
 - Keeps receipts per caller, so another person's write under the same ID is
   their own.
-- Passes every snapshot path the server names, and its own catch-up path,
-  through your `snapshotUrl` before it sends a token there.
+- Passes every snapshot path the server names through your `snapshotUrl`
+  before it sends a token there, and its own catch-up path too unless you
+  name one (`catchUpUrl`).
 - Deletes a person's replicas on sign-out, and when another person's token or
-  tab appears ([with one exception](#sign-out)).
+  tab appears ([a view-as session](#sign-out) deletes only its own).
 
 ## Visibility rules
 
@@ -279,7 +280,9 @@ own path (`path` in its attachment, else `/live/<kind>/<name>`) and
 `/snapshot`. The returning-visit catch-up goes to
 `/live/<kind>/<name>/catch-up`, and only when the hub has `fetch`. Both go
 through `HubApp.snapshotUrl` first. When it returns null, nothing is fetched
-and the token is not sent.
+and the token is not sent. If your route is elsewhere, return its absolute
+URL from `HubApp.catchUpUrl(object, origin)`, or null for no request: that
+URL is used as it is, so name only an origin you trust with the token.
 
 <!-- excerpt: examples/excerpts/browser/auth-and-visibility.ts#paths -->
 ```ts
@@ -294,11 +297,10 @@ const app: HubApp<Caller> = {
 ```
 
 `sameOriginUrl(path, origin, prefix = "/live/")` returns an absolute URL
-only when the path starts with the prefix and resolves to the page's own
-origin. A server message is data: a bug or a misrouted object could name
-another host, and the token would go with the request. Rely on it for the
-origin only. The prefix is compared before `..` is resolved, so
-`/live/../api/x` gives `/api/x` on your origin.
+only when the path starts with the prefix, as written and once `..` is
+resolved, and stays on the page's own origin. A server message is data: a
+bug or a misrouted object could name another host or another route, and the
+token would go with the request.
 
 The holder fetches snapshots with the token in `Authorization`,
 `credentials: "omit"` and `cache: "no-store"`. The catch-up request carries
@@ -348,11 +350,17 @@ last one on this device, `notePerson` records the last one as owed a wipe,
 even if no hub saw the change.
 
 A session started with `viewAs`, or whose token says so (`tokenFacts`), keeps
-every replica in memory and never saves one. When a null token or another
-person ends such a session, only the replicas in memory are deleted. Files
-the same person saved in an earlier, ordinary session can stay on the device
-until `signOut()` runs for them or the files have been unused for
-`CopyStoreConfig.unusedMs`.
+every replica in memory and never saves one. What ending it deletes depends
+on how it began:
+
+- **A view from the start** saved nothing. A null token or another person
+  deletes its replicas in memory. Files the same person saved in an earlier,
+  ordinary session stay until `signOut()` runs for them, or until they have
+  been unused for `CopyStoreConfig.unusedMs`. A sign-out already recorded for
+  that person is still carried out, during the view too.
+- **An ordinary session that became a view**, because another tab or a new
+  token said so, had saved replicas. They stay on the device during the view
+  and are deleted with the rest when the session ends.
 
 A replica file is not encrypted. Its name holds SHA-256 digests of the person
 and object names, but inside it are the rows, the person's ID, the object's

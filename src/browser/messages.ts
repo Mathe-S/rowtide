@@ -64,7 +64,12 @@ export type CopyAnswer =
 /** Why an instant write isn't run in the copy: the tab sends it as a confirmed write instead. */
 export type WriteNotLocalReason =
   | Exclude<NotLocalReason, "history">
-  /** Past the drop limits (200 waiting writes, or two minutes since the first unsent one): the connection is lost. */
+  /**
+   * The socket is down and the drop limits have passed: the connection is
+   * lost. In a saved copy, the host's count (`savedWrites.maxWaiting`, 1,000
+   * by default); in memory, 200 waiting writes, or two minutes since the
+   * first unsent one.
+   */
   | "lost";
 
 /**
