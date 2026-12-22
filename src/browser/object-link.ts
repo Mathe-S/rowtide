@@ -844,6 +844,9 @@ export class ObjectLink<Caller> {
     } catch {
       return;
     }
+    // Not a message of any kind. One that is, and is wrong inside, fails in the copy, which asks again.
+    if (typeof message !== "object" || message === null) return;
+    if (message.t === "error" && typeof message.error?.code !== "string") message = { ...message, error: { code: "internal" } };
     // The socket's token ran out before its refresh: no call or write is
     // refused, the socket is. As after the object's 4001 close: every channel
     // closes with it, the link reconnects with a fresh token, and pending
@@ -870,7 +873,9 @@ export class ObjectLink<Caller> {
       case "error":
         // With an ID it refuses a write (or answers a subscription this link never makes); without, the sync itself.
         if (message.id) {
-          if (this.pending.has(message.id)) this.#take({ t: "refused", id: message.id, error: message.error });
+          if (!this.pending.has(message.id)) return;
+          this.pending.refused(message.id);
+          this.#take({ t: "refused", id: message.id, error: message.error });
           return;
         }
         return this.#enqueue(() => this.#syncError(message.error.code));
@@ -890,6 +895,10 @@ export class ObjectLink<Caller> {
   /** Puts a message in the inbox; one queued turn takes everything there. */
   #take(item: InboxEntry["item"], asked?: number) {
     this.#inbox.push(asked === undefined ? { item } : { item, asked });
+    this.#queuePump();
+  }
+
+  #queuePump() {
     if (this.#pumpQueued) return;
     this.#pumpQueued = true;
     this.#enqueue(() => this.#pump());
@@ -907,7 +916,9 @@ export class ObjectLink<Caller> {
       }
       const at = this.#inbox.findIndex((entry) => entry.item.t === "snapshot");
       const batch = this.#inbox.splice(0, at < 0 ? this.#inbox.length : at);
-      await this.#drain(batch.filter((entry) => this.#fits(entry)).map((entry) => entry.item as CopyInboxItem));
+      const failed = await this.#drain(batch.filter((entry) => this.#fits(entry)).map((entry) => entry.item as CopyInboxItem));
+      // What it gave back waits for the `sync` later: a copy that goes on failing isn't tried without a pause. With the copy or its holder gone, no `sync` waits and the answers settle without it.
+      if (failed && this.#resyncTimer) return;
     }
   }
 
@@ -918,12 +929,12 @@ export class ObjectLink<Caller> {
     return false;
   }
 
-  /** One batch of messages in one holder call: the rebase. */
-  async #drain(batch: CopyInboxItem[]) {
+  /** One batch of messages in one holder call: the rebase. True when the copy failed at it. */
+  async #drain(batch: CopyInboxItem[]): Promise<boolean> {
     // Answers to writes no longer waiting change nothing.
     const items = batch.filter((item) => (item.t === "refused" || item.t === "answered" ? this.pending.has(item.id) : true));
     const answers = items.filter((item) => item.t === "refused" || item.t === "answered");
-    if (items.length === 0) return;
+    if (items.length === 0) return false;
     const holder = this.#host.holder();
     const copy = this.#copy;
     if (!holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) {
@@ -940,7 +951,7 @@ export class ObjectLink<Caller> {
         this.#writes.settle(answers.flatMap((item) => (item.t === "answered" ? [{ id: item.id, ok: true as const }] : [])));
         this.#settleAnswered();
       }
-      return;
+      return false;
     }
     let result: DrainResult;
     try {
@@ -948,7 +959,8 @@ export class ObjectLink<Caller> {
     } catch (error) {
       // The copy rolled back: deltas come again after `sync`, the object's answers don't, so they wait for the next turn.
       this.#inbox.unshift(...answers.map((item) => ({ item })));
-      return this.#failed(holder, copy.id, error);
+      await this.#failed(holder, copy.id, error);
+      return true;
     }
     if (result.status !== "reset") {
       this.#failures = 0;
@@ -978,6 +990,7 @@ export class ObjectLink<Caller> {
     if (!this.#saves) for (const id of heard) if (settled.get(id)?.ok === false) this.#leaveOut.add(id);
     this.#ended(result.ended, heard);
     if (result.status !== "applied" && this.#host.holder() === holder) await this.#withCopy((now, id) => this.#sendSync(now, id));
+    return false;
   }
 
   async #snapshot(holder: Holder, id: number, path: string, schema: string) {
@@ -1107,6 +1120,8 @@ export class ObjectLink<Caller> {
     this.#resyncTimer = setTimeout(() => {
       this.#resyncTimer = null;
       this.#enqueue(() => this.#withCopy((holder, id) => this.#sendSync(holder, id)));
+      // The object's answers a failed copy gave back.
+      if (this.#inbox.length) this.#queuePump();
     }, this.#syncBackoff.next());
   }
 

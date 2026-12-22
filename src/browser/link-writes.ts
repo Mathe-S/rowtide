@@ -13,7 +13,7 @@ import { PendingWrites, type PendingWrite } from "./pending-writes.js";
  * - **Sending.** A write goes out as `mut` at once when every older one has
  *   gone out on the current socket; otherwise it waits. A new socket gets
  *   every pending write again under its first ID, in order (the object runs
- *   a repeat once), before any newer one.
+ *   a repeat once), before any newer one; not one it already refused.
  * - **Settling.** A delta's `applied`, or the object's answer once the copy
  *   reaches its version, confirms a write; an `error` with its ID refuses
  *   it, and the copy's rebase undoes it. The tab that made it hears
@@ -143,7 +143,7 @@ export class LinkWrites<Caller> {
   /** On a new socket: every pending write in order; then newer ones go straight out, and `lost` clears. */
   flush() {
     if (!this.#host.socketOpen()) return;
-    for (const write of this.pending.all()) {
+    for (const write of this.pending.toSend()) {
       if (!this.#host.send(mut(write))) return;
     }
     this.#flushed = true;

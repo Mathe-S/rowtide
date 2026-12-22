@@ -55,6 +55,12 @@ with a server of either version.
 - **A refusal could go unheard** when it came while no tab held the replicas
   and the tab that made the write had closed. The replica records it, and the
   other tabs hear of it.
+- **A refused write could run after all.** When the connection dropped before
+  the replica had undone it, it was sent again with the others that waited,
+  and could be accepted this time, after its tab had heard of the refusal.
+- **A replica that kept failing was tried without a pause** when an answer
+  to one of its writes waited. It now waits longer each time, as other
+  retries do.
 - **New: a `revision` for the rules.** Change it when you change a row
   condition, `scoped`, `scope`, `history` or a mask's expression, and every
   device drops the rows it may no longer hold and fetches the rest again

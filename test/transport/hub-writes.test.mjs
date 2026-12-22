@@ -74,6 +74,34 @@ describe("the object's answers", () => {
     expect(on.late() ?? []).toEqual([]);
   });
 
+  it("doesn't send a refused write again on a new socket while the copy still has to undo it", async () => {
+    const holder = f.holder();
+    const on = f.tab();
+    f.hold(on, holder);
+    on.open();
+    await f.current(on);
+    const drain = holder.drain.bind(holder);
+    let failing = true;
+    holder.drain = (args) => {
+      if (failing) throw new Error("disk I/O error");
+      return drain(args);
+    };
+    f.board.refuse.add("cards.setBody");
+    await on.write("cards.setBody", { id: "a", body: "house!" }, "w1");
+    await until(() => expect(f.muts()).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // By the time the next socket opens, the object would take it.
+    f.board.refuse.clear();
+    f.drop()();
+    await until(() => expect(f.board.sockets).toBe(2), 3_000);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    failing = false;
+    await until(() => expect(on.settled("w1")).toMatchObject({ ok: false }), 3_000);
+    expect(f.muts()).toHaveLength(1);
+    expect(f.board.ran).toEqual([]);
+    await until(async () => expect(await body(on, "a")).toBe("house"), 3_000);
+  });
+
   it("a retry after a lost reply writes once", async () => {
     const on = await f.ready();
     f.board.loseNextReply = true;
