@@ -4,6 +4,21 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## Unreleased
+
+- **A tab opened after a deploy had no replicas until every tab of the older
+  build closed.** The build whose page was opened last now gets them, usually
+  within a second: the other build's tabs let go once none of their instant
+  writes waits, and use the server from then on
+  ([how](docs/recovery.md#two-builds-open-at-once)). There is nothing to
+  change in a host. Both builds must have this, so the first deploy that
+  brings it still waits as before
+  ([#4](https://github.com/Mathe-S/rowtide/issues/4)).
+- A write the server answers while no tab holds the replicas now settles at
+  once. Before, its `settled` waited for the next holder.
+- Each time a replica opens, the hub takes up every write saved in it, not
+  only the first time, since another build's hub may have used it meanwhile.
+
 ## 0.2.0-alpha.1
 
 Fixes for data left on the device and for saved writes that were lost, found

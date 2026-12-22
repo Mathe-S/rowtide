@@ -49,7 +49,10 @@ import { TokenSource, type TokenClock } from "./session-tokens.js";
  *   a deploy, tabs of the old build keep the old hub; the holder lock is one
  *   for all builds, so only the hub whose tab holds it has copies, and tabs
  *   of the other build see `holder: false`: their queries answer not ready
- *   and the hooks read live. A tab whose transport version isn't this
+ *   and the hooks read live. The build whose page was opened last asks for
+ *   the copies (`hand-over.ts`), and the holding tab then asks its hub to
+ *   let go (`holder-yield`): the hub does once no write waits or runs, and
+ *   tells every tab, so those waiting for the lock step behind the asking one. A tab whose transport version isn't this
  *   hub's is told `ended: "other-build"` and keeps live queries.
  * - **Instant writes** run in the holder's copy as the
  *   session's person and wait in the object's link,
@@ -66,6 +69,9 @@ import { TokenSource, type TokenClock } from "./session-tokens.js";
 const TOKEN_ASK_MS = 15_000;
 /** A tab that hasn't answered by now may be frozen: the next one is asked too, and the first answer is taken. */
 const TOKEN_HEDGE_MS = 1_500;
+
+/** How long a tab's ask to let go holds without being repeated: longer than an asking tab's longest wait between asks. */
+const YIELD_ASK_MS = 2 * 60_000;
 
 /** What the application supplies: its names, socket protocol, addresses and what its tokens say. */
 export type HubApp<Caller> = {
@@ -145,6 +151,8 @@ type Tab = {
 /** `saved`: whether it ever kept saved copies, which a later "view as" (`mode` then `memory`) leaves on the disk. */
 type Session = { person: string; mode: CopyMode; saved: boolean };
 type Holder = HolderHandle & { client: RpcClient; tab: Tab; label: string; saved: boolean; fallback: string | null };
+/** A holder asked to let go at the hub's next idle moment. */
+type Yield = { label: string; until: number; trying: boolean };
 type TokenAnswer = { resolve(token: string | null): void; reject(error: Error): void; tab: Tab };
 
 /** The migration count in a schema version (`syncSchemaVersion`: `<count>.<hash>`), or null. */
@@ -170,6 +178,9 @@ export class SyncHub<Caller> {
   #hellos = 0;
   #reloading = false;
   #holderWork: Promise<void> = Promise.resolve();
+  #yield: Yield | null = null;
+  /** Writes tabs asked for that a copy or a link hasn't taken yet. */
+  #writesRunning = 0;
   /** The lock that says this hub lives, once held, and what lets it go. */
   #lock: string | null = null;
   #letGo: (() => void) | null = null;
@@ -245,6 +256,8 @@ export class SyncHub<Caller> {
       case "holder-release":
         if (this.#holder?.tab === tab && this.#holder.label === message.generation) this.#holderLost();
         return this.#post(tab, { t: "holder-released", generation: message.generation });
+      case "holder-yield":
+        return this.#askedToYield(tab, message.generation);
       case "call": {
         const link = this.#links.get(objectKeyOf(message.object));
         if (!link) return this.#post(tab, { t: "answer", id: message.id, error: "The object isn't open" });
@@ -252,7 +265,7 @@ export class SyncHub<Caller> {
           message.op === "query"
             ? this.#caller().then((caller) => link.query(message.method, message.args, caller))
             : message.op === "write"
-              ? this.#caller().then((caller) => link.write(message.write, caller, tab.id))
+              ? this.#runWrite(() => this.#caller().then((caller) => link.write(message.write, caller, tab.id)))
               : link.inspect();
         return void work.then(
           (value) => this.#post(tab, { t: "answer", id: message.id, value }),
@@ -261,7 +274,7 @@ export class SyncHub<Caller> {
       }
       case "resend": {
         const link = this.#links.get(objectKeyOf(message.object));
-        if (link) void this.#caller().then((caller) => link.resend(message.write, caller, tab.id));
+        if (link) void this.#runWrite(() => this.#caller().then((caller) => link.resend(message.write, caller, tab.id)));
         return;
       }
       case "forget":
@@ -545,6 +558,7 @@ export class SyncHub<Caller> {
   /** The holder (or the one still preparing) is gone: calls to it fail, and links wait for the next. */
   #holderLost() {
     this.#generation++;
+    this.#yield = null;
     const gone = new RpcError(HOLDER_GONE, "The holder tab went away");
     this.#candidate?.client.fail(gone);
     this.#candidate = null;
@@ -554,6 +568,58 @@ export class SyncHub<Caller> {
     holder.client.fail(gone);
     this.#broadcastState();
     for (const link of this.#links.values()) link.holderChanged();
+  }
+
+  /** The holding tab was asked for the copies by a tab of another build. It asks again while it is asked. */
+  #askedToYield(tab: Tab, label: string) {
+    const holder = this.#holder ?? this.#candidate;
+    // Nothing to let go: the tab holds the lock for no one.
+    if (!holder) return this.#post(tab, { t: "holder-yielded", generation: label });
+    if (holder.tab !== tab || holder.label !== label) return;
+    const until = Date.now() + YIELD_ASK_MS;
+    if (this.#yield) this.#yield.until = until;
+    else this.#yield = { label, until, trying: false };
+    this.#yieldWhenIdle();
+  }
+
+  /** No write waits for an object or runs in a copy, and no copy holds one its tab sends another way: another build's hub would take it up. */
+  get #idle(): boolean {
+    return this.#writesRunning === 0 && [...this.#links.values()].every((link) => !link.busy);
+  }
+
+  async #runWrite<T>(run: () => Promise<T>): Promise<T> {
+    this.#writesRunning++;
+    try {
+      return await run();
+    } finally {
+      this.#writesRunning--;
+      this.#yieldWhenIdle();
+    }
+  }
+
+  /** Lets the holder go if it was asked to and nothing waits; called again as each write ends. */
+  #yieldWhenIdle() {
+    const asked = this.#yield;
+    if (!asked || asked.trying || !this.#idle) return;
+    if (Date.now() > asked.until) {
+      this.#yield = null;
+      return;
+    }
+    asked.trying = true;
+    void this.#queueHolderWork(async () => {
+      const holder = this.#holder;
+      if (!holder || this.#yield !== asked) return;
+      // What the holder was sent and hasn't done (writes to forget, a delta) goes first, however long it is busy.
+      await holder.call("settle", null).catch(() => undefined);
+      if (this.#yield !== asked || !this.#idle) return;
+      this.#holderLost();
+      // Every tab: those that wait for the lock are ahead of the asking tab in its queue, and step behind.
+      for (const tab of this.#tabs) if (tab.id !== null) this.#post(tab, { t: "holder-yielded", generation: holder.label });
+    }).finally(() => {
+      asked.trying = false;
+      // A write came and went meanwhile.
+      this.#yieldWhenIdle();
+    });
   }
 
   // ---- Links ------------------------------------------------------------------
@@ -599,12 +665,14 @@ export class SyncHub<Caller> {
       writeLimits: this.#deps.writeLimits,
       savedWrites: this.#app.savedWrites,
       caller: () => this.#caller(),
+      quiet: () => this.#yieldWhenIdle(),
       stallMs: this.#deps.stallMs,
       behindMs: this.#deps.behindMs,
       online: this.#deps.online,
       tell,
       notify: (message) => {
         for (const tab of this.#tabs) if (tab.objects.has(key) && !tab.ended) this.#post(tab, message);
+        if (message.t === "writes") this.#yieldWhenIdle();
       },
       wipeCopy: async (spec) => {
         const session = this.#session;

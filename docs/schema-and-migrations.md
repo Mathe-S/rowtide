@@ -168,7 +168,8 @@ Each case, and what happens:
   URL (a hashed file name does that), tabs of the old build keep the old hub.
   The holder lock must be the same in every build, so only the hub whose tab holds it
   has replicas; in tabs of the other build, queries answer `not-ready` and
-  the host reads from the server. A tab whose `transportVersion` differs
+  the host reads from the server. The page opened last
+  [gets them for its build](./recovery.md#two-builds-open-at-once). A tab whose `transportVersion` differs
   from its hub's sees `ended: "other-build"`.
 - **Sync protocol.** A device below the server's oldest protocol gets
   `reload`. A device newer than the server gets `unavailable` and tries

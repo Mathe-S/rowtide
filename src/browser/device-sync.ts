@@ -1,6 +1,7 @@
 import type { CopyObject, Json, WireError } from "../core/index.js";
 import { watchCopy } from "./copy-watch.js";
 import { objectKeyOf } from "./endpoints.js";
+import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdCopies, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
 import type { CopyAnswer, CopyInspection, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer } from "./messages.js";
@@ -14,7 +15,7 @@ export type TabHub = { connect(port: MessagePort): void; close(): void };
 export type TabApp = {
   transportVersion: number;
   tabLockPrefix: string;
-  /** The Web Lock the holding tab keeps. */
+  /** The Web Lock the holding tab keeps; the same in every build, which also hand the copies to each other over a channel named after it. */
   holderLock: string;
   /** Where the holding tab's in-page hub listens when there is no `SharedWorker`. */
   fallbackChannel: string;
@@ -49,6 +50,9 @@ export type TabApp = {
  * - With a `SharedWorker` the hub runs there and this tab talks to it over
  *   its port; the tab also waits on the holder lock and, once it holds,
  *   starts the SQLite worker after first paint (`holder-tab.ts`).
+ * - After a deploy, the build whose page was opened last gets the copies
+ *   (`hand-over.ts`): tabs of the other build let go once no write waits,
+ *   then read `waiting`, and ask the server meanwhile.
  * - Without one, the tab that takes the holder lock runs the hub itself and
  *   owns the sockets; the other tabs read `elsewhere` (and ask the server
  *   meanwhile) until they take the lock.
@@ -91,6 +95,8 @@ export type DeviceSyncOptions = {
   workers?: { sharedWorker?: (() => SharedWorker) | null; sqliteWorker?: () => Worker };
   locks?: LockManager;
   afterFirstPaint?: () => Promise<void>;
+  /** Tests: when the page was opened, in ms since the epoch, instead of `performance.timeOrigin`. */
+  openedAt?: number;
 };
 
 export type DeviceSyncStatus =
@@ -98,7 +104,7 @@ export type DeviceSyncStatus =
   | "starting"
   /** A holder is attached: copies open and sync. */
   | "ready"
-  /** No tab holds the copies yet (one is starting its SQLite worker). */
+  /** No tab of this build holds the copies: one is starting its SQLite worker, or a tab of another build holds them. Ask the server meanwhile. */
   | "waiting"
   /** No `SharedWorker`, and another tab holds the copies: read as today. */
   | "elsewhere"
@@ -263,6 +269,11 @@ class TabSync implements DeviceSync {
   #stopped = false;
   #nextCall = 1;
   #hold: Hold | null = null;
+  /** The last hold letting go after a hand-over, for `stop` to wait on. */
+  #lettingGo: Promise<unknown> = Promise.resolve();
+  #handOver: HandOver | null = null;
+  /** This tab's SQLite worker didn't start: it neither waits for the holder lock nor asks for the copies. */
+  #cantHold = false;
   #hub: TabHub | null = null;
   #fallbackChannel: BroadcastChannel | null = null;
   #releaseTab: (() => void) | null = null;
@@ -380,7 +391,8 @@ class TabSync implements DeviceSync {
     this.#stopped = true;
     if (typeof window !== "undefined") window.removeEventListener("pagehide", this.#onPageHide);
     this.#stopWaking();
-    await this.#hold?.stop();
+    this.#handOver?.close();
+    await Promise.all([this.#hold?.stop(), this.#lettingGo]);
     this.#send({ t: "bye" });
     this.#port?.close();
     this.#port = null;
@@ -496,7 +508,21 @@ class TabSync implements DeviceSync {
     await (this.#options.afterFirstPaint ?? afterFirstPaint)();
     // A tab the hub can't talk to mustn't hold the copies the hub's own tabs wait for.
     if (this.#stopped || this.#state.status === "other-build") return;
-    this.#hold = holdCopies({
+    this.#hold = this.#holdCopies(locks);
+    // Without a shared worker each tab has a hub of its own, whatever its build.
+    if (!this.#shared) return;
+    this.#handOver = new HandOver({
+      channel: handOverChannel(this.#app.holderLock),
+      openedAt: this.#options.openedAt ?? performance.timeOrigin,
+      hub: () => this.#hubLock,
+      onAsked: () => this.#letGo(),
+    });
+    this.#handOver.announce();
+    this.#watchHandOver();
+  }
+
+  #holdCopies(locks: LockManager): Hold {
+    const hold = holdCopies({
       lock: this.#app.holderLock,
       locks,
       createWorker: this.#options.workers?.sqliteWorker ?? this.#app.createSqliteWorker,
@@ -506,13 +532,48 @@ class TabSync implements DeviceSync {
         this.#holding = holding;
         this.#update();
       },
+      onFailed: () => {
+        // One replaced meanwhile (`#queueAgain`) leaves the try to the hold that took its place.
+        if (this.#hold !== hold) return;
+        this.#cantHold = true;
+        this.#watchHandOver();
+      },
     });
+    return hold;
+  }
+
+  /** This tab asks other builds for the copies while its hub has no holder and it waits for the lock. */
+  #watchHandOver() {
+    if (this.#handOver) this.#handOver.waiting = this.#state.status === "waiting" && !this.#holding && this.#hold !== null && !this.#cantHold;
+  }
+
+  /**
+   * A later page of another build is there. The holding tab lets go once its
+   * hub is idle, and one whose worker is starting once it is asked again. A
+   * tab that waits for the lock steps behind only when its hub has no holder
+   * and none of its writes waits: until then it is next, so this build's
+   * waiting writes stay with the hub that has them if the holding tab closes.
+   */
+  #letGo() {
+    if (!this.#hold) return;
+    const { generation } = this.#hold;
+    if (generation) this.#send({ t: "holder-yield", generation });
+    else if (!this.#hold.starting && !this.#hubState?.holder && !this.#state.pendingWrites) this.#queueAgain();
+  }
+
+  /** Lets the holder lock go, or stops waiting for it, and waits for it again behind the tabs that wait now. */
+  #queueAgain() {
+    if (!this.#hold || !this.#locks || this.#stopped || this.#cantHold) return;
+    const before = this.#hold;
+    this.#hold = this.#holdCopies(this.#locks);
+    this.#lettingGo = Promise.all([this.#lettingGo, before.stop()]);
   }
 
   /** Waits on the lock the hub's shared worker holds: granted, the worker is gone, and a crashed one tells no one. */
   #watchHub(lock: string) {
     if (this.#hubLock === lock) return;
     this.#hubLock = lock;
+    this.#handOver?.hubKnown();
     const hellos = this.#hellos;
     void this.#locks
       ?.request(lock, async () => {
@@ -707,6 +768,12 @@ class TabSync implements DeviceSync {
         this.#released.get(message.generation)?.();
         this.#released.delete(message.generation);
         return;
+      case "holder-yielded": {
+        // Another generation is a newer hold of this tab's, which the hub hasn't let go.
+        const generation = this.#hold?.generation ?? null;
+        if (generation === null || generation === message.generation) this.#queueAgain();
+        return;
+      }
       case "answer": {
         const call = this.#calls.get(message.id);
         if (!call) return;
@@ -854,6 +921,7 @@ class TabSync implements DeviceSync {
       this.#hold = null;
     }
     this.#state = next;
+    this.#watchHandOver();
     for (const listener of [...this.#stateListeners]) listener(next);
   }
 }

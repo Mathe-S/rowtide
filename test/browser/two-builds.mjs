@@ -12,16 +12,17 @@ import { startServer } from "./server.mjs";
  *
  * Builds the harness twice, A and B, with different transport versions and
  * so different worker files. Serves A and opens two tabs; switches the
- * server to B (a deploy) and opens two more while A's stay; switches back to
- * A (a rollback) and opens another; then closes A's tabs, so a tab of B
- * takes the replicas over. The server keeps the other build's files, as
- * docs/recovery.md asks of a deploy.
+ * server to B (a deploy) and opens more while A's stay; switches back to A
+ * (a rollback) and opens another; deploys B again with a write of A's
+ * unanswered; then closes B's tabs. The server keeps the other build's
+ * files, as docs/recovery.md asks of a deploy.
  *
- * Asserts that no page raised an error, that every write made in any tab
- * reached the object exactly once (instant where the tab's replica took
- * it, else as a confirmed write, as an application sends one), and records
- * what a tab of the newer build sees while a tab of the older one holds the
- * replicas.
+ * Asserts that the build whose page opened last gets the replicas within
+ * five seconds while the other's tabs stay open, that those tabs then read
+ * `waiting` and use the server, that no build lets go with a write waiting,
+ * that no page raised an error, and that every write made in any tab reached
+ * the object exactly once (instant where the tab's replica took it, else as
+ * a confirmed write, as an application sends one).
  *
  * `node test/browser/two-builds.mjs [--chromium] [--webkit] [--firefox]`
  * (default: all three, one at a time). `ROWTIDE_BROWSER_PORT` picks the port.
@@ -29,6 +30,8 @@ import { startServer } from "./server.mjs";
 
 const IRIS = "iris";
 const BOARD = "shared-board";
+/** A tab opened after a deploy has replicas within this long while the older build's tabs stay open. */
+const HAND_OVER_MS = 5_000;
 const engines = enginesFrom(process.argv);
 const { results, check } = checks();
 const work = mkdtempSync(path.join(os.tmpdir(), "rowtide-two-builds-"));
@@ -83,15 +86,22 @@ async function runEngine(engine, { a, b }) {
   const state = (page) => page.evaluate(() => window.harness.state());
   const status = (page) => page.evaluate((name) => window.harness.status(name), BOARD);
   const query = (page, method, args = {}) => page.evaluate(([name, given, values]) => window.harness.query(name, given, values), [BOARD, method, args]);
-  const current = (page) =>
+  const current = (page, timeout = 15_000) =>
     page.waitForFunction(
       ([name, at]) => {
         const seen = window.harness.status(name);
-        return seen?.phase === "current" && seen.version === at;
+        return window.harness.state()?.status === "ready" && seen?.phase === "current" && seen.version === at;
       },
       [BOARD, site().version],
-      { timeout: 15_000, polling: 20 },
+      { timeout, polling: 20 },
     );
+  /** The tab's replica is another build's now: its status says so, and its reads and writes go to the server. */
+  const steppedAside = async (page) => {
+    await until(async () => (await state(page)).status === "waiting", "the other build's tab never let the replicas go", HAND_OVER_MS);
+    assert.equal((await state(page)).holding, false);
+    const read = await query(page, "cards.mine");
+    assert.deepEqual([read.local, read.reason], [false, "not-ready"]);
+  };
   /** Creates a card from `page` as an application would: instant where the replica takes it, else confirmed. */
   async function create(page, label) {
     const id = randomUUID();
@@ -100,6 +110,10 @@ async function runEngine(engine, { a, b }) {
     made.push({ id, label, path: sent.path, reason: sent.reason ?? null });
     return sent;
   }
+  const createdBy = async (page, label) => {
+    const sent = await create(page, label);
+    return sent.path === "confirmed" ? `confirmed: ${sent.reason}` : sent.path;
+  };
   const holds = (page, card) =>
     page.waitForFunction(
       async ([name, id]) => (await window.harness.query(name, "cards.get", { id })).value?.id === id,
@@ -117,84 +131,96 @@ async function runEngine(engine, { a, b }) {
       a2 = await tab(context, "a");
       await current(a2);
       assert.equal((await state(a1)).holding, true);
-      for (const page of [a1, a2]) assert.equal((await create(page, "before the deploy")).path, "instant");
+      for (const page of [a1, a2]) assert.equal(await createdBy(page, "before the deploy"), "instant");
     });
 
     let b1;
     let b2;
-    await check(engine, "a deploy: tabs of build B open while build A's stay, and what they see behind A's holder", async () => {
+    await check(engine, "a deploy: a tab of build B has replicas within five seconds while build A's tabs stay open", async () => {
       if (!a1 || !a2) throw new Error("needs the tabs above");
       server.serve([b, a]);
       b1 = await tab(context, "b");
-      b2 = await tab(context, "b");
-      // Long enough for a tab that could become current to do so.
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-      const seen = { state: await state(b1), status: await status(b1), query: await query(b1, "cards.mine") };
-      // Phase 6 changes this: today a tab of the newer build behind a holder of the older one gets no replica.
-      // Its shared worker is another file, so another hub, and the holder lock is every build's: it waits for
-      // A's tabs to close, its queries answer not-ready (the host asks the server) and its writes go confirmed.
-      assert.equal(seen.state.status, "waiting", JSON.stringify(seen));
-      assert.equal(seen.state.holding, false);
-      assert.equal(seen.status.phase, "waiting", JSON.stringify(seen));
-      assert.deepEqual([seen.query.local, seen.query.reason], [false, "not-ready"]);
-      for (const page of [b1, b2]) {
-        const sent = await create(page, "a newer tab behind an older holder");
-        // Phase 6 changes this.
-        assert.deepEqual([sent.path, sent.reason], ["confirmed", "not-ready"]);
+      const at = Date.now();
+      await current(b1, HAND_OVER_MS);
+      const took = Date.now() - at;
+      assert.equal((await state(b1)).holding, true);
+      assert.equal((await state(b1)).saved, true, "the newer tab holds the replicas in memory");
+      for (const card of made) await holds(b1, card.id);
+      for (const page of [a1, a2]) {
+        await steppedAside(page);
+        assert.equal(await createdBy(page, "an older tab after the deploy"), "confirmed: not-ready");
       }
-      // The older tabs stay current and keep writing instantly; they hear the newer tabs' confirmed writes.
-      for (const page of [a1, a2]) assert.equal((await create(page, "an older tab after the deploy")).path, "instant");
-      for (const card of made) await holds(a2, card.id);
-      return `the newer tab: ${seen.state.status}, replica ${seen.status.phase}, queries ${seen.query.reason}`;
+      b2 = await tab(context, "b");
+      await current(b2);
+      for (const page of [b1, b2]) assert.equal(await createdBy(page, "a newer tab"), "instant");
+      for (const card of made) await holds(b2, card.id);
+      return `after ${took} ms`;
+    });
+
+    await check(engine, "the older tabs don't take the replicas back", async () => {
+      if (!b1 || !b2) throw new Error("needs the tabs above");
+      const before = (await b1.evaluate((name) => window.harness.statuses(name), BOARD)).length;
+      await a1.bringToFront();
+      // Longer than a tab's first asks for the replicas.
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      assert.equal((await state(b1)).holding, true);
+      const after = await b1.evaluate((name) => window.harness.statuses(name), BOARD);
+      assert.deepEqual(after.slice(before).filter((seen) => seen.phase === "waiting"), []);
+      for (const page of [a1, a2]) await steppedAside(page);
     });
 
     let a3;
-    await check(engine, "a rollback: a tab of build A opens while both builds' tabs stay", async () => {
-      if (!a1 || !b1) throw new Error("needs the tabs above");
+    await check(engine, "a rollback: a tab of build A opened now takes the replicas from build B's tabs", async () => {
+      if (!b1 || !b2) throw new Error("needs the tabs above");
       server.serve([a, b]);
       a3 = await tab(context, "a");
-      // It joins A's hub, whose holder is still A's tab.
-      await current(a3);
-      assert.equal((await create(a3, "after the rollback")).path, "instant");
-      assert.equal((await status(b1)).phase, "waiting", "the newer tab got a replica behind the older holder"); // Phase 6 changes this
-      assert.equal((await create(b1, "a newer tab after the rollback")).path, "confirmed"); // Phase 6 changes this
+      await current(a3, HAND_OVER_MS);
+      // It joins A's hub, so A's older tabs have replicas again.
+      for (const page of [a1, a2]) await current(page);
+      for (const page of [b1, b2]) await steppedAside(page);
+      assert.equal(await createdBy(a3, "after the rollback"), "instant");
+      assert.equal(await createdBy(b1, "a newer tab after the rollback"), "confirmed: not-ready");
       for (const card of made) await holds(a3, card.id);
     });
 
-    await check(engine, "build A's tabs close: a tab of build B takes the replicas over and catches up", async () => {
-      if (!a1 || !a2 || !a3 || !b1 || !b2) throw new Error("needs the tabs above");
+    let b3;
+    await check(engine, "a write waits for its answer: build A lets go only after it, and a tab of build B asks the server meanwhile", async () => {
+      if (!a3) throw new Error("needs the tabs above");
       site().holdMutations = true;
-      // A write the object holds unanswered when A's last tab closes: the replica's file keeps it for the next holder.
-      assert.equal((await create(a1, "left waiting by build A")).path, "instant");
+      assert.equal(await createdBy(a1, "unanswered at the deploy"), "instant");
       await until(() => site().held.length === 1, "the object got the held write");
-      for (const page of [a1, a2, a3]) await page.close();
-      site().held.length = 0;
-      site().holdMutations = false;
-      const holder = await Promise.race([
-        b1.waitForFunction(() => window.harness.state()?.holding === true, null, { timeout: 15_000 }).then(() => b1),
-        b2.waitForFunction(() => window.harness.state()?.holding === true, null, { timeout: 15_000 }).then(() => b2),
-      ]);
-      for (const page of [b1, b2]) {
-        await until(async () => (await status(page)).phase === "current", "a tab of build B never became current", 15_000);
-        await page.waitForFunction(async (name) => (await window.harness.inspect(name)).writes.length === 0, BOARD, { timeout: 15_000 });
-      }
-      for (const page of [b1, b2]) assert.equal((await create(page, "build B holds")).path, "instant");
-      for (const card of made) for (const page of [b1, b2]) await holds(page, card.id);
-      return `${holder === b1 ? "the first" : "the second"} tab of build B took the replicas`;
+      server.serve([b, a]);
+      b3 = await tab(context, "b");
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      const seen = { state: await state(b3), status: await status(b3), query: await query(b3, "cards.mine") };
+      assert.equal(seen.state.status, "waiting", JSON.stringify(seen));
+      assert.equal(seen.status.phase, "waiting", JSON.stringify(seen));
+      assert.deepEqual([seen.query.local, seen.query.reason], [false, "not-ready"]);
+      assert.equal(await createdBy(b3, "a newer tab behind a waiting write"), "confirmed: not-ready");
+      assert.equal((await state(a1)).status, "ready", "build A let the replicas go with a write waiting");
+      site().release();
+      await current(b3, HAND_OVER_MS);
+      assert.deepEqual((await a1.evaluate(() => window.harness.settled())).at(-1), { ok: true });
+      for (const page of [a1, a2, a3]) await steppedAside(page);
+      for (const card of made) await holds(b3, card.id);
     });
 
-    await check(engine, "a rollback while build B holds: a tab of build A waits behind the newer holder", async () => {
-      if (!b1) throw new Error("needs the tabs above");
-      server.serve([a, b]);
-      const a4 = await tab(context, "a");
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-      // Phase 6 changes this: the same wait as a newer tab's, the other way round.
-      assert.equal((await status(a4)).phase, "waiting");
-      assert.equal((await state(a4)).status, "waiting");
-      const sent = await create(a4, "an older tab behind a newer holder");
-      assert.deepEqual([sent.path, sent.reason], ["confirmed", "not-ready"]); // Phase 6 changes this
-      await holds(b1, made.at(-1).id);
-      await a4.close();
+    await check(engine, "build B's tabs close: build A's take the replicas back, with the write B left waiting", async () => {
+      if (!b1 || !b2 || !b3) throw new Error("needs the tabs above");
+      site().holdMutations = true;
+      // A write the object holds unanswered when B's last tab closes: the replica's file keeps it for the next holder.
+      assert.equal(await createdBy(b3, "left waiting by build B"), "instant");
+      await until(() => site().held.length === 1, "the object got the held write");
+      for (const page of [b1, b2, b3]) await page.close();
+      site().held.length = 0;
+      site().holdMutations = false;
+      await until(() => site().cards.has(made.at(-1).id), "the write build B left waiting never reached the object");
+      for (const page of [a1, a2, a3]) {
+        await until(async () => (await status(page)).phase === "current" && (await state(page)).status === "ready", "a tab of build A never became current");
+        await page.waitForFunction(async (name) => (await window.harness.inspect(name)).writes.length === 0, BOARD, { timeout: 15_000 });
+        assert.equal(await createdBy(page, "build A holds again"), "instant");
+      }
+      for (const card of made) for (const page of [a1, a2, a3]) await holds(page, card.id);
     });
 
     await check(engine, "every write reached the object exactly once", async () => {

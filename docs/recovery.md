@@ -9,7 +9,8 @@ and where to look when a replica doesn't behave.
 
 - **A replica's status** (`CopyStatus`: `phase` and `version`), from
   `DeviceCopyHandle.subscribe` or `useCopyStatus`. The phases:
-  - `waiting`: no tab holds the replicas yet.
+  - `waiting`: no tab of this build holds the replicas: one is starting, or a
+    tab of [another build](#two-builds-open-at-once) holds them.
   - `connecting`: the holder is opening the replica, or the socket is opening.
   - `catching-up`: `sync` was sent; a snapshot or catch-up is under way.
   - `current`: caught up; deltas arrive as the server commits.
@@ -109,6 +110,33 @@ lock goes. If the files are still busy, `openStoreRetrying` retries the
 saved store six times over about five seconds (`SAVED_STORE_RETRIES_MS`),
 then falls back to memory for the worker's life.
 
+### Two builds open at once
+
+After a deploy, tabs of the old and the new build are open, each build with
+its own hub, and one tab holds the replicas for its build alone. The build
+whose page was opened last gets them: the newer one after a deploy, the
+older one after a rollback.
+
+1. A tab that joins the holder lock's queue asks the other builds' tabs for
+   the replicas, on a `BroadcastChannel` named after the lock. While its hub
+   has no holder it asks again, with a growing delay, up to about half a
+   minute.
+2. The holding tab, if its page was opened earlier, lets go once its hub has
+   no instant write waiting or running in any of its tabs. The other tabs of
+   its build go to the end of the lock's queue then.
+3. The asking build's tab takes the lock and opens the replicas from their
+   files.
+
+Tabs that let go read `waiting`, their queries and instant writes answer
+`not-ready`, and the host uses the server. They don't ask for the replicas
+back. They get the lock when the tabs that wait before them have closed, and
+their hub takes up the writes the other one had saved. A write still waiting
+in a hub that lost its holder is sent all the same, and its tab hears how it
+ended from the server's answer. A hub that restarted sends nothing until it
+has opened the replica, which may hold older writes.
+
+### A holder tab that stops answering
+
 A holder that doesn't answer a call within five seconds (`HOLDER_STALL_MS`),
 such as a tab frozen in the background, marks the replica `stalled`. Reads
 and new writes go to the server; a write the frozen holder runs late is
@@ -163,7 +191,7 @@ the server refused or that were too old to send as late outcomes. See
 | Queries answer `local: false` | `not-ready`: no snapshot yet, rows still out, no holder, or no token. `unruled`: the query read a table with no rule for the role. `history`: it read history rows. `no-method`: the device code has no such query. `unavailable`: stalled or failed. | The `reason`. The rules for each table the query reads. The replica's phase. |
 | Writes answer `not-ready` | The tab isn't `ready`, the replica has no snapshot, a snapshot is downloading, the replica is `stalled`, or no tab can give the hub a token (offline, once the last one is about to expire). | `DeviceSyncState.status` and the replica's phase. What `getToken` does without a connection. Send a confirmed write meanwhile. |
 | Writes answer `lost` | With the socket down: 1,000 writes already wait in a saved replica (`savedWrites.maxWaiting`), or, in a memory one, 200 writes or two minutes have passed. | Why the socket is down. `inspect()` shows the waiting IDs. |
-| A second tab stays `waiting` or `elsewhere` | Another tab holds the replicas. `elsewhere`: no `SharedWorker`, so only the holding tab reads replicas. A long `waiting`: the holding tab's worker is starting or failed, or a tab of another build holds them until it closes. | `useHeldTooLong(state.status, ms)`, then read from the server. |
+| A second tab stays `waiting` or `elsewhere` | Another tab holds the replicas. `elsewhere`: no `SharedWorker`, so only the holding tab reads replicas. A long `waiting`: the holding tab's worker is starting or failed, or a tab of another build holds them and [didn't let go](./limitations.md#upgrades-and-deploys). | `useHeldTooLong(state.status, ms)`, then read from the server. |
 | A write settled as `unavailable`, and its rows are on the server | The link stopped or closed, or the tab stopped, while the write waited. The server had it, or the hub sent it later. | [How a write ends](./writes.md#how-a-write-ends). |
 | A write made offline is gone, though the browser stayed open | A memory replica's object was closed for over two minutes with the write waiting: its tab heard `unavailable` and the write was dropped. | `saved` in the tab's state. Keep the handle open until its writes settle ([limits](./writes.md#limits)). |
 | A write shows up days after it was made | A saved replica sent it on a later visit, or a tab was offline that long. | `savedWrites.maxAgeMs`, and that the method is right when replayed late. |

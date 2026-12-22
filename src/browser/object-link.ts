@@ -149,6 +149,8 @@ export type LinkHost = {
   stallMs?: number;
   /** Tests: `BEHIND_READS_MS` instead. */
   behindMs?: number;
+  /** `busy` may have ended for a reason other than a write settling. */
+  quiet?(): void;
   /** Whether the device is online; `navigator.onLine` when left out. */
   online?: () => boolean;
   random?: () => number;
@@ -224,14 +226,24 @@ export class ObjectLink<Caller> {
    * `MAX_WAITING_MS` more pass.
    */
   #idleWithWrites = false;
-  /** A saved copy has opened under this link: what it saved was taken up, and from then on this link's list is the whole truth. */
-  #adopted = false;
+  /** The last copy opened saves its writes. */
+  #saves = false;
+  /** A copy has opened under this link, so its list has every write the copy saved before: a hub that restarted lacks the older ones until then. */
+  #opened = false;
   /** Writes that ended without being applied and that no tab heard of (`late`). */
   #late: LateOutcome[] = [];
   /** Refusals of writes no tab waits for, received with no copy open: recorded once one opens. */
   #heldRefusals: CopyInboxItem[] = [];
-  /** Writes a tab asked for and got no answer to: not taken up from a copy that saved them. */
-  #unanswered = new Set<string>();
+  /**
+   * Writes that ended here, or that a tab sends another way, while no copy
+   * was open to forget them: every opening takes up what the copy saved
+   * (another hub may have used it meanwhile), but for these. A copy opened
+   * in memory because the files were busy can't forget them either: they
+   * stay here for the next saved one.
+   */
+  #leaveOut = new Set<string>();
+  /** Writes let go when the holder stalled, that it may still run and that are then undone. */
+  #undoing = 0;
   /** Ended writes to clear from the copy once one is open. */
   #clearLater = new Set<string>();
   /** Called once the link closes itself for being idle. */
@@ -322,14 +334,14 @@ export class ObjectLink<Caller> {
 
   /** A tab got no answer to these writes and sends them another way: a copy that saved one must not send it too. */
   forgetUnanswered(ids: readonly string[]) {
-    for (const id of ids) if (!this.pending.has(id)) this.#unanswered.add(id);
+    for (const id of ids) if (!this.pending.has(id)) this.#leaveOut.add(id);
   }
 
   /** The copy keeps its writes on the device, however long the socket is down. With no holder, as the last copy opened did. */
   get #savesWrites(): boolean {
     if (this.#host.writeLimits) return false;
     const holder = this.#host.holder();
-    return holder ? holder.saved === true : this.#adopted;
+    return holder ? holder.saved === true : this.#saves;
   }
 
   /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew. */
@@ -400,6 +412,16 @@ export class ObjectLink<Caller> {
     this.#drive();
   }
 
+  /**
+   * Another build's hub mustn't get the copy yet: a write waits for the
+   * object or may still run in the copy, or the copy may hold one that only
+   * this link knows to leave out.
+   */
+  get busy(): boolean {
+    if (this.pending.size > 0 || this.#undoing > 0) return true;
+    return this.#leaveOut.size > 0 && !this.#copy && this.#needed && !this.#stopped && !this.#closed;
+  }
+
   /** A holder attached or went away: the copy opens again from its file under the new one. */
   holderChanged() {
     this.#copy = null;
@@ -407,8 +429,22 @@ export class ObjectLink<Caller> {
     this.#broken = false;
     if (this.#stopped || this.#closed) return;
     this.#writes.limitsChanged();
-    if (!this.#host.holder()) this.#setPhase("waiting");
+    if (!this.#host.holder()) {
+      this.#setPhase("waiting");
+      this.#settleAnswered();
+    }
     this.#drive();
+  }
+
+  /**
+   * With no holder, reads go to the object, which has the writes it
+   * answered: their tabs hear now, since another build may have the copies
+   * for long. The copy still lists them; whoever opens it next sends them
+   * again and gets the object's record of the first run.
+   */
+  #settleAnswered() {
+    if (this.#host.holder()) return;
+    this.#writes.settle(this.pending.all().flatMap((write) => (write.answeredAt === undefined ? [] : [{ id: write.id, ok: true as const }])));
   }
 
   /** Stops for good (until a tab opens it anew after `forbidden`, or the schema retry). */
@@ -546,22 +582,33 @@ export class ObjectLink<Caller> {
       const run = this.#watched(() => holder.call<CopyWriteResult>("write", { id: copy.id, write: copyWrite(pending) } satisfies WriteArgs<Caller>));
       result = await this.#unlessStalled(run);
       if (result === "stalled") {
-        void run.then(
-          (late) => late.local && this.#undoLate(holder, copy.id, write.id),
-          () => undefined,
-        );
+        this.#undoing++;
+        void run
+          .then(
+            (late) => (late.local ? this.#undoLate(holder, copy.id, write.id) : undefined),
+            () => void this.#leaveOut.add(write.id),
+          )
+          .finally(() => {
+            this.#undoing--;
+            this.#host.quiet?.();
+          });
         return { local: false, reason: "unavailable" };
       }
     } catch (error) {
-      if (this.#host.holder() !== holder || isHolderGone(error) || (error instanceof Error && error.name === "CopyGoneError"))
-        return { local: false, reason: "not-ready" };
+      const gone = this.#host.holder() !== holder || isHolderGone(error);
+      // It may have run and been saved before the holder went: the tab sends it another way.
+      if (gone) this.#leaveOut.add(write.id);
+      if (gone || (error instanceof Error && error.name === "CopyGoneError")) return { local: false, reason: "not-ready" };
       this.#problem(error);
       return { local: false, reason: "unavailable" };
     }
     if (!result.local) return { local: false, reason: result.reason };
     if ("error" in result) return { local: true, error: result.error };
     // The link closed or the holder changed while it ran: the copy's next opening undoes it.
-    if (this.#closed || this.#stopped || this.#host.holder() !== holder) return { local: false, reason: "unavailable" };
+    if (this.#closed || this.#stopped || this.#host.holder() !== holder) {
+      this.#leaveOut.add(write.id);
+      return { local: false, reason: "unavailable" };
+    }
     if (result.tables.length) this.#host.notify({ t: "changed", object: this.key, tables: result.tables, version: this.#status.version, notice: [] });
     this.#writes.keep(pending);
     return { local: true, value: result.value, now: pending.now };
@@ -595,7 +642,12 @@ export class ObjectLink<Caller> {
   #drive() {
     if (this.#closed || this.#stopped || !this.#needed || !this.#host.session()) return;
     const holder = this.#host.holder();
-    if (!holder) return this.#setPhase("waiting");
+    if (!holder) {
+      this.#setPhase("waiting");
+      // Writes this link keeps go out all the same, since another build may have the copies for long; but never ahead of older ones it doesn't know of.
+      if (this.#opened && this.pending.size && !this.#socket && !this.#connecting && !this.#retryTimer) void this.#connect();
+      return;
+    }
     // The copy opens and the socket connects side by side; `sync` goes once both are there.
     if ((!this.#copy || this.#copy.generation !== holder.generation) && !this.#opening) {
       this.#opening = true;
@@ -607,9 +659,8 @@ export class ObjectLink<Caller> {
   async #openCopy() {
     // The token's claims come first (cached after the first ask): a "view as" token moves the session to memory copies before any file opens.
     const token = await this.#host.token({}).catch(() => undefined);
-    // The first opening of a saved copy takes up the writes it saved, as the session's caller.
-    const adopt = !this.#adopted;
-    const caller = adopt && token ? ((await this.#host.caller?.().catch(() => null)) ?? null) : null;
+    // The writes the copy saved are taken up as the session's caller.
+    const caller = token ? ((await this.#host.caller?.().catch(() => null)) ?? null) : null;
     this.#opening = false;
     if (this.#closed || this.#stopped) return;
     if (token === null) return this.#host.signedOut();
@@ -625,14 +676,14 @@ export class ObjectLink<Caller> {
         object: this.spec,
         mode: session.mode,
         writes: this.pending.forCopy(),
-        adopt,
+        adopt: true,
         oldest: Date.now() - (this.#host.savedWrites?.maxAgeMs ?? CATCH_UP_WINDOW_MS),
         caller: caller as Caller | null,
       } satisfies OpenArgs<Caller>);
       if (this.#host.holder() !== holder) return;
       this.#copy = { id: opened.id, generation: holder.generation };
-      // A copy in memory shows nothing of what a saved one holds: the next saved one is still the first.
-      if (opened.saved !== false) this.#adopted = true;
+      this.#saves = opened.saved !== false;
+      this.#opened = true;
       this.#writes.limitsChanged();
       this.#takeUp(opened);
       this.#step("copy-opened");
@@ -670,7 +721,7 @@ export class ObjectLink<Caller> {
       if (!token) return this.#host.signedOut();
       this.#stepped.clear();
       this.#step("token");
-      this.#setPhase("connecting");
+      if (this.#host.holder()) this.#setPhase("connecting");
       const socket = await (this.#host.openSocket ?? this.#wire.openSocket)(this.#host.socketUrl(this.spec), this.#wire.protocols(token), {
         message: (data) => this.#receive(socket, data),
         close: (code) => this.#lost(socket, code),
@@ -833,11 +884,18 @@ export class ObjectLink<Caller> {
     const copy = this.#copy;
     if (!holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) {
       // No copy: deltas are dropped (the next holder syncs again); a refusal still settles, and the next opening leaves the write out.
+      // An answer settles too when there is no holder; one that is opening the copy confirms it there.
       // One no tab waits for is held until a copy can record it.
       const refused = answers.filter((item) => item.t === "refused");
       const waited = (id: string) => this.pending.all().some((write) => write.id === id && write.tab !== null);
       this.#heldRefusals.push(...refused.filter((item) => !waited(item.id)));
-      this.#writes.settle(refused.flatMap((item) => (waited(item.id) ? [{ id: item.id, ok: false as const, error: item.error }] : [])));
+      const heard = refused.filter((item) => waited(item.id));
+      for (const item of heard) this.#leaveOut.add(item.id);
+      this.#writes.settle(heard.map((item) => ({ id: item.id, ok: false as const, error: item.error })));
+      if (!holder) {
+        this.#writes.settle(answers.flatMap((item) => (item.t === "answered" ? [{ id: item.id, ok: true as const }] : [])));
+        this.#settleAnswered();
+      }
       return;
     }
     let result: DrainResult;
@@ -872,7 +930,9 @@ export class ObjectLink<Caller> {
       if (item.t === "refused" && !settled.has(item.id)) settled.set(item.id, { id: item.id, ok: false, error: item.error });
       if (item.t === "delta") for (const id of item.applied) if (!settled.has(id)) settled.set(id, { id, ok: true });
     }
-    this.#ended(result.ended, this.#writes.settle([...settled.values()]));
+    const heard = this.#writes.settle([...settled.values()]);
+    if (!this.#saves) for (const id of heard) if (settled.get(id)?.ok === false) this.#leaveOut.add(id);
+    this.#ended(result.ended, heard);
     if (result.status !== "applied" && this.#host.holder() === holder) await this.#sendSync(holder, copy.id);
   }
 
@@ -1060,17 +1120,18 @@ export class ObjectLink<Caller> {
   #takeUp(opened: OpenedCopy<Caller>) {
     // Older holders answer without the lists.
     const writes = opened.writes ?? [];
-    // The tab that made these got no answer and sends them another way.
-    const unanswered = writes.filter((write) => this.#unanswered.has(write.id)).map((write) => write.id);
-    this.#unanswered.clear();
-    this.#writes.adopt(unanswered.length ? writes.filter((write) => !unanswered.includes(write.id)) : writes);
-    this.#forget(unanswered);
+    // Ended here with no copy open, or sent another way by the tab that got no answer.
+    const over = writes.filter((write) => this.#leaveOut.has(write.id) && !this.pending.has(write.id)).map((write) => write.id);
+    if (this.#saves) this.#leaveOut.clear();
+    this.#writes.adopt(over.length ? writes.filter((write) => !over.includes(write.id)) : writes);
+    this.#forget(over);
     // Seen by the person, or heard by a tab, while no copy was open.
     const cleared = [...this.#clearLater];
     this.#clearLater.clear();
     this.#clearEnded(cleared);
     this.#setLate((opened.ended ?? []).filter((outcome) => !cleared.includes(outcome.id)));
     for (const item of this.#heldRefusals.splice(0)) this.#take(item);
+    this.#host.quiet?.();
   }
 
   #setLate(late: readonly LateOutcome[]) {
@@ -1083,12 +1144,17 @@ export class ObjectLink<Caller> {
   #forget(ids: readonly string[]) {
     const holder = this.#host.holder();
     const copy = this.#copy;
-    if (ids.length === 0 || !holder || !copy || copy.generation !== holder.generation) return;
+    const later = () => {
+      for (const id of ids) this.#leaveOut.add(id);
+    };
+    if (ids.length === 0) return;
+    if (!this.#saves) later();
+    if (!holder || !copy || copy.generation !== holder.generation) return later();
     void holder.call<string[]>("forget", { id: copy.id, ids: [...ids] } satisfies ForgetArgs).then(
       (tables) => {
         if (tables.length && !this.#closed && !this.#stopped) this.#host.notify({ t: "changed", object: this.key, tables, version: this.#status.version, notice: [] });
       },
-      () => undefined,
+      later,
     );
   }
 
@@ -1113,12 +1179,15 @@ export class ObjectLink<Caller> {
   }
 
   /** A write its tab sent to the object instead ran in the copy after all: it is undone there. */
-  #undoLate(holder: Holder, id: number, write: string) {
-    this.#enqueue(() =>
+  #undoLate(holder: Holder, id: number, write: string): Promise<void> {
+    // Until it is undone, and for good if the copy closes first.
+    this.#leaveOut.add(write);
+    return this.#enqueue(() =>
       this.#withCopy(async (now, copy) => {
         if (now !== holder || copy !== id) return;
         const items: CopyInboxItem[] = [{ t: "refused", id: write, error: { code: "unavailable" } }];
         const result = await holder.call<DrainResult>("drain", { id, items } satisfies DrainArgs);
+        this.#leaveOut.delete(write);
         // Its tab was told to send it another way.
         this.#clearEnded((result.ended ?? []).map((outcome) => outcome.id));
         this.#changed(result.tables, result.version, result.status === "reset" ? "catching-up" : this.#status.phase, [], false);
@@ -1209,8 +1278,9 @@ export class ObjectLink<Caller> {
     this.#host.notify({ t: "step", object: this.key, step, at: performance.timeOrigin + performance.now() });
   }
 
-  #enqueue(run: () => Promise<void>) {
+  #enqueue(run: () => Promise<void>): Promise<void> {
     this.#queue = this.#queue.then(() => this.#watched(run)).catch((error: unknown) => this.#problem(error));
+    return this.#queue;
   }
 
   /** Runs a holder call or a turn of the queue, marking the copy stalled while it takes longer than `HOLDER_STALL_MS`. */
