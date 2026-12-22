@@ -16,7 +16,9 @@ replica refuses, that the server refuses, and that are made offline.
   HTTP with a client-chosen mutation ID, as the examples' `callServer` does
   ([react.tsx](../examples/shared/browser/react.tsx)). The replica changes
   only when the commit's delta arrives. `CopyReader.reached(version)` waits
-  for the replica to show the version the server answered with.
+  for the replica to show the version the server answered with. It gives up
+  after ten seconds (`REACHED_TIMEOUT_MS`), or when the replica stops
+  syncing.
 - **Instant.** `DeviceCopyHandle.write` (or `useCopyWrite`) runs the method in
   the replica at once, then the hub sends it to the server as `mut` and keeps
   it until the server settles it. Screens show the result immediately.
@@ -35,28 +37,34 @@ sends a confirmed write.
 - The tab's sync state is `ready`, a holder is attached, the replica has its
   first snapshot, no snapshot is downloading, and the replica is not
   `stalled` or stopped. Otherwise `not-ready`.
-- The link is not past the drop limits. Otherwise `lost`.
+- The hub has the session's token, or a tab gives it one: the write runs as
+  the person it names. Otherwise `not-ready`. This holds offline too: the
+  hub reuses a token with more than 90 seconds left
+  (`REUSE_TOKEN_WHILE_LEFT_MS`) and then asks `getToken` again, so a
+  `getToken` that fails without a connection ends instant writes there.
+- The link is not past [the drop limits](#limits). Otherwise `lost`.
 - The method ran without an unexpected throw. A throw that `refusal` doesn't
-  map to a wire error is `unavailable`. So is a write to a BLOB column, which
-  the undo log can't record.
+  map to a wire error is `unavailable`. So is a change to, or the removal
+  of, a row that holds a BLOB: the undo log can't record the old value.
 
 ## Running a write in the replica
 
 `CopyWrites.write` runs each write in its own transaction, inside a
-savepoint. While it runs, triggers on every table record how to take it back
-in the replica's `_undo` table: one entry per changed row, with the row as
-it was. A write that is refused or can't run is rolled back to the savepoint
-and leaves nothing behind. A write that ran joins the list of waiting writes.
+savepoint. While it runs, triggers on every table with a primary key record
+how to take it back in the replica's `_undo` table: one entry per change to
+a row, with the row as it was. A write that is refused or can't run is
+rolled back to the savepoint and leaves nothing behind. A write that ran
+joins the list of waiting writes.
 
 The undo log lives in the replica file and is written in the write's own
 transaction. A worker that dies with writes waiting leaves a replica that
-knows them. The next holder undoes those entries and runs the hub's waiting
+knows them. The next holder undoes those entries and runs the waiting
 writes again before anything reads the replica.
 
 ## Rebase: `drain`
 
-Everything that waits for a replica (deltas, `visible` lists, the server's
-answers and refusals) goes into one `drain` call, in one transaction:
+What waits for a replica (deltas, `visible` lists, the server's answers and
+refusals) goes into one `drain` call, in one transaction:
 
 1. Undo every waiting write, newest first.
 2. Apply the server's messages in order.
@@ -66,10 +74,14 @@ answers and refusals) goes into one `drain` call, in one transaction:
    `now`.
 5. Commit. Tabs hear about the change once, after the commit.
 
-When the messages are only deltas that confirm the oldest waiting writes in
-order, and the rows they carry already equal the replica's, nothing is
-undone or rerun: those writes' undo entries are dropped and the version moves
-("confirmed in place").
+Nothing is undone or rerun when the messages only confirm what the replica
+already shows: deltas that confirm the oldest waiting writes in order, whose
+rows equal the replica's, cover every row those writes changed and touch
+none that a later write changed. Those writes' undo entries are dropped and
+the version moves ("confirmed in place").
+
+A snapshot is applied on its own. It replaces the rows, so the undo log is
+emptied, and the waiting writes run again over it in the same transaction.
 
 A write that no longer runs after a rebase (a delta removed its row) stays
 listed with no effect until the server answers it. Each undo step must change
@@ -81,46 +93,62 @@ the snapshot.
 
 Each instant write gets an ID from the tab (`crypto.randomUUID()`) and a
 `now` from the device clock, corrected by the offset learned from the
-server's `authOk`. Both stay the same on every run and every send.
+server's `authOk` once one has arrived. Both stay the same on every run and
+every send.
 
-On the server the host makes a repeated ID harmless:
+The hub sends a write again on each new socket until it is settled. On the
+server the host makes a repeated ID harmless:
 
+<!-- excerpt: examples/excerpts/worker/writes.ts#writes-receipt -->
 ```ts
-import { raiseVersion, readReceipt, recordReceipt } from "@rowtide/sync/cloudflare";
+import { raiseVersion, readReceipt, RECEIPT_KEEP_MS, recordReceipt, syncState, writeTooOld } from "@rowtide/sync/cloudflare";
 
 const recorded = readReceipt(sql, caller.identity, id);
-if (recorded) return { ok: true, value: recorded.value };
+if (recorded) return { ok: true, value: recorded.value, version: syncState(sql).version };
+// No receipt, but old enough that one may have been dropped: it may have run.
+if (writeTooOld(deviceNow, Date.now(), RECEIPT_KEEP_MS)) throw new Refusal("conflict");
 const { version, value } = ctx.storage.transactionSync(() => {
   const version = raiseVersion(sql, Date.now());
   const value = method.run(context, args);
   // Inside the write's transaction: a failure rolls back with the write.
-  recordReceipt(sql, caller.identity, id, value, version, Date.now(), RECEIPT_MS);
+  recordReceipt(sql, caller.identity, id, value, version, Date.now(), RECEIPT_KEEP_MS);
   return { version, value };
 });
-socketSync.afterCommit(written, version, changedTables);
+// After the commit, before the answer.
+socketSync.afterCommit(tables.written, version, tables.changed);
+return { ok: true, value, version };
 ```
 
 This is a shortened form of the examples'
-[`#mutate`](../examples/shared/sync-object.ts).
+[`#mutate`](../examples/shared/sync-object.ts). A write runs once as long as
+all of this holds:
 
-- Receipts are per caller. Pass the verified identity, so another person's
-  write under the same ID is their own.
-- `recordReceipt` drops a few receipts older than `keepMs` each time. The
-  receipt answers retries for as long as you keep it. Keep it at least as
-  long as a device may send a write it saved: `RECEIPT_KEEP_MS`, seven
-  days, matches the client's default (`savedWrites.maxAgeMs`). If you set
-  one, set the other.
-- Before reading the receipt, refuse a write made longer ago than you keep
-  receipts: `if (writeTooOld(deviceNow, Date.now(), RECEIPT_MS)) throw
-  refusal`. Its receipt may be gone, so running it could run it a second
-  time. The examples refuse it with `conflict`.
+- **The receipt is recorded in the write's own transaction**, so there is
+  never one without the other.
+- **Receipts are kept at least as long as a device may send a saved write.**
+  `recordReceipt` drops up to 20 receipts older than `keepMs` each time it
+  is called. `RECEIPT_KEEP_MS`, seven days, matches the client's default
+  (`savedWrites.maxAgeMs`). If you set one, set the other.
+- **A write with no receipt that was made longer ago than that is refused**
+  (`writeTooOld`), not run: it may have run already and its receipt be gone.
+  The client's own limit doesn't replace this check
+  ([below](#writes-that-outlive-the-browser)). The examples refuse with
+  `conflict`. The check goes by the device's time, so a clock that runs
+  ahead makes a write look newer than it is. A write sent without a time, as
+  the examples' confirmed writes are, passes it.
+
+Receipts are per caller. Pass the verified identity, so another person's
+write under the same ID is their own. Confirmed writes use the same receipts
+when the host sends a mutation ID with them, as the examples do.
+
+A device learns that a write was committed in one of two ways:
+
 - A delta's `applied` lists the caller's mutation IDs committed in its
   version range, among receipts recorded in the last hour
-  (`APPLIED_WINDOW_MS`). A device that comes back later sends its writes
-  again, the receipts answer them, and the answer's `version` confirms each
-  write once the replica reaches it.
-- Confirmed writes use the same receipts when the host sends a mutation ID
-  with them, as the examples do.
+  (`APPLIED_WINDOW_MS`).
+- The server's answer, from the write or from its receipt. Its `version`
+  confirms the write once the replica reaches it. A device that comes back
+  after more than an hour hears this way.
 
 ## How a write ends
 
@@ -136,16 +164,24 @@ This is a shortened form of the examples'
 
 - `{ ok: true }`: a delta's `applied` listed the write, or the server
   answered it and the replica reached that version.
-- `{ ok: false, error }`: the server refused it (`error` with its ID). The
-  rebase has undone it in the replica.
-- `{ ok: false, error }` with `forbidden` or `unavailable`: the link stopped
-  or closed with the write still waiting, or the tab stopped. The server may
-  still have run a write it was sent. The replica forgets a write whose tab
-  heard this, so it is never sent again.
+- `{ ok: false, error }`: the server refused it, with the server's error.
+  The rebase has undone it in the replica.
+- `{ ok: false, error }` with `forbidden` or `unavailable`: the write was
+  still waiting when the object stopped syncing (no access any more, a
+  schema mismatch, `reload`, the session ended) or was
+  [closed for being idle](#limits). An open replica forgets the write, so it
+  is not sent again. The server may already have run it, if it was sent.
+- `{ ok: false, error }` with `unavailable` after `DeviceSync.stop()`: only
+  this tab stopped waiting. The hub still holds the write and sends it, or
+  the replica's file keeps it for the next visit.
 
-`write` answers `unavailable` when the hub went before it could answer. The
-replica may already have saved the write; the tab tells the next hub to
-drop it, because the caller now sends it another way.
+So read `unavailable` as "not known", not as "not written".
+
+`write` itself answers `local: false` with `unavailable` when the hub went,
+or the holder stopped answering, before the outcome was known. The caller
+sends the write another way, so it must not also go out from the replica:
+the tab tells the next hub to drop it, and a write that a frozen holder runs
+late is undone.
 
 ## Writes that outlive the browser
 
@@ -160,7 +196,8 @@ internal tables:
 - `_pending_ended`: writes that ended without being applied.
 
 When every tab closes, or the browser crashes, the writes stay in the file.
-The next time a tab opens that object:
+They are not sent while no tab is open. The next time a tab opens that
+object:
 
 1. The holder opens the replica, undoes what the undo log holds and runs
    the saved writes again in order, as the session's current caller, before
@@ -171,9 +208,13 @@ The next time a tab opens that object:
    once. Its answer's `version` confirms the write once the replica reaches
    it.
 
-A saved write older than `savedWrites.maxAgeMs` (seven days unless the host
-says otherwise) is not sent: it is undone and recorded as `expired`.
+At step 1, a saved write older than `savedWrites.maxAgeMs` (seven days
+unless the host says otherwise) is not sent: it is undone and recorded as
+`expired`. That is the only time the client checks a write's age. A tab that
+stays open and offline for longer still sends its writes when the socket
+returns, and the server's `writeTooOld` refuses them.
 
+<!-- excerpt: examples/excerpts/browser/writes.tsx#writes-limits -->
 ```ts
 const app: HubApp<Caller> = {
   // …
@@ -183,19 +224,36 @@ const app: HubApp<Caller> = {
 
 ### Late outcomes
 
-A write taken up from the file has no tab waiting for its `settled`. If the
+A write whose tab has closed has nobody waiting for its `settled`. If the
 server refuses it, or it expired, the replica keeps a record until the
 person has seen it:
 
+<!-- excerpt: examples/excerpts/browser/writes.tsx#writes-late -->
 ```tsx
 import { useLateOutcomes } from "@rowtide/sync/react";
 
-const late = useLateOutcomes(handle); // a DeviceCopyHandle, or null
-// late.outcomes: { id, method, madeAt, endedAt, outcome: "refused" | "expired", error? }[]
-// late.clear(ids?) once the person has seen them
+export function LateWrites({ handle }: { handle: DeviceCopyHandle | null }) {
+  const { outcomes, clear } = useLateOutcomes(handle);
+  if (outcomes.length === 0) return null;
+  return (
+    <section>
+      {outcomes.map(({ id, method, madeAt, outcome, error }) => (
+        <p key={id}>
+          {method} from {new Date(madeAt).toLocaleString()} {outcome === "expired" ? "was too old to send." : `was refused: ${error?.code}.`}
+        </p>
+      ))}
+      <button type="button" onClick={() => clear()}>
+        OK
+      </button>
+    </section>
+  );
+}
 ```
 
-Without React, `handle.lateOutcomes`, `handle.onLateOutcomes(listener)` and
+Each outcome has the write's `id` and `method`, `madeAt`, `endedAt`,
+`outcome` (`refused` or `expired`) and, for a refusal, the server's `error`.
+`clear(ids)` forgets those, `clear()` all of them. Without React,
+`handle.lateOutcomes`, `handle.onLateOutcomes(listener)` and
 `handle.clearLateOutcomes(ids?)` are the same thing. A refused write whose
 tab did hear `settled` is not listed. The replica keeps the newest 200
 records (`MAX_ENDED_WRITES`).
@@ -204,20 +262,27 @@ A confirmed write leaves no record: the person sees its rows.
 
 ### What does not survive
 
-- **Memory replicas.** Where the browser refuses the private file system,
-  and in memory mode, nothing is saved (`saved: false`).
-- **Sign-out** deletes the replica and the writes in it. Warn first:
-  `state.pendingWrites` counts them.
-- **30 days unused** (`unusedMs`) deletes the replica, as before.
-- **A schema change** rebuilds the replica from a snapshot; its saved
-  writes and records are carried into the new one and run over the snapshot.
+- **Memory replicas** (`saved: false`). Nothing is saved in memory mode,
+  where the browser refuses the private file system, or where the saved
+  files stayed busy.
+- **A private window.** WebKit refuses the private file system there.
+  Chromium and Firefox save the replica, but only until the private session
+  ends.
+- **Sign-out**, or another person signing in, deletes the person's replicas
+  and the writes in them. Warn first: `state.pendingWrites` counts the
+  waiting writes of the objects the tab has open.
+- **Losing access.** When the server answers `forbidden`, the replica is
+  deleted with its waiting writes and its late outcomes.
+- **A file the browser evicted or that can't be read.** The replica is built
+  again from a snapshot, without them.
+- **`unusedMs` without use** deletes the replica (30 days in the examples).
 - **An older build.** A page running 0.1 treats a 0.2 replica as unreadable
   and rebuilds it, without its saved writes. This happens while pages of
   both versions are open after a deploy, and after rolling back.
 
-On `lost`, the write was neither run nor kept. The `InstantWrite` type says
-the tab sends it as a confirmed write instead; the examples refuse it and
-say the connection has been down too long.
+A schema change does keep them: the replica is built again, its saved writes
+and records are carried into the new file, and the writes run over the new
+snapshot.
 
 ## Ordering across a reconnect
 
@@ -225,41 +290,56 @@ say the connection has been down too long.
 
 - A new write goes out at once only when every older one has gone out on the
   current socket. Otherwise it waits.
-- On a new socket the link sends `sync` first, then every waiting write again
-  under its first ID, in order, before any newer write.
-- The server sends a commit's deltas before the writer's `mutResult`, so the
-  replica sees a write's rows before its answer.
+- On a new socket the link sends `sync` from the open replica first, then
+  every waiting write again under its first ID, in order, before any newer
+  write.
+- The server sends a commit's deltas before the writer's `mutResult`, as
+  long as the host calls `afterCommit` before it answers. The replica then
+  sees a write's rows before its answer.
 
 ## Limits
 
 - **A saved replica.** Waiting writes are in the file
   ([above](#writes-that-outlive-the-browser)). There is no time limit while
-  the socket is down. Past `savedWrites.maxWaiting` waiting writes (1,000,
-  `DEFAULT_SAVED_WAITING_WRITES`) the link is `lost` and new writes answer
-  `lost`.
+  the socket is down and a tab has the object open. Once
+  `savedWrites.maxWaiting` writes wait (1,000,
+  `DEFAULT_SAVED_WAITING_WRITES`) and the socket is down, the next write
+  makes the link `lost`.
 - **A memory replica.** Waiting writes live in the hub (the shared worker,
   or the holding tab where there is no `SharedWorker`) and in the tab that
   made them. Closing the last tab loses them: `useLeaveWarning` with
-  `state.pendingWrites` and `state.lastTab` warns first. Past 200 waiting
-  writes (`MAX_WAITING_WRITES`), or two minutes (`MAX_WAITING_MS`) after
-  the first write that couldn't go out, the link is `lost`.
-- **`lost`** clears once the waiting writes have gone out on a new socket.
+  `state.pendingWrites` and `state.lastTab` warns first. With the
+  socket down, the link is `lost` once 200 writes wait
+  (`MAX_WAITING_WRITES`) and another is made, or two minutes
+  (`MAX_WAITING_MS`) after the first write that couldn't go out or after the
+  socket dropped with writes waiting.
+- **`lost`** means new writes answer `lost`: they are neither run nor kept.
+  Those already waiting stay, and `lost` clears once they have gone out on a
+  new socket. The `InstantWrite` type says the tab sends a `lost` write as a
+  confirmed write instead; the examples refuse it and say the connection has
+  been down too long.
 - **A restarted hub.** A tab keeps its own writes until they settle and
   sends them again to a hub that restarted.
-- **Idle links.** When the last tab closes an object, its socket closes after
-  10 seconds (`IDLE_CLOSE_MS`). With writes still waiting it stays until they
-  settle, pass the drop limits, or two more minutes pass. A saved replica
-  keeps what is still waiting then, for the next time the object opens.
+- **Closing an object.** When the last tab closes an object, its socket
+  closes after 10 seconds (`IDLE_CLOSE_MS`). With writes still waiting the
+  link stays, and keeps trying to send them, until they settle, it is
+  `lost`, or two more minutes pass. Then it closes:
+  - A write whose tab has gone stays in a saved replica's file, for the next
+    time the object opens.
+  - A write whose tab is still there settles as `unavailable` and is
+    dropped, from a saved replica too. In an application that closes an
+    object's handle when the person moves to another screen, keep the handle
+    open until its writes have settled.
 
 ## Transaction boundaries
 
 - One object is one Durable Object, and one write is one of its
   transactions. No transaction spans two objects. A change to two objects is
   two writes, each confirmed or refused on its own.
-- On the server Rowtide never opens a transaction. The host opens it, raises
-  the version (`raiseVersion`, or `writesRuledTable` then `raiseVersion`),
-  runs the method, records the receipt inside it, and calls `afterCommit`
-  after it commits and before it answers the writer.
+- On the server Rowtide never opens a write's transaction. The host opens
+  it, raises the version (`raiseVersion`, or `writesRuledTable` then
+  `raiseVersion`), runs the method, records the receipt inside it, and calls
+  `afterCommit` after it commits and before it answers the writer.
 - In the replica, `CopyRunner.write` runs in whatever transaction the caller
   opened and never commits or rolls back itself.
 
@@ -273,8 +353,9 @@ give the same rows:
   `add` takes the note's `id` from `args`, so the replica's row and the
   server's are the same row.
 - Read time from the context's `now`, never from `Date.now()`. The examples
-  pass the device's corrected `now` to the server for instant writes when the
-  clock is within two minutes of the server's.
+  pass the device's corrected `now` to the server for instant writes when it
+  is within two minutes of the server's clock, and the server's own time
+  otherwise.
 - Don't use random values or anything outside the database.
 - Check access inside the method with the caller. The server's check is the
   one that counts.
@@ -295,6 +376,7 @@ instant method against that:
 - The server uses its own clock once the device's `now` is no longer
   believable (the examples allow two minutes), so a row's time may differ
   from what the replica showed. The rebase takes the server's.
-- A lower `maxAgeMs` is the blunt tool for methods that can't be made safe.
+- A lower `maxAgeMs`, with receipts and `writeTooOld` to match, is the blunt
+  tool for methods that can't be made safe.
 - After replay, the server's commit order decides. Two people editing one
   row end with whichever write the server committed last.
