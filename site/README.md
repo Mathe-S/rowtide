@@ -1,0 +1,48 @@
+# rowtide.dev
+
+The landing page: static files in [public/](public/), served by Cloudflare
+with no Worker code and no build step. Nothing here is in the npm package.
+
+- [index.html](public/index.html) holds every word. The page can be read
+  without JavaScript or WebGL 2: `body.flat` in
+  [style.css](public/style.css) is that version.
+- [scene.js](public/scene.js) draws the picture and
+  [shaders.js](public/shaders.js) is what runs on the graphics card. The
+  place on the page is a position in a story (`storyAt`), and the camera
+  and the tables follow it.
+- [main.js](public/main.js) starts the scene and runs the buttons.
+- [_headers](public/_headers) allows only the site's own files, so scripts,
+  styles and fonts from elsewhere, and inline ones, don't load.
+
+## Change it
+
+```sh
+node site/check.mjs --chromium --webkit --firefox
+```
+
+The check compares the install command, the version, the links and the code
+on the page with this repository, then opens the page in each browser.
+`--shots <dir>` keeps pictures of it. A new minor version, or a change to an
+example the page shows, fails it until the page says the same.
+
+After changing the first screen or the icon, make the sharing pictures again:
+
+```sh
+node site/share.mjs
+```
+
+## Look at it and deploy it
+
+```sh
+pnpm dlx wrangler@4.160.0 dev --config site/wrangler.jsonc
+```
+
+```sh
+pnpm dlx wrangler@4.160.0 deploy --config site/wrangler.jsonc
+```
+
+The deploy puts it on rowtide.dev at once. It needs the Cloudflare account
+that holds the domain.
+
+The fonts are Geist and Geist Mono, under the
+[SIL Open Font License](public/fonts/OFL.txt).
