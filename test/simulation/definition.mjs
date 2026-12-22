@@ -1,6 +1,7 @@
-import { eq } from "drizzle-orm";
-import { Refusal, schemaVersionOf } from "../../examples/shared/define";
-import { cards, cardsDefinition, roleOf } from "../workers/definitions.mjs";
+import { own } from "@rowtide/sync/core";
+import { eq, inArray } from "drizzle-orm";
+import { all, defineSync, notSent, Refusal, schemaVersionOf, visibility } from "../../examples/shared/define";
+import { cardComments, cards, cardsDefinition, cardsSchema, cardTags, roleOf } from "../workers/definitions.mjs";
 
 /**
  * What the simulated people work on: the Workers tests' cards (scoped rows,
@@ -41,8 +42,32 @@ const allowed = (ctx, args) => {
   if (args.refuse) throw new Refusal("conflict");
 };
 
+/** The Workers tests' rules, but a card written lists the tags of its owner alone. */
+const sync = defineSync(cardsSchema, {
+  roles: ["editor", "reader"],
+  roleOf,
+  tables: {
+    members: notSent("roles come from it"),
+    notes: notSent("no one writes it"),
+    cards: visibility(cards, {
+      roles: { editor: { rows: all }, reader: { rows: all, scoped: true, columns: ["id", "owner", "body", "archived"] } },
+      scope: { column: cards.owner, is: "identity" },
+      history: () => eq(cards.archived, true),
+    }),
+    cardTags: visibility(cardTags, {
+      roles: {
+        editor: { rows: all },
+        reader: { rows: (caller, db) => inArray(cardTags.cardId, db.select({ id: cards.id }).from(cards).where(eq(cards.owner, caller.identity))) },
+      },
+      dependsOn: [own(cards)],
+    }),
+    cardComments: visibility(cardComments, { roles: { editor: { rows: all } } }),
+  },
+});
+
 export const definition = {
   ...cardsDefinition,
+  sync,
   methods: {
     ...cardsDefinition.methods,
     /** Adds to what is there, so a write that ran twice, or over the wrong row, can be read off it. */

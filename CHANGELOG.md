@@ -4,6 +4,24 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## 0.2.0-beta.3
+
+One fix, in the server. The sync protocol, the replica format and the API
+are the same; server and page may be deployed in any order.
+
+- **A device could keep or miss rows for good while it said it was
+  current.** It took a catch-up of over 500 rows, a table that needs a list of
+  IDs after it (its rule has a `dependsOn`, or a condition for the role), and
+  a connection or browser that closed between the changes and
+  that list. The device had saved a version it hadn't fully received, and
+  the list was never sent again. A catch-up now moves the version once, at
+  its end, so a device that loses the end asks for all of it again.
+
+  A replica that is already wrong stays so until the row is written again or
+  its table is listed. To have every device compare its rows once, give your
+  rules a new `revision`
+  ([how](docs/schema-and-migrations.md#changing-a-rule)).
+
 ## 0.2.0-beta.2
 
 Stated sizes for what is sent, and ways to see what a replica does

@@ -101,6 +101,16 @@ describe("snapshot", () => {
     store.close();
   });
 
+  it("asks for a catch-up in several deltas from its beginning when the list after it never came", async () => {
+    applied(copy.applySnapshot(snapshot(3, [["a", null, "house", 0]])));
+    // Only the last delta moves the version, and the lists about all of them follow it.
+    applied(copy.applyDelta(delta(3, 3, [upsert("cards", READER_CARD_COLUMNS, [["b", null, "sun", 0]])])));
+    applied(copy.applyDelta(delta(3, 9, [])));
+    expect(copy.version).toBe(9);
+    await reopen();
+    expect(copy.syncMessage()).toMatchObject({ version: 3 });
+  });
+
   it("empties every table, listed or not, when the label names another role", () => {
     copy.applySnapshot(snapshot(3, [["a", null, "house", 0]]));
     copy.db.exec("INSERT INTO card_comments (id, card_id, body) VALUES (1, 'a', 'nice')");
