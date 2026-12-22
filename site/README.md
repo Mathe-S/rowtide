@@ -46,5 +46,12 @@ pnpm dlx wrangler@4.160.0 deploy --config site/wrangler.jsonc
 The deploy puts it on rowtide.dev at once. It needs the Cloudflare account
 that holds the domain.
 
+www.rowtide.dev is a Worker of its own, [www/](www/worker.js), that redirects
+to rowtide.dev. It needs a deploy only when it changes:
+
+```sh
+pnpm dlx wrangler@4.160.0 deploy --config site/www/wrangler.jsonc
+```
+
 The fonts are Geist and Geist Mono, under the
 [SIL Open Font License](public/fonts/OFL.txt).

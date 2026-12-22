@@ -1,0 +1,9 @@
+{
+  // www.rowtide.dev: a redirect to rowtide.dev. The site itself is ../wrangler.jsonc.
+  "name": "rowtide-www",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-01",
+  "routes": [{ "pattern": "www.rowtide.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}
