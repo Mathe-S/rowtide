@@ -24,10 +24,10 @@ to 8.
   socket opened, before the server had said which schema it has, so
   one of the old form could run against the new methods. They now wait for the
   answer to `sync`: one round trip more after a reconnect, for writes that
-  waited.
+  waited. 0.2.0-beta.4 does this for a server older than the page alone.
 - **A replica is built again for a new schema in one transaction.** The old
   file was deleted first, so a full disk or a crash in that moment lost the
-  writes in it. 0.2 has this fault too.
+  writes in it. Fixed in 0.2.0-beta.4 too.
 - **Offline goes on past the token**, for the same person and up to
   `HubApp.offlineMs` (seven days), in saved replicas
   ([the rules](docs/writes.md#offline-past-the-token)).
@@ -73,6 +73,30 @@ may follow in the next alphas.
   `transportVersion`.
 - Reserved for parts of an object: the messages `follow` and `followed`, and
   `scopes` in `sync`. Every server refuses them for now.
+
+## 0.2.0-beta.4
+
+Two fixes in the browser, for writes that wait while you deploy another
+schema. The sync protocol, the replica format and the API are the same; server
+and page may be deployed in any order.
+
+- **A disk that failed at the wrong moment could lose waiting writes.** A
+  replica of another schema version was deleted before the new one was built,
+  and its saved writes were in memory alone until then. A full disk, or a tab
+  that closed in that moment, lost them without a word. With writes in it, the
+  replica is now replaced in its own file and in one transaction: until that is
+  done, the old one is there, and the next opening tries again.
+- **A new page sent its waiting writes to a server the deploy hadn't reached.**
+  They went out as soon as a socket opened. A server of the older release
+  could refuse a method it didn't know, or run one that has since changed. They
+  now wait for the server's answer to `sync`. One with fewer migrations than
+  the page gets none, and a saved replica keeps them until the deploy is
+  there ([how](docs/schema-and-migrations.md#deploying-while-old-pages-are-open)).
+  The tab that made them still hears `unavailable`, which means "not known".
+
+  An old page's writes still go to a new server at once, so its methods must
+  go on accepting what the old page sends. After a reconnect, writes that
+  waited go out one round trip later than before.
 
 ## 0.2.0-beta.3
 
