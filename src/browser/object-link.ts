@@ -228,6 +228,8 @@ export class ObjectLink<Caller> {
   #idleWithWrites = false;
   /** The last copy opened saves its writes. */
   #saves = false;
+  /** A copy has opened under this link, so its list has every write the copy saved before: a hub that restarted lacks the older ones until then. */
+  #opened = false;
   /** Writes that ended without being applied and that no tab heard of (`late`). */
   #late: LateOutcome[] = [];
   /** Refusals of writes no tab waits for, received with no copy open: recorded once one opens. */
@@ -625,8 +627,6 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     const copy = this.#copy;
     this.#writes.keep(pending);
-    // With no holder nothing else opens a socket for it.
-    if (!holder) this.#drive();
     if (!holder || !copy || copy.generation !== holder.generation || this.#status.version === null) return;
     try {
       const result = await holder.call<CopyWriteResult>("write", { id: copy.id, write: copyWrite(pending), keep: true } satisfies WriteArgs<Caller>);
@@ -644,8 +644,8 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     if (!holder) {
       this.#setPhase("waiting");
-      // Writes this link keeps go out all the same: another build may have the copies for long.
-      if (this.pending.size && !this.#socket && !this.#connecting && !this.#retryTimer) void this.#connect();
+      // Writes this link keeps go out all the same, since another build may have the copies for long; but never ahead of older ones it doesn't know of.
+      if (this.#opened && this.pending.size && !this.#socket && !this.#connecting && !this.#retryTimer) void this.#connect();
       return;
     }
     // The copy opens and the socket connects side by side; `sync` goes once both are there.
@@ -683,6 +683,7 @@ export class ObjectLink<Caller> {
       if (this.#host.holder() !== holder) return;
       this.#copy = { id: opened.id, generation: holder.generation };
       this.#saves = opened.saved !== false;
+      this.#opened = true;
       this.#writes.limitsChanged();
       this.#takeUp(opened);
       this.#step("copy-opened");

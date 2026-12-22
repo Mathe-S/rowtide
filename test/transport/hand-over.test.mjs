@@ -148,6 +148,28 @@ describe("a hub asked to let its holder go", () => {
     expect(tab.status().phase).toBe("waiting");
   });
 
+  it("restarted, sends nothing before it has opened the copy, whose saved writes are older", async () => {
+    const holder = f.holder();
+    const tab = await holding("one", holder);
+    const back = f.drop();
+    const id = randomUUID();
+    await tab.write("cards.create", { id, body: "first" }, "write-create");
+    const edit = { id: "write-edit", method: "cards.setBody", args: { id, body: "second" } };
+    const { now } = await tab.write(edit.method, edit.args, edit.id);
+    // The hub crashes. The tab that made the card has closed; the one that edited it comes back before the holding tab.
+    f.hub = testHub(f.server, { locks: f.locks });
+    back();
+    const again = f.tab();
+    again.open();
+    again.send({ t: "resend", object: { kind: "board", name: "home" }, write: { ...edit, now } });
+    again.send({ t: "wake" });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(f.muts()).toEqual([]);
+    f.hold(again, holder);
+    await until(() => expect(again.settled("write-edit")).toMatchObject({ ok: true }));
+    expect(f.muts().map((message) => message.id)).toEqual(["write-create", "write-edit"]);
+  });
+
   describe("with a holder in memory between two that save (the files were busy)", () => {
     const memoryHolder = () =>
       new CopyHolder({

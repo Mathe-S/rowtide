@@ -131,8 +131,9 @@ Tabs that let go read `waiting`, their queries and instant writes answer
 `not-ready`, and the host uses the server. They don't ask for the replicas
 back. They get the lock when the tabs that wait before them have closed, and
 their hub takes up the writes the other one had saved. A write still waiting
-in a hub with no holder is sent all the same, and its tab hears how it ended
-from the server's answer.
+in a hub that lost its holder is sent all the same, and its tab hears how it
+ended from the server's answer. A hub that restarted sends nothing until it
+has opened the replica, which may hold older writes.
 
 ### A holder tab that stops answering
 
