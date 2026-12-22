@@ -2,12 +2,13 @@
 
 Two small applications that use `@rowtide/sync` and no other application's
 code.
-Each has its own schema, migrations, sign-in, Durable Object, Worker and
-Vite entries.
+Each has its own schema, migrations, methods, Durable Object class, Worker
+and Vite entries. They share the rest, the demo sign-in included, in
+[shared/](shared/).
 
 | Example | What it shows |
 | --- | --- |
-| [notes](notes/definition.ts) | One shared board. Create, edit and delete; two people at once; reads from the saved replica; several tabs on one replica and one socket; a write the replica refuses; a write the server refuses and the replica undoes; writes made offline and sent on rejoining. |
+| [notes](notes/definition.ts) | One shared board. Create, edit and delete; two people at once; reads from the saved replica; several tabs on one replica and one socket; a write the replica refuses; a write the server refuses and the replica undoes; writes made offline and sent on rejoining; writes left waiting when every tab closes, sent on the next visit, with a notice of any the server refused. |
 | [workspace](workspace/definition.ts) | Roles and visibility. An owner and two members; a column only the owner's replica holds; shared and private documents; tasks a member sees only while assigned; a removed member losing their replica. One server transaction reaches three replicas as three different sets of rows. |
 
 ## Run one
@@ -19,8 +20,8 @@ would. From the repository's root:
 pnpm pack:candidate
 ```
 
-Copy this directory and the tarball somewhere outside the repository, then
-in that copy:
+Copy this directory somewhere outside the repository, put the tarball in
+the copy beside its `package.json`, then in that copy:
 
 ```bash
 pnpm install
@@ -38,8 +39,10 @@ pnpm build
 pnpm dev:notes
 ```
 
-Open the address `wrangler dev` prints, and sign in with any short name in
-two browser profiles. `pnpm dev:workspace` runs the other example.
+Open the address `wrangler dev` prints, and sign in with a short name
+(letters, digits and dashes) in
+two browser profiles. `pnpm dev:workspace` runs
+the other example.
 
 ## Check both
 
@@ -64,13 +67,14 @@ the rest; these examples keep theirs in [shared/](shared/):
 
 | File | The application's part |
 | --- | --- |
-| [define.ts](shared/define.ts) | Its tables, roles and methods, here over Drizzle. |
+| [define.ts](shared/define.ts) | How it describes its tables, roles and methods, here over Drizzle. |
+| [device.ts](shared/device.ts) | Running those methods over a replica. |
 | [sync-object.ts](shared/sync-object.ts) | Its Durable Object: migrations, sockets, running a method in a transaction. |
 | [worker.ts](shared/worker.ts), [auth.ts](shared/auth.ts) | Its routes and who the caller is. The sign-in here is a demo: any name, no password. |
-| [browser/wire.ts](shared/browser/wire.ts) | Its socket protocol names, keepalive and token expiry. |
+| [browser/wire.ts](shared/browser/wire.ts) | Its socket: how it opens, carries its token and is kept alive, and when a token expires. |
 | [browser/hub.ts](shared/browser/hub.ts), [holder.ts](shared/browser/holder.ts), [tab.ts](shared/browser/tab.ts) | Starting the shared worker, the SQLite worker and a tab. |
 | [browser/react.tsx](shared/browser/react.tsx) | Reading from the replica with the server as fallback, and writing. |
 
-That is about 1,300 lines an application writes before its first table. A
-default socket and keepalive, and an adapter for Drizzle, are the parts
-most likely to move into the package before it is published.
+The folder is about 1,300 lines of TypeScript, the demo's sign-in and page
+included: what an application writes before its first table. A kit that
+shrinks it is [not planned before the beta](../ROADMAP.md).
