@@ -209,9 +209,9 @@ export const hubApp = {
   callerOf,
 };
 
-/** The hub with the test application; `deps` as `HubDeps` without `app`, and `app` to change part of it. */
-export function createHub({ app, ...deps }) {
-  return new SyncHub({ ...deps, app: { ...hubApp, ...app } });
+/** The hub with the test application; `deps` as `HubDeps` without `app`, `app` to change part of it, and `Hub` for another build's. */
+export function createHub({ app, Hub = SyncHub, ...deps }) {
+  return new Hub({ ...deps, app: { ...hubApp, ...app } });
 }
 
 export const testSignOuts = signOuts({ recordKey: "test:sign-outs", personKey: "test:person", poolDirectory: `.${LOCATION.poolName}`, fallbackChannel: FALLBACK_CHANNEL });

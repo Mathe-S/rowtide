@@ -1,34 +1,25 @@
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { deviceStorage } from "../../src/browser/wasm-storage.ts";
-import {
-  createSyncTables,
-  pruneChanges,
-  raiseVersion,
-  readReceipt,
-  readSnapshot,
-  RECEIPT_KEEP_MS,
-  reconcileTriggers,
-  recordReceipt,
-  restartVersions,
-  SocketSync,
-  syncState,
-  UnsentMessageError,
-  writeTooOld,
-} from "../../src/cloudflare/index.ts";
-import { CATCH_UP_WINDOW_MS, parseSyncClientMessage } from "../../src/core/index.ts";
+import * as cloudflare from "../../src/cloudflare/index.ts";
+import * as core from "../../src/core/index.ts";
 import { drizzleSql, Refusal, syncCallerFor, tableNames } from "../../examples/shared/define";
 import { trackedStorage } from "../../examples/shared/tracking";
 import { CLOSE_TOKEN_EXPIRED, PING, PONG, readToken, TOKEN_PROTOCOL_PREFIX } from "../support/transport/app.mjs";
+import * as previous from "../support/previous.mjs";
 import { cardsSchema } from "../workers/definitions.mjs";
-import { definition, identityOf, MAY_SEE, SCHEMA_VERSION } from "./definition.mjs";
+import { definition, identityOf, MAY_SEE, SCHEMA_VERSION, syncBefore } from "./definition.mjs";
 
 /**
  * The object of a simulated run: the package's server code over SQLite
  * WebAssembly, in the order the examples' object uses it
  * (examples/shared/sync-object.ts), with its sockets on lanes. It can sleep,
- * be wiped and go back to a backup, and checks every message as it is sent:
- * a device gets nothing its person may not see.
+ * be wiped, go back to a backup and be deployed with the release before this
+ * one, and checks every message as it is sent: a device gets nothing its
+ * person may not see.
  */
+
+/** Its server code: this one's, and the release's before (test/support/previous.mjs). */
+const BUILDS = { now: { ...cloudflare, ...core }, before: { ...previous.cloudflare, ...previous.core } };
 
 const NAMES = tableNames(cardsSchema);
 const CLOCK_TRUST_MS = 2 * 60_000;
@@ -41,6 +32,8 @@ export class SimObject {
   ran = new Map();
   /** Every write that ever ran, also in rows that are gone (a wipe, a restore). */
   everRan = new Set();
+  /** The object's life each write ran in; left out by a build that doesn't look at it. */
+  ranIn = new Map();
   /** Writes refused because their receipts may be gone: they may have run. */
   tooOld = new Set();
   /** What went wrong, for the run to end with. */
@@ -58,12 +51,15 @@ export class SimObject {
   /** What was asked of the object, in order, and what it sent for each: for a real one to answer the same (trace.mjs). */
   trace = [];
 
-  constructor(world, sqlite3, { skew = 0, numbers = true, limits, checks = 0, unsent = [], counts }) {
+  constructor(world, sqlite3, { skew = 0, numbers = true, build = "now", pages = null, limits, checks = 0, unsent = [], counts }) {
     this.world = world;
     this.sqlite3 = sqlite3;
     this.skew = skew;
-    /** Off for an object of a build that doesn't number what it sends. */
+    this.build = build;
+    /** Off for the build before when it doesn't number what it sends, as older ones didn't. */
     this.numbers = numbers;
+    /** What a page of a snapshot holds at most, or null for a host that sends each whole. */
+    this.pages = pages;
     /** What a delta and a catch-up may hold, small enough for a run to reach. */
     this.limits = limits;
     this.checks = checks;
@@ -73,6 +69,14 @@ export class SimObject {
     this.counts = counts;
     this.path = `/live/${definition.kind}/home`;
     this.#open(null);
+  }
+
+  get rules() {
+    return this.build === "now" ? definition.sync : syncBefore;
+  }
+
+  get engine() {
+    return BUILDS[this.build];
   }
 
   now(run) {
@@ -97,6 +101,7 @@ export class SimObject {
 
   /** The object's constructor: after a deploy, a sleep or a crash. Only SQLite and the sockets' attachments are left. */
   start() {
+    const { createSyncTables, reconcileTriggers, SocketSync, UnsentMessageError } = this.engine;
     this.now(() => {
       const { sql } = this.storage;
       if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'cards'").toArray().length) {
@@ -104,12 +109,12 @@ export class SimObject {
           for (const statement of definition.migrations.migrations[`m${String(idx).padStart(4, "0")}`].split("--> statement-breakpoint")) sql.exec(statement);
       }
       createSyncTables(sql);
-      reconcileTriggers(this.storage, definition.sync);
+      reconcileTriggers(this.storage, this.rules);
       const db = drizzle(
         trackedStorage(this.storage, NAMES, () => this.#tracked),
         { schema: cardsSchema },
       );
-      this.source = { db, sql, rules: definition.sync, build: drizzleSql };
+      this.source = { db, sql, rules: this.rules, build: drizzleSql };
       this.sync = new SocketSync({
         ctx: { getWebSockets: (tag) => [...this.sockets].filter((ws) => tag === undefined || ws.tag === tag) },
         source: this.source,
@@ -129,11 +134,11 @@ export class SimObject {
   }
 
   get version() {
-    return syncState(this.storage.sql).version;
+    return cloudflare.syncState(this.storage.sql).version;
   }
 
   callerOf(caller) {
-    return syncCallerFor(definition.sync, { db: this.source.db, caller, objectName: "home" });
+    return syncCallerFor(this.rules, { db: this.source.db, caller, objectName: "home" });
   }
 
   #expired(caller) {
@@ -142,8 +147,9 @@ export class SimObject {
 
   // ---- Writes ----------------------------------------------------------------
 
-  /** `deviceNow` as the example's object takes it. */
-  mutate(caller, name, args, id, deviceNow) {
+  /** `deviceNow` and `life` as the example's object takes them. */
+  mutate(caller, name, args, id, deviceNow, life) {
+    const { readReceipt, recordReceipt, syncState, writeTooOld, writeOfAnotherLife, RECEIPT_KEEP_MS } = this.engine;
     if (deviceNow === undefined) this.#asks({ do: "commit", person: caller.userId, method: name, args, id });
     return this.now(() => {
       const { sql } = this.storage;
@@ -160,10 +166,15 @@ export class SimObject {
           this.tooOld.add(id);
           throw new Refusal("conflict");
         }
+        if (writeOfAnotherLife?.(sql, life)) {
+          this.counts.otherLife++;
+          this.tooOld.add(id);
+          throw new Refusal("conflict");
+        }
         const method = definition.methods[name];
         const now = deviceNow !== undefined && Math.abs(deviceNow - serverNow) <= CLOCK_TRUST_MS ? deviceNow : serverNow;
         done = this.storage.transactionSync(() => {
-          const version = raiseVersion(sql, serverNow);
+          const version = this.engine.raiseVersion(sql, serverNow);
           this.#tracked = tracked;
           try {
             const value = method.run({ db: this.source.db, caller, now, objectName: "home", onServer: true }, args) ?? null;
@@ -180,6 +191,7 @@ export class SimObject {
       }
       this.ran.set(id, (this.ran.get(id) ?? 0) + 1);
       this.everRan.add(id);
+      if (writeOfAnotherLife) this.ranIn.set(id, cloudflare.objectLife(sql));
       if (this.ran.get(id) > 1) this.problems.push(["ran-twice", `${name} ${id} ran ${this.ran.get(id)} times`]);
       this.#committed(done.version, [...tracked.written]);
       return done;
@@ -190,7 +202,7 @@ export class SimObject {
   write(statement, ...bindings) {
     this.now(() => {
       const version = this.storage.transactionSync(() => {
-        const raised = raiseVersion(this.storage.sql, Date.now());
+        const raised = this.engine.raiseVersion(this.storage.sql, Date.now());
         this.storage.sql.exec(statement, ...bindings);
         return raised;
       });
@@ -211,11 +223,11 @@ export class SimObject {
 
   prune(windowMs) {
     this.#asks({ do: "prune", windowMs });
-    this.now(() => pruneChanges(this.storage, Date.now(), windowMs, 3));
+    this.now(() => this.engine.pruneChanges(this.storage, Date.now(), windowMs, 3));
   }
 
   pruneOld() {
-    this.prune(CATCH_UP_WINDOW_MS);
+    this.prune(core.CATCH_UP_WINDOW_MS);
   }
 
   /** Every row and the log go, as with `deleteAll()`, and the object starts empty but for who may see it. */
@@ -238,7 +250,7 @@ export class SimObject {
     this.#endAll();
     this.ran = new Map(this.#backup.ran);
     this.#open(this.#backup.bytes);
-    this.now(() => restartVersions(this.storage.sql, Date.now()));
+    this.now(() => this.engine.restartVersions(this.storage.sql, Date.now()));
     return true;
   }
 
@@ -246,6 +258,15 @@ export class SimObject {
   sleep() {
     this.#asks({ do: "sleep" });
     this.start();
+  }
+
+  /** Another build's code over the same rows; its sockets close, as the platform closes them. False when it runs that one. */
+  deploy(build) {
+    if (build === this.build) return false;
+    this.#endAll();
+    this.build = build;
+    this.start();
+    return true;
   }
 
   #asks(what) {
@@ -289,7 +310,7 @@ export class SimObject {
           }
           this.#check(attachment.caller, message);
           this.trace.at(-1).sent.push([ws.tag, data]);
-          if (this.numbers) return down(data);
+          if (this.numbers || this.build === "now") return down(data);
           delete message.n;
           down(JSON.stringify(message));
         },
@@ -333,7 +354,7 @@ export class SimObject {
         return ws.end(CLOSE_TOKEN_EXPIRED, "token expired");
       }
       if (message.t === "mut") {
-        const answer = this.mutate(caller, message.method, message.args, message.id, message.now);
+        const answer = this.mutate(caller, message.method, message.args, message.id, message.now, message.life);
         // The commit may have closed it (a token that ran out).
         if (!this.sockets.has(ws)) return;
         return ws.send(
@@ -342,9 +363,10 @@ export class SimObject {
           ),
         );
       }
-      if (!this.numbers) delete message.n;
+      if (!this.numbers && this.build === "before") delete message.n;
+      if (message.t === "sync") this.counts[`protocol${message.protocol}`]++;
       if (message.t === "rows") this.#asked.set(caller.identity, new Set([...(this.#asked.get(caller.identity) ?? []), ...message.ids]));
-      this.sync.receive(ws, parseSyncClientMessage(message));
+      this.sync.receive(ws, this.engine.parseSyncClientMessage(message));
     });
   }
 
@@ -355,20 +377,21 @@ export class SimObject {
     this.sync.forget(ws.tag);
   }
 
-  /** `GET …/snapshot` and `POST …/catch-up`: `{ status, body }`. */
-  request(pathname, token, body) {
+  /** `GET …/snapshot` and `POST …/catch-up`: `{ status, body }`, or `{ status, next }` for a snapshot in pages. */
+  request(pathname, token, body, accept) {
     return this.now(() => {
       const caller = this.#tokenCaller(token);
       if (!caller) return { status: 401, body: { error: { code: "unauthenticated" } } };
       try {
         if (pathname === `${this.path}/snapshot`) {
-          const snapshot = readSnapshot(this.source, this.callerOf(caller), () => SCHEMA_VERSION);
+          if (this.pages && this.engine.acceptsPages?.(accept)) return this.#paged(caller);
+          const snapshot = this.engine.readSnapshot(this.source, this.callerOf(caller), () => SCHEMA_VERSION);
           this.counts.snapshots++;
           this.#check(caller, { t: "delta", tables: snapshot.tables.map(({ table, ...upsert }) => ({ table, upsert, remove: [] })) });
           this.#asks({ do: "snapshot", person: caller.userId, answer: JSON.stringify(snapshot) });
           return { status: 200, body: snapshot };
         }
-        const messages = this.sync.catchUp(caller, parseSyncClientMessage(JSON.parse(body)), this.path);
+        const messages = this.sync.catchUp(caller, this.engine.parseSyncClientMessage(JSON.parse(body)), this.path);
         for (const message of messages) this.#check(caller, message);
         this.counts.requests++;
         this.#asks({ do: "catch-up", person: caller.userId, body, answer: JSON.stringify(messages) });
@@ -377,6 +400,42 @@ export class SimObject {
         return { status: 403, body: { error: { code: error?.code ?? "internal" } } };
       }
     });
+  }
+
+  /** `next()` reads the next line's text, "" once there is none; throws when the object it was asked of is gone. */
+  #paged(caller) {
+    const { source } = this;
+    const lines = this.engine.snapshotLines(source, { caller: () => this.callerOf(caller), schemaVersion: () => SCHEMA_VERSION, limits: this.pages });
+    let ahead = lines.next();
+    let text = "[";
+    this.counts.paged++;
+    const next = () =>
+      this.now(() => {
+        if (this.source !== source) throw new Error("The object started again");
+        if (ahead === null) return "";
+        if (ahead.done) return (ahead = null), "]";
+        const line = ahead.value;
+        if (line.t === "rows") {
+          this.counts.pages++;
+          const { t: _, table, ...upsert } = line;
+          this.#check(caller, { t: "delta", tables: [{ table, upsert, remove: [] }] });
+        }
+        const sent = `${text}${JSON.stringify(line)}\n`;
+        text = ",";
+        ahead = undefined;
+        return sent;
+      });
+    // Read when it is sent, so that what is checked is what may be seen then.
+    return {
+      status: 200,
+      next: () => {
+        if (ahead === undefined) {
+          if (this.source !== source) throw new Error("The object started again");
+          ahead = this.now(() => lines.next());
+        }
+        return next();
+      },
+    };
   }
 
   // ---- What each person may see -----------------------------------------------------
@@ -403,6 +462,9 @@ export class SimObject {
     const tables = this.visible(caller);
     if (message.t === "visible") {
       for (const [id] of message.rows) if (!tables.get(message.table)?.rows.has(String(id))) leak(`${message.table} ${id} is listed`);
+      // The cards a list is about are named in it: someone else's may not be.
+      if (message.among && this.callerOf(caller)?.role === "reader")
+        for (const id of message.among.ids) if (!this.#knew(caller, id)) leak(`card ${id} is named`);
       return;
     }
     for (const { table, upsert, remove } of message.tables) {
@@ -413,7 +475,11 @@ export class SimObject {
       });
       // A reader is told of a card leaving only if it was theirs, or if their device named it itself (`rows`).
       if (this.callerOf(caller)?.role === "reader" && table === "cards")
-        for (const id of remove) if (!this.#owned.get(caller.identity)?.has(id) && !this.#asked.get(caller.identity)?.has(id)) leak(`${table} ${id} is removed`);
+        for (const id of remove) if (!this.#knew(caller, id)) leak(`${table} ${id} is removed`);
     }
+  }
+
+  #knew({ identity }, card) {
+    return this.#owned.get(identity)?.has(card) || this.#asked.get(identity)?.has(card);
   }
 }

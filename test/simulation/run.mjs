@@ -11,7 +11,7 @@ import { random, World } from "./world.mjs";
  * the list can be left out and the rest still runs: that is how a failure is
  * shortened (shrink.mjs).
  *
- * Four things must hold:
+ * Five things must hold:
  *
  * | Name        | What                                                                 | Looked at |
  * |-------------|----------------------------------------------------------------------|-----------|
@@ -19,6 +19,7 @@ import { random, World } from "./world.mjs";
  * |             | A write that waits shows in the replica                               | every step |
  * | `leak`      | No message holds a row, column or removed ID its person may not see  | every message |
  * | `ran-twice`, `told` | A write runs once, and its tab hears once and truly how it ended | every write |
+ * | `other-life` | A write made before the object started over doesn't run after it      | every write |
  * | `stuck`     | Once nothing fails any more, every device is current with no write waiting | the end |
  */
 
@@ -43,6 +44,15 @@ export function plan(seed, length = 300) {
   setup.limits = more() < 0.5 ? { deltaRows: 1 + Math.floor(more() * 4), deltaSize: 20 + Math.floor(more() * 200), catchUpRows: 2 + Math.floor(more() * 12) } : undefined;
   setup.checks = more() < 0.5 ? 1 : 0;
   setup.unsent = more() < 0.4 ? Array.from({ length: 4 }, () => 1 + Math.floor(more() * 120)) : [];
+  setup.pages = more() < 0.7 ? { rows: 1 + Math.floor(more() * 3) } : null;
+  // The release before this one, at either end, and changed for this one or back while they work.
+  setup.build = !setup.numbers || more() < 0.15 ? "before" : "now";
+  setup.builds = devices.map(() => (more() < 0.2 ? "before" : "now"));
+  const other = () => (more() < 0.65 ? "now" : "before");
+  const releases = [
+    ...(more() < 0.35 ? Array.from({ length: 1 + Math.floor(more() * 3) }, () => ({ do: "deploy", build: other() })) : []),
+    ...(more() < 0.35 ? Array.from({ length: 1 + Math.floor(more() * 3) }, () => ({ do: "update", device: Math.floor(more() * devices.length), build: other() })) : []),
+  ];
   const steps = [];
   let marks = 0;
   const device = () => Math.floor(r() * devices.length);
@@ -93,6 +103,7 @@ export function plan(seed, length = 300) {
       if (has(name)) steps.push(fault[name]());
     }
   }
+  for (const step of releases) steps.splice(Math.floor(more() * steps.length), 0, step);
   return { setup, steps };
 }
 
@@ -111,10 +122,10 @@ const REPLAYED = ["cut", "silent", "tabs", "browser", "disk", "requests", "offli
 export async function trace(seed, length) {
   const { setup, steps } = plan(seed, length);
   const faults = setup.faults.filter((name) => REPLAYED.includes(name)).concat("sleep");
-  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace"].includes(name));
+  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update"].includes(name));
   // A sleep every so often, and all of the log pruned: which entries are old depends on the clock.
   const played = kept.flatMap((step, at) => [...(step.do === "prune" ? [{ do: "pass", ms: 1 }, { ...step, window: 0 }] : [step]), ...(at % 40 === 39 ? [{ do: "sleep" }] : [])]);
-  const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true, limits: undefined, checks: 0, unsent: [] }, steps: played });
+  const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true, build: "now", builds: [], pages: null, limits: undefined, checks: 0, unsent: [] }, steps: played });
   if (result.problem) throw new Error(`Seed ${seed}: ${result.problem.join(": ")}`);
   return result.counts.expired ? null : { seed, steps: result.trace };
 }
@@ -123,7 +134,7 @@ export async function trace(seed, length) {
 export async function simulate({ setup, steps }, { log = null } = {}) {
   const sqlite3 = await loadSqlite();
   const counts = Object.fromEntries(
-    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent"].map(
+    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2"].map(
       (name) => [name, 0],
     ),
   );
@@ -139,7 +150,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     object.mutate(ADMIN, "members.set", { identity: ROOT.identity, role: "editor" }, nextId("role"));
     for (const person of PEOPLE)
       object.mutate(ADMIN, "members.set", { identity: identityOf(person), role: person === "ann" ? "editor" : "reader" }, nextId("role"));
-    devices = setup.devices.map((person, index) => new SimDevice(world, sqlite3, object, index, person, counts));
+    devices = setup.devices.map((person, index) => new SimDevice(world, sqlite3, object, index, person, counts, setup.builds?.[index]));
     if (log) for (const device of devices) device.log = (text) => log(text, world);
     for (const device of devices) device.start();
 
@@ -154,6 +165,8 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         if (device.problems.length) return device.problems[0];
         for (const write of device.writes.values()) {
           if (write.heard?.ok && !object.ran.has(write.id) && !write.undone) return ["told", `${write.method} ${write.id} was confirmed and never ran`];
+          if (write.life && object.ranIn.has(write.id) && object.ranIn.get(write.id) !== write.life)
+            return ["other-life", `${write.method} ${write.id} was made over rows that are gone, and ran`];
           if (write.heard && !write.heard.ok && object.ran.has(write.id) && !object.tooOld.has(write.id) && !lost(device, write))
             return ["told", `${write.method} ${write.id} ran, and its tab heard ${JSON.stringify(write.heard.error)}`];
         }
@@ -302,6 +315,10 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         case "prune":
           object.prune(step.window);
           return true;
+        case "deploy":
+          return object.deploy(step.build);
+        case "update":
+          return device.update(step.build);
         case "wipe":
           await takesTime();
           object.wipe();

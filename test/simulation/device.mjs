@@ -1,5 +1,6 @@
-import { ReplicaHolder, ReplicaStore, HOLDER_IMMEDIATE_OPS, serveRpc } from "../../src/browser/index.ts";
+import * as browser from "../../src/browser/index.ts";
 import { deviceRunner } from "../../examples/shared/device";
+import * as previous from "../support/previous.mjs";
 import { diskFiles } from "../support/replicas.mjs";
 import { createHub, fakeToken, LOCATION, TAB_LOCK_PREFIX, TRANSPORT_VERSION } from "../support/transport/app.mjs";
 import { definition, identityOf, RULED, SCHEMA_VERSION } from "./definition.mjs";
@@ -17,6 +18,8 @@ const UNUSED_MS = 30 * 24 * 60 * 60_000;
 const SPEC = { kind: definition.kind, name: "home", schemaVersion: SCHEMA_VERSION, migrations: definition.migrations };
 const OBJECT = { kind: SPEC.kind, name: SPEC.name };
 const runner = deviceRunner(definition);
+/** Its browser code: this one's, and the release's before. */
+const BUILDS = { now: browser, before: previous.browser };
 
 /** The runner's callers are the object's: a token's person under the tests' prefix. */
 const asCaller = (person) => ({ userId: person, identity: identityOf(person) });
@@ -42,7 +45,8 @@ export class SimDevice {
   #tabs = 0;
   #calls = 0;
 
-  constructor(world, sqlite3, object, index, person, counts) {
+  constructor(world, sqlite3, object, index, person, counts, build = "now") {
+    this.build = build;
     this.world = world;
     this.sqlite3 = sqlite3;
     this.object = object;
@@ -83,6 +87,7 @@ export class SimDevice {
   start(tabs = 1) {
     this.locks = new Map();
     const hub = createHub({
+      Hub: BUILDS[this.build].SyncHub,
       app: { callerOf: (_token, person) => asCaller(person) },
       origin: ORIGIN,
       openSocket: (url, protocols, handlers) => this.#openSocket(hub, protocols, handlers),
@@ -116,6 +121,20 @@ export class SimDevice {
     this.locks.clear();
     this.lock && this.world.close(this.lock);
     this.lock = null;
+  }
+
+  /**
+   * The browser opens the site again with another build's code, over the
+   * same disk. The one before can't read the files of this one: it takes new
+   * ones, and the writes that waited are gone. False when it has that build.
+   */
+  update(build) {
+    if (build === this.build) return false;
+    this.stop();
+    if (build === "before") for (const write of this.writes.values()) write.undone = true;
+    this.build = build;
+    this.start();
+    return true;
   }
 
   #releaseDisk() {
@@ -177,13 +196,15 @@ export class SimDevice {
     const tab = this.tabs[at];
     if (!tab || this.tabs.some((other) => other.holder)) return false;
     const { world, sqlite3 } = this;
+    const { ReplicaHolder, ReplicaStore, HOLDER_IMMEDIATE_OPS, serveRpc } = BUILDS[this.build];
+    const open = this.build === "now" ? "openReplica" : "openCopy";
     const config = { location: LOCATION, loadSqlite: async () => sqlite3, unusedMs: UNUSED_MS };
     let store = null;
     const holder = new ReplicaHolder({
       openStore: async (mode) => {
         store = await ReplicaStore.open({ mode, sqlite3, files: this.disk.files }, config);
-        const openReplica = store.openReplica.bind(store);
-        store.openReplica = async (options) => {
+        const openReplica = store[open].bind(store);
+        store[open] = async (options) => {
           const replica = await openReplica(options);
           if (tab.holder) this.replica = replica;
           return replica;
@@ -246,6 +267,7 @@ export class SimDevice {
     tab.answers.set(call, ({ value }) => {
       if (value?.local && "value" in value) {
         write.accepted = true;
+        write.life = value.life;
         this.counts.accepted++;
       } else write.refused = true;
     });
@@ -352,7 +374,8 @@ export class SimDevice {
       const url = new URL(String(input));
       const token = String(init?.headers?.authorization ?? new Headers(init?.headers).get("authorization") ?? "").replace(/^Bearer /, "");
       world.send(lane, () => {
-        const { status, body } = object.request(url.pathname, token, init?.body);
+        const { status, body, next } = object.request(url.pathname, token, init?.body, new Headers(init?.headers).get("accept"));
+        if (next) return this.#pages(lane, connection, next, resolve, reject);
         const text = JSON.stringify(body);
         world.send(lane, () => {
           this.#connections.delete(connection);
@@ -361,6 +384,42 @@ export class SimDevice {
         });
       });
     });
+  }
+
+  /** A body that comes a line at a time, each read by the object when its turn comes. */
+  #pages(lane, connection, next, resolve, reject) {
+    const { world } = this;
+    let controller;
+    const end = () => {
+      this.#connections.delete(connection);
+      world.close(lane);
+    };
+    const stream = new ReadableStream({ start: (given) => void (controller = given), cancel: end });
+    connection.cut = () => {
+      end();
+      // Before the answer began, or in the middle of it.
+      reject(new Error("cut"));
+      controller.error(new Error("cut"));
+    };
+    const encoder = new TextEncoder();
+    const read = () => {
+      let text;
+      try {
+        text = next();
+      } catch {
+        return world.send(lane, () => connection.cut());
+      }
+      world.send(lane, () => {
+        if (text) return controller.enqueue(encoder.encode(text));
+        end();
+        controller.close();
+      });
+      if (text) world.send(lane, read);
+    };
+    world.send(lane, () => {
+      resolve({ ok: true, status: 200, body: stream });
+    });
+    world.send(lane, read);
   }
 
   /** `heard` false: the connection died without a close, and only a ping finds out. */
@@ -400,7 +459,8 @@ export class SimDevice {
    * one to a card that was gone, made again since by a write after it.
    */
   unseen() {
-    if (!this.replica || this.replica.closed) return [];
+    // While a snapshot comes in pages nothing is read of it.
+    if (!this.replica || this.replica.closed || this.replica.shown === null) return [];
     return this.#look(() =>
       this.replica.savedWrites.all().filter(({ id, method, args }, at, list) => {
         if (method !== "cards.append" || this.object.everRan.has(id)) return false;

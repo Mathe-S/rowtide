@@ -60,6 +60,18 @@ describe("the object's life", () => {
   });
 });
 
+describe("a catch-up in several deltas", () => {
+  // Only its last delta moves the version, and the lists about all of it follow.
+  it("is asked for from its beginning when the list after it never came", async () => {
+    replica.applySnapshot(snapshot(3));
+    replica.applyDelta(delta(3, 3, [item("a")]));
+    replica.applyDelta(delta(3, 9, []));
+    expect(replica.shown).toBe(9);
+    await reopen();
+    expect(replica.syncMessage()).toMatchObject({ version: 3 });
+  });
+});
+
 describe("a list in parts", () => {
   beforeEach(() => void replica.applySnapshot(snapshot(3)));
 

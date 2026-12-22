@@ -31,6 +31,9 @@ export async function shrink(plan, run, { turns = 3_000 } = {}) {
     const { setup } = best.plan;
     for (let count = 1; count < setup.devices.length; count++) if (await attempt({ ...setup, devices: setup.devices.slice(0, count) }, best.plan.steps)) break;
     if (best.plan.setup.skew) await attempt({ ...best.plan.setup, skew: 0 }, best.plan.steps);
+    if (best.plan.setup.pages) await attempt({ ...best.plan.setup, pages: null }, best.plan.steps);
+    if (best.plan.setup.builds?.includes("before")) await attempt({ ...best.plan.setup, builds: [] }, best.plan.steps);
+    if (best.plan.setup.build === "before") await attempt({ ...best.plan.setup, build: "now" }, best.plan.steps);
     if (!best.plan.setup.numbers) await attempt({ ...best.plan.setup, numbers: true }, best.plan.steps);
     for (let at = 0; at < best.plan.steps.length; at++) {
       const change = async (fields) => {

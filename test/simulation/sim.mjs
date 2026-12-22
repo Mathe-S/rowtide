@@ -204,7 +204,7 @@ async function mutants() {
     }),
   );
   for (const { mutant, file } of missed) {
-    const { failures } = await inChildren(file, [{ from: 1, count: 12_000 }], workers, { find: mutant.caught });
+    const { failures } = await inChildren(file, [{ from: 1, count: 60_000 }], workers, { find: mutant.caught });
     const found = failures.find(({ problem }) => mutant.caught.includes(problem[0]));
     process.exitCode = 1;
     console.error(found ? `MOVED   ${mutant.name}: write seed: ${found.seed} in mutants.mjs` : `MISSED  ${mutant.name}`);

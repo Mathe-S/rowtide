@@ -341,6 +341,32 @@ async function runEngine(engine, server, work) {
       await page.close();
     });
 
+    await check(engine, "a snapshot in pages, with writes between them, is shown once it is whole", async () => {
+      await context.close();
+      context = await launchPersistent(engine, profile);
+      const evictor = await context.newPage();
+      await evictor.goto(server.origin);
+      await evictor.waitForFunction(() => Boolean(window.harness));
+      await evictor.evaluate(() => window.harness.evict());
+      await evictor.close();
+      const [from, paged] = [site().version, site().paged];
+      // Of rows already sent, and of ones to come: a page alone would show a mix.
+      site().betweenPages = (page) => {
+        if (page === 1) site().commit({ upsert: [["b", IRIS, "between 1", 0]] });
+        if (page === 2) site().commit({ upsert: [["bb", IRIS, "between 2", 0]] });
+        if (page === 3) site().commit({ remove: ["bb"] });
+      };
+      const page = await tab(context, { as: IRIS });
+      await until(() => site().version === from + 3, "the pages were read").finally(() => (site().betweenPages = null));
+      await current(page);
+      assert.equal(site().paged, paged + 1, "in pages");
+      assert.equal(await cardBody(page, "b"), "between 1");
+      assert.equal((await inspect(page)).tables.cards, 3);
+      const seen = await page.evaluate((name) => window.harness.statuses(name).map(({ version }) => version), BOARD);
+      assert.deepEqual([...new Set(seen)], [null, from + 3], "a version before the last page's was shown");
+      await page.close();
+    });
+
     await check(engine, "a second person gets a replica of their own, and the first person's is deleted", async () => {
       const snapshots = site().snapshots;
       const omar = await tab(context, { as: OMAR });

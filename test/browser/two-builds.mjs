@@ -24,6 +24,12 @@ import { startServer } from "./server.mjs";
  * the object exactly once (instant where the tab's replica took it, else as
  * a confirmed write, as an application sends one).
  *
+ * Twice: with both builds made from the sources, and with A made from the
+ * release before, as it was published. There the object speaks protocol 1
+ * until B's first tab has opened, and the replica's file is upgraded in
+ * place by B with the write A left waiting. A can't read B's file: it takes
+ * a new one (docs/recovery.md).
+ *
  * `node test/browser/two-builds.mjs [--chromium] [--webkit] [--firefox]`
  * (default: all three, one at a time). `ROWTIDE_BROWSER_PORT` picks the port.
  */
@@ -41,6 +47,7 @@ let server;
 try {
   const a = await buildHarness(path.join(work, "a"), { buildId: "a", transportVersion: 1 });
   const b = await buildHarness(path.join(work, "b"), { buildId: "b", transportVersion: 2 });
+  const released = await buildHarness(path.join(work, "released"), { buildId: "a", transportVersion: 1, previous: true });
   const workers = (dir) => readdirSync(path.join(dir, "assets")).filter((name) => /^(shared|sqlite)-worker-/.test(name));
   assert.equal(workers(a).length, 2);
   assert.equal(workers(a).filter((name) => workers(b).includes(name)).length, 0, "the two builds share a worker file");
@@ -50,6 +57,9 @@ try {
     server.serve([a]);
     const at = Date.now();
     await runEngine(engine, { a, b });
+    server.reset();
+    server.serve([released]);
+    await runEngine(engine, { a: released, b, previous: true });
     console.log(`  ${engine}: ${((Date.now() - at) / 1000).toFixed(1)} s`);
   }
 } finally {
@@ -65,13 +75,14 @@ for (const engine of engines) {
 console.log(`\n${results.length - failed.length} passed, ${failed.length} failed in ${((Date.now() - started) / 1000).toFixed(1)} s`);
 process.exit(failed.length || results.length === 0 ? 1 : 0);
 
-async function runEngine(engine, { a, b }) {
+async function runEngine(engine, { a, b, previous = false }) {
   const site = () => server.object(BOARD);
   const profile = mkdtempSync(path.join(work, `${engine}-`));
   const pageErrors = [];
   /** Every card a tab created, with how it was sent. */
   const made = [];
-  console.log(`\n${engine}`);
+  console.log(`\n${engine}${previous ? ", from the release before" : ""}`);
+  if (previous) site().speaks = 1;
 
   async function tab(context, build) {
     const page = await context.newPage();
@@ -150,6 +161,8 @@ async function runEngine(engine, { a, b }) {
         await steppedAside(page);
         assert.equal(await createdBy(page, "an older tab after the deploy"), "confirmed: not-ready");
       }
+      // The object is deployed after the pages.
+      site().speaks = 2;
       b2 = await tab(context, "b");
       await current(b2);
       for (const page of [b1, b2]) assert.equal(await createdBy(page, "a newer tab"), "instant");
@@ -205,22 +218,34 @@ async function runEngine(engine, { a, b }) {
       for (const card of made) await holds(b3, card.id);
     });
 
-    await check(engine, "build B's tabs close: build A's take the replicas back, with the write B left waiting", async () => {
+    // The release before can't read the file of this one, so there it is A that leaves the write.
+    const [leaving, staying] = previous ? ["A", "B"] : ["B", "A"];
+    await check(engine, `build ${leaving}'s tabs close: build ${staying}'s take the replicas back, with the write ${leaving} left waiting`, async () => {
       if (!b1 || !b2 || !b3) throw new Error("needs the tabs above");
+      let left = [b1, b2, b3];
+      let stay = [a1, a2, a3];
+      if (previous) {
+        server.serve([a, b]);
+        const a4 = await tab(context, "a");
+        await current(a4, HAND_OVER_MS);
+        [left, stay] = [[a1, a2, a3, a4], left];
+      }
       site().holdMutations = true;
-      // A write the object holds unanswered when B's last tab closes: the replica's file keeps it for the next holder.
-      assert.equal(await createdBy(b3, "left waiting by build B"), "instant");
+      // A write the object holds unanswered when the last tab closes: the replica's file keeps it for the next holder.
+      assert.equal(await createdBy(left.at(-1), `left waiting by build ${leaving}`), "instant");
       await until(() => site().held.length === 1, "the object got the held write");
-      for (const page of [b1, b2, b3]) await page.close();
+      const { snapshots } = site();
+      for (const page of left) await page.close();
       site().held.length = 0;
       site().holdMutations = false;
-      await until(() => site().cards.has(made.at(-1).id), "the write build B left waiting never reached the object");
-      for (const page of [a1, a2, a3]) {
-        await until(async () => (await status(page)).phase === "current" && (await state(page)).status === "ready", "a tab of build A never became current");
+      await until(() => site().cards.has(made.at(-1).id), `the write build ${leaving} left waiting never reached the object`);
+      for (const page of stay) {
+        await until(async () => (await status(page)).phase === "current" && (await state(page)).status === "ready", `a tab of build ${staying} never became current`);
         await page.waitForFunction(async (name) => (await window.harness.inspect(name)).writes.length === 0, BOARD, { timeout: 15_000 });
-        assert.equal(await createdBy(page, "build A holds again"), "instant");
+        assert.equal(await createdBy(page, `build ${staying} holds again`), "instant");
       }
-      for (const card of made) for (const page of [a1, a2, a3]) await holds(page, card.id);
+      assert.equal(site().snapshots, snapshots, "the replica was built again");
+      for (const card of made) for (const page of stay) await holds(page, card.id);
     });
 
     await check(engine, "every write reached the object exactly once", async () => {

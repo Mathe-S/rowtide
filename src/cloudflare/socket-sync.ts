@@ -466,6 +466,10 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
    * an empty delta when nothing changed. `last` goes with the pass's last
    * delta: after a commit its notice (`changed`), sent empty when no delta
    * was, and for a catch-up the object's life, if the device doesn't know it.
+   *
+   * Many changes go in several deltas, and only the last moves the device's
+   * version: the lists after it are about them all. A device that got the
+   * deltas and lost the lists asks from `from` again.
    */
   #catchUp(peer: Peer<C>, caller: SyncCaller, from: number, unlogged: ReadonlySet<string>, pass: Pass, onSync: boolean, last: Last = {}) {
     const { sql, rules } = this.#source;
@@ -490,7 +494,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
         written.add(table);
         if (!mine.has(table) && this.#ownDependencies().has(table) && this.#touches(caller, table, start, end, pass)) mine.add(table);
       }
-      const sent = this.#sendDelta(peer, caller, start, end, changes, held, pass, index === spans.length - 1 ? last : {});
+      const sent = this.#sendDelta(peer, caller, start, end, changes, held, pass, index === spans.length - 1 ? { from, last } : { at: from });
       for (const table of sent.reconcile) reconcile.add(table);
       for (const [table, rows] of changes) if (this.#parentTables().has(table)) this.#addParents(parents, caller, table, rows, sent.told.get(table), start, end, pass);
     });
@@ -511,7 +515,9 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
    * the whole table, or is scoped and the row was theirs before or after.
    * Otherwise the table is returned, to be reconciled by `visible`, which
    * names only rows they may hold. `told`: the changed rows of each table
-   * the caller heard of. `last` comes with the last part.
+   * the caller heard of. `sent`: the version the device moves on from with
+   * the first part, and what comes with the last one; or, when more ranges
+   * follow, the version it stays `at`.
    */
   #sendDelta(
     peer: Peer<C>,
@@ -521,7 +527,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     changes: Map<string, ChangedRows>,
     held: ReadonlySet<string>,
     pass: Pass,
-    last: Last,
+    sent: { from: number; last: Last } | { at: number },
   ): { reconcile: Set<string>; told: Map<string, SyncTableChanges> } {
     const tables: SyncTableChanges[] = [];
     const reconcile = new Set<string>();
@@ -564,10 +570,12 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const applied = receipts.get(caller.identity) ?? [];
     const parts = (shared && pass.shared.parts.get(span)) || this.#split(tables);
     if (shared) pass.shared.parts.set(span, parts);
-    // A part after the first carries more rows of the same version (from = to); `applied` and `changed` come with the last.
+    const moves = "from" in sent;
+    // A part that carries more rows of the version the device is at has `from` = `to`; `applied` and `last` come with the last.
     parts.forEach((part, index) => {
       const end = index === parts.length - 1;
-      peer.send({ t: "delta", from: index === 0 ? from : to, to, tables: part, applied: end ? applied : [], ...(end ? last : {}) });
+      const at = !moves ? { from: sent.at, to: sent.at } : { from: index === 0 ? sent.from : to, to };
+      peer.send({ t: "delta", ...at, tables: part, applied: end ? applied : [], ...(moves && end ? sent.last : {}) });
     });
     return { reconcile, told };
   }

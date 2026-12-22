@@ -197,6 +197,25 @@ describe("a dependency on single rows", () => {
     expect(listsOf(sent[0])).toEqual([{ table: "card_tags", ids: ['["d","fast"]'], ...about("a", "d") }]);
   });
 
+  it("goes after deltas of which only the last moves the version, so that a device that loses it asks for it all again", async () => {
+    const from = await object.version();
+    await object.mutate("cards.update", { id: "c", owner: READER });
+    // Someone else's row last: a device that had moved on past the first would never hear of the tags.
+    await object.mutate("cards.add", { id: "d", body: "car", owner: OTHER });
+    const to = await object.version();
+    for (const protocol of [1, 2]) {
+      const { sent } = await served(rulesOf({ tags: [own(cards)], comments: [] }), [READER], undefined, { from, protocol, limits: { deltaRows: 1 } });
+      expect(sent[0].map((message) => (message.t === "delta" ? [message.from, message.to, message.tables.flatMap(({ upsert }) => upsert.ids)] : message.t))).toEqual([
+        [from, from, ["c"]],
+        [from, to, []],
+        "visible",
+      ]);
+      // Synced to the end of it, whatever the first ones say.
+      const { sent: next } = await served(rulesOf({ tags: [own(cards)], comments: [] }), [READER], undefined, { from: to, protocol });
+      expect(next[0].map(({ t }) => t)).toEqual(["delta"]);
+    }
+  });
+
   it("reads the rows it lists and no more", async () => {
     await object.inObject((state) =>
       state.storage.sql.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) INSERT INTO card_tags (card_id, tag) SELECT 'c', 't' || i FROM n"),
