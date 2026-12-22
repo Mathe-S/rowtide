@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { copyPath } from "../../src/browser/index.ts";
-import { LOCATION, runner } from "../support/transport/app.mjs";
+import { CLOSE_TOKEN_EXPIRED, LOCATION, runner } from "../support/transport/app.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
-import { BOARD, FakeLocks, OTHER, PERSON, testHolder, until } from "../support/transport/test-hub.mjs";
+import { BOARD, FakeLocks, OTHER, PERSON, testHolder, tokenFor, until } from "../support/transport/test-hub.mjs";
 
 // A session that ends or changes with writes still waiting: nothing one
 // person wrote on the device reaches the object, a file or a message under
@@ -78,6 +78,84 @@ describe("a view-as session", () => {
     expect(plain.state()).toMatchObject({ saved: false });
     expect(f.disk.opened).toEqual([]);
     expect(f.disk.disk.size).toBe(0);
+  });
+
+  /** Ada with a saved copy, whose session a second tab then turns into a view. */
+  async function adaThenAView() {
+    let signedIn = true;
+    const token = () => (signedIn ? tokenFor(PERSON) : null);
+    const ada = f.tab(PERSON, { token });
+    f.hold(ada);
+    ada.open();
+    await f.current(ada);
+    expect(f.disk.disk.size).toBe(1);
+    const view = f.tab(PERSON, { viewAs: true, token });
+    view.open();
+    await until(() => expect(view.state()).toMatchObject({ saved: false }));
+    await f.current(view);
+    return { ada, view, signOut: () => (signedIn = false) };
+  }
+
+  it("that began as the person's own deletes their saved copies when the token is gone", async () => {
+    const { view, signOut } = await adaThenAView();
+    signOut();
+    f.server.openSockets(f.board)[0].connection.close(CLOSE_TOKEN_EXPIRED, "token expired");
+    await until(() => expect(view.state()?.ended).toBe("signed-out"));
+    await until(() => expect(f.disk.disk.size).toBe(0));
+    await until(() => expect(view.messages).toContainEqual({ t: "wiped", persons: [PERSON] }));
+  });
+
+  it("that began as the person's own deletes their saved copies when another person signs in", async () => {
+    await adaThenAView();
+    const adaPath = await copyPath(LOCATION, PERSON, BOARD);
+    const ben = f.tab(OTHER);
+    ben.open();
+    await until(() => expect(ben.status()?.phase).toBe("current"));
+    await until(() => expect([...f.disk.disk.keys()]).not.toContain(adaPath));
+  });
+
+  it("that was a view from the start says nothing of the person's saved copies when it ends", async () => {
+    // Ada's copy, left by an earlier visit.
+    const ada = f.tab();
+    const first = f.hold(ada);
+    ada.open();
+    await f.current(ada);
+    f.hub.close();
+    await first.close();
+    f.restart();
+
+    let signedIn = true;
+    const view = f.tab(PERSON, { viewAs: true, token: () => (signedIn ? tokenFor(PERSON) : null) });
+    f.hold(view);
+    view.open();
+    await f.current(view);
+    signedIn = false;
+    f.server.openSockets(f.board)[0].connection.close(CLOSE_TOKEN_EXPIRED, "token expired");
+    await until(() => expect(view.state()?.ended).toBe("signed-out"));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    // Her files are still there, so no tab may drop a sign-out it has on record for her.
+    expect(f.disk.disk.size).toBe(1);
+    expect(view.messages.filter((message) => message.t === "wiped")).toEqual([]);
+  });
+});
+
+describe("a wipe still owed to a person", () => {
+  it("is done when the session is only a view of them, and the view keeps its own copies", async () => {
+    const ada = f.tab();
+    const first = f.hold(ada);
+    ada.open();
+    await f.current(ada);
+    f.hub.close();
+    await first.close();
+    f.restart();
+
+    const view = f.tab(PERSON, { viewAs: true, wipes: [PERSON] });
+    view.open();
+    f.hold(view);
+    await f.current(view);
+    await until(() => expect(f.disk.disk.size).toBe(0));
+    expect(view.messages).toContainEqual({ t: "wiped", persons: [PERSON] });
+    expect((await view.inspect()).tables.cards).toBe(2);
   });
 });
 
