@@ -1,4 +1,4 @@
-import type { ReplicaWrite } from "../core/index.js";
+import type { ReplicaWrite, WireError } from "../core/index.js";
 
 /**
  * Instant writes waiting for the object, kept
@@ -28,8 +28,19 @@ export const replicaWrite = <Caller>({ tab: _tab, ...write }: PendingWrite<Calle
 
 export class PendingWrites<Caller> {
   readonly #writes = new Map<string, PendingWrite<Caller>>();
-  /** Those the object refused, until the replica has taken them out. */
-  readonly #refused = new Set<string>();
+  /** Those the object refused, and why, until the replica has taken them out. */
+  readonly #refused = new Map<string, WireError>();
+
+  /** Those a person takes back, until the replica has forgotten them: they don't go out meanwhile. */
+  readonly #held = new Set<string>();
+
+  hold(id: string) {
+    this.#held.add(id);
+  }
+
+  letGo(id: string) {
+    this.#held.delete(id);
+  }
 
   add(write: PendingWrite<Caller>) {
     this.#writes.set(write.id, write);
@@ -46,13 +57,30 @@ export class PendingWrites<Caller> {
   }
 
   /** The object refused the write: it isn't sent again while the replica still has to undo it, since by then it might run. */
-  refused(id: string) {
-    if (this.#writes.has(id)) this.#refused.add(id);
+  refused(id: string, error: WireError) {
+    if (this.#writes.has(id)) this.#refused.set(id, error);
+  }
+
+  /** What the object said of a write that still waits for the replica to show it, or null. */
+  word(id: string): { ok: true } | { ok: false; error: WireError } | null {
+    const error = this.#refused.get(id);
+    if (error) return { ok: false, error };
+    return this.#writes.get(id)?.answeredAt === undefined ? null : { ok: true };
+  }
+
+  get(id: string): PendingWrite<Caller> | undefined {
+    return this.#writes.get(id);
+  }
+
+  /** It went out: from here on it may have run. */
+  sent(id: string) {
+    const write = this.#writes.get(id);
+    if (write && write.sent !== true) this.#writes.set(id, { ...write, sent: true });
   }
 
   /** Those a new socket gets again, in order. */
   toSend(): PendingWrite<Caller>[] {
-    return this.all().filter((write) => !this.#refused.has(write.id));
+    return this.all().filter((write) => !this.#refused.has(write.id) && !this.#held.has(write.id));
   }
 
   /** Removes the writes a delta confirmed or the object refused; returns the ones that were waiting. */
@@ -63,6 +91,7 @@ export class PendingWrites<Caller> {
       if (!write) continue;
       this.#writes.delete(id);
       this.#refused.delete(id);
+      this.#held.delete(id);
       settled.push(write);
     }
     return settled;
@@ -120,6 +149,7 @@ export class PendingWrites<Caller> {
     const all = this.all();
     this.#writes.clear();
     this.#refused.clear();
+    this.#held.clear();
     return all;
   }
 }

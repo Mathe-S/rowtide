@@ -2,7 +2,7 @@ import { CATCH_UP_WINDOW_MS, SYNC_PROTOCOL, type Json } from "../core/index.js";
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
 import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./replica.js";
-import type { ReplicaState, DrainArgs, ForgetArgs, HolderWriteResult, OpenArgs, OpenedReplica, SnapshotOutcome, WriteArgs } from "./holder.js";
+import type { ReplicaState, DrainArgs, ForgetArgs, HolderWriteResult, OpenArgs, OpenedReplica, RememberArgs, SnapshotOutcome, WriteArgs } from "./holder.js";
 import type { ReplicaInboxItem, DrainResult, WriteSettled } from "./instant-writes.js";
 import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
@@ -19,6 +19,7 @@ import type {
   LinkCounters,
   MadeWrite,
   TabWrite,
+  WaitingWrite,
   WriteAnswer,
 } from "./messages.js";
 import { replicaWrite, type PendingWrite, type PendingWrites } from "./pending-writes.js";
@@ -83,6 +84,9 @@ import { TokenRefresh } from "./session-tokens.js";
  *   `mut` (again on each new socket, before newer ones), tells its tab once
  *   the object settled it (the answers go through `drain`), and keeps the
  *   drop limits. While the socket is down, writes run in the replica and wait.
+ * - **Whether a write ran** (`outcome`) is asked on the socket: for a tab, and
+ *   for a write given up here that an earlier visit may have sent, so the
+ *   person hears of it only when it didn't run or no one can say.
  */
 
 export const IDLE_CLOSE_MS = 10_000;
@@ -114,6 +118,13 @@ export const BEHIND_READS_MS = 5_000;
 
 /** The phases in which the replica hears nothing from the object. */
 const BEHIND_PHASES: ReadonlySet<ReplicaPhase> = new Set(["connecting", "retrying"]);
+
+/** How long a refused link waits for the object's word on the writes it sent just before. */
+const LAST_WORD_MS = 2_000;
+/** How long the object may take to say whether a mutation ran. */
+export const OUTCOME_WAIT_MS = 10_000;
+/** How often it is asked in vain about a write of an earlier visit before the person hears that it may have run. */
+const MAX_VAIN_ASKS = 3;
 
 /** How long a returning replica's catch-up over HTTP may take before the socket's is waited for alone. */
 export const CATCH_UP_WAIT_MS = 3_000;
@@ -161,6 +172,10 @@ export type LinkHost = {
   hasTab(tab: string): boolean;
   /** The caller the session's token names: writes a replica saved run as it. */
   caller?(): Promise<unknown>;
+  /** The caller a token last named, and when, or null. */
+  lastCaller?(): { caller: unknown; at: number } | null;
+  /** The replica remembers a caller from an earlier visit. */
+  remembered?(last: { caller: unknown; at: number }): void;
   /** The host's limits for a replica that saves its writes: how old one may be and still be sent (`CATCH_UP_WINDOW_MS`), and how many may wait (`DEFAULT_SAVED_WAITING_WRITES`). */
   savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
   maxWriteBytes?: number;
@@ -251,6 +266,8 @@ export class ObjectLink<Caller> {
   #speaks = SYNC_PROTOCOL;
   /** The current socket's object has answered a `sync` with rows or a snapshot. */
   #answered = false;
+  /** Writes may go out on the current socket (`#admitWrites`). */
+  #admitted = false;
   /** The object puts the `sync`'s number on what it sends. Per socket: its build may change between two. */
   #numbered = false;
   /** The object sends no rows until the next `sync`: the socket has sent none, or its last one ended in a `snapshot`. An error doesn't say so: it may answer something else. */
@@ -273,8 +290,19 @@ export class ObjectLink<Caller> {
   #saves = false;
   /** A replica has opened under this link, so its list has every write the replica saved before: a hub that restarted lacks the older ones until then. */
   #opened = false;
-  /** Writes that ended without being applied and that no tab heard of (`late`). */
+  /** Writes that ended without being confirmed and that no tab heard of (`late`). */
   #late: LateOutcome[] = [];
+  /** Those of them no replica holds: the object refused the person, and theirs was deleted. */
+  #unsaved: LateOutcome[] = [];
+  /** Writes the replica gave up that may have run: told as such only once the object has been asked. */
+  #unsure: LateOutcome[] = [];
+  /** How often the object was asked about those and said nothing. */
+  #vainAsks = 0;
+  #askingUnsure = false;
+  /** Asks on the current socket whether a mutation ran, by ID. */
+  readonly #asks = new Map<string, Set<(answer: { ran: boolean } | null) => void>>();
+  /** Told as each write is answered, and when the socket goes. */
+  #onWord: (() => void) | null = null;
   /** Refusals of writes no tab waits for, received with no replica open: recorded once one opens. */
   #heldRefusals: ReplicaInboxItem[] = [];
   /**
@@ -312,6 +340,7 @@ export class ObjectLink<Caller> {
           if (message.t === "writes" && this.#idleWithWrites && !this.#writesWaiting) this.#closeIdle();
         },
         tell: (tab, message) => host.tell(tab, message),
+        markSent: (ids) => this.#markSent(ids),
       },
       // A replica that saves its writes keeps them however long the socket is down.
       () =>
@@ -362,7 +391,7 @@ export class ObjectLink<Caller> {
     return this.#writes.lost;
   }
 
-  /** Writes that ended without being applied and that no tab heard of. */
+  /** Writes that ended without being confirmed and that no tab heard of. */
   get late(): readonly LateOutcome[] {
     return this.#late;
   }
@@ -375,6 +404,7 @@ export class ObjectLink<Caller> {
   async clearLate(ids: readonly string[]) {
     const gone = new Set(ids);
     if (!this.#late.some((outcome) => gone.has(outcome.id))) return;
+    this.#unsaved = this.#unsaved.filter((outcome) => !gone.has(outcome.id));
     // A frozen holder doesn't keep the notice up: it, or the next one, forgets them later.
     await this.#unlessStalled(this.#clearEnded([...gone]));
     if (!this.#closed) this.#setLate(this.#late.filter((outcome) => !gone.has(outcome.id)));
@@ -499,7 +529,14 @@ export class ObjectLink<Caller> {
   stop(reason: StopReason) {
     this.#stopped = reason;
     this.#stalled = this.#behind = this.#broken = false;
-    this.#forget(this.#writes.drop({ code: reason === "forbidden" ? "forbidden" : "unavailable" }));
+    const forbidden = reason === "forbidden";
+    const { forget, untold } = this.#writes.drop({ code: forbidden ? "forbidden" : "unavailable" }, this.#saves && !forbidden);
+    this.#forget(forget);
+    if (forbidden) {
+      // The replica goes, and its list with it: the tabs hear from here.
+      this.#unsaved = [...this.#late, ...this.#unsure.splice(0), ...untold];
+      this.#setLate(this.#unsaved);
+    }
     this.#closeSocket(1000, reason);
     this.#clearTimers();
     this.#setPhase(reason);
@@ -517,17 +554,129 @@ export class ObjectLink<Caller> {
     }
   }
 
-  /** Closes the socket and forgets everything (idle, or the session ended). */
-  close() {
+  /** Closes the socket and forgets everything. Saved writes go out another time, unless the session `ended` (`unauthenticated`) or stopped saving. */
+  close(ended?: "unauthenticated" | "unavailable") {
     this.#closed = true;
     this.#idleWithWrites = false;
     this.#stalled = this.#behind = this.#broken = false;
-    this.#forget(this.#writes.drop({ code: "unavailable" }));
+    this.#forget(this.#writes.drop({ code: ended ?? "unavailable" }, this.#saves && ended === undefined).forget);
     this.#closeSocket(1000, "closed");
     this.#live.closeAll(1000, "closed");
     this.#clearTimers();
     if (this.#restartTimer) clearTimeout(this.#restartTimer);
     this.#restartTimer = null;
+  }
+
+  // ---- Waiting writes and outcomes -------------------------------------------------
+
+  /** What waits for the object, oldest first. */
+  waiting(): WaitingWrite[] {
+    return this.pending.all().map(({ id, method, args, now, sent }) => ({ id, method, args, madeAt: now, sent: sent !== false }));
+  }
+
+  /** Drops a write that was never sent. False when it may have been, or when no replica is open to forget it. */
+  cancel(id: string): Promise<boolean> {
+    return this.#writes.cancel(id, async () => {
+      const holder = this.#host.holder();
+      const replica = this.#replica;
+      if (!holder || !replica || replica.generation !== holder.generation) return false;
+      try {
+        // Only then is it told: a write that came back with the next visit would run after all.
+        const tables = await this.#watched(() => holder.call<string[]>("forget", { id: replica.id, ids: [id] } satisfies ForgetArgs));
+        // Opened again meanwhile, with the list as it was: the write goes on.
+        if (this.#replica !== replica && this.pending.has(id)) return false;
+        if (tables.length && !this.#closed && !this.#stopped) this.#host.notify({ t: "changed", object: this.key, tables, version: this.#status.version, notice: [] });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  /** Asks the object whether the person's mutation ran, or null when it can't say now: no socket, or it is of an older build. */
+  outcome(id: string): Promise<{ ran: boolean } | null> {
+    const word = this.pending.word(id);
+    if (word) return Promise.resolve({ ran: word.ok });
+    if (!this.#numbered || this.#speaks !== SYNC_PROTOCOL) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const done = (answer: { ran: boolean } | null) => {
+        clearTimeout(timer);
+        const waiting = this.#asks.get(id);
+        waiting?.delete(done);
+        if (waiting?.size === 0) this.#asks.delete(id);
+        resolve(answer);
+      };
+      const timer = setTimeout(() => done(null), OUTCOME_WAIT_MS);
+      const waiting = this.#asks.get(id);
+      if (waiting) return void waiting.add(done);
+      this.#asks.set(id, new Set([done]));
+      if (!this.#send({ t: "outcome", id })) done(null);
+    });
+  }
+
+  #answerAsks(id: string, answer: { ran: boolean } | null) {
+    for (const done of [...(this.#asks.get(id) ?? [])]) done(answer);
+  }
+
+  /**
+   * Writes given up when the replica opened that an earlier visit may have
+   * sent: one that ran is over and no one is told; one that surely didn't
+   * ends as if it had never been sent; the rest stay `unknown`.
+   */
+  async #askUnsure() {
+    if (this.#askingUnsure || this.#unsure.length === 0) return;
+    this.#askingUnsure = true;
+    const socket = this.#socket;
+    try {
+      const asked = [...this.#unsure];
+      const answers = await Promise.all(asked.map((outcome) => this.outcome(outcome.id)));
+      // Lost meanwhile: the next socket is asked.
+      if (this.#socket !== socket || this.#stopped || this.#closed) return;
+      // No word on a socket that seems open: asked again with the next message, a few times. An object of 0.2 never says.
+      if (this.#speaks === SYNC_PROTOCOL && answers.includes(null) && ++this.#vainAsks < MAX_VAIN_ASKS) return;
+      this.#vainAsks = 0;
+      const told: LateOutcome[] = [];
+      asked.forEach((outcome, index) => {
+        const answer = answers[index];
+        if (answer?.ran) return;
+        // Receipts are kept this long: without one, a write made since hasn't run.
+        const sure = answer && this.#writes.objectNow() - outcome.madeAt < CATCH_UP_WINDOW_MS;
+        told.push(sure ? { ...outcome, outcome: outcome.error ? "refused" : "expired" } : outcome);
+      });
+      this.#unsure = this.#unsure.filter((outcome) => !asked.includes(outcome));
+      void this.#clearEnded(asked.filter((_, index) => answers[index]?.ran).map((outcome) => outcome.id));
+      if (told.length) this.#setLate([...this.#late, ...told]);
+    } finally {
+      this.#askingUnsure = false;
+    }
+  }
+
+  /** Before writes go out for the first time: the replica saves that they may have run. */
+  #markSent(ids: readonly string[]): Promise<boolean> | null {
+    const holder = this.#host.holder();
+    const replica = this.#replica;
+    // With no holder they go out all the same, and the next one is told when it lists its writes.
+    if (!this.#saves || !holder || !replica || replica.generation !== holder.generation) return null;
+    const run = this.#watched(() => holder.call("markSent", { id: replica.id, ids: [...ids] } satisfies ForgetArgs)).then(
+      () => true,
+      () => false,
+    );
+    // A frozen holder does it once it wakes, unless another takes over first.
+    return this.#unlessStalled(run).then((saved) => saved === true);
+  }
+
+  /** Resolves once the object has answered every write sent on this socket, or won't. */
+  async #lastWord() {
+    if (!this.#writes.unanswered) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, LAST_WORD_MS);
+      this.#onWord = () => {
+        if (this.#socket && !this.#closed && this.#writes.unanswered) return;
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    this.#onWord = null;
   }
 
   // ---- Application channels -----------------------------------------------------
@@ -676,7 +825,7 @@ export class ObjectLink<Caller> {
     // One the replica saved and this link took up: the tab that made it hears how it ends.
     if (this.pending.has(write.id)) return this.pending.claim(write.id, tab);
     if (this.#stopped || this.#closed) return;
-    const pending: PendingWrite<Caller> = { ...write, caller, tab };
+    const pending: PendingWrite<Caller> = { ...write, schemaVersion: this.spec.schemaVersion, caller, tab };
     const holder = this.#host.holder();
     const replica = this.#replica;
     this.#writes.keep(pending);
@@ -743,6 +892,8 @@ export class ObjectLink<Caller> {
       // It opens at its saved version: what waits here for the replica before it no longer fits.
       this.#asked++;
       this.#saves = opened.saved !== false;
+      if (opened.lastCaller) this.#host.remembered?.(opened.lastCaller);
+      this.#remember();
       this.#opened = true;
       this.#writes.limitsChanged();
       this.#takeUp(opened);
@@ -795,9 +946,11 @@ export class ObjectLink<Caller> {
       this.#numbered = false;
       this.#speaks = SYNC_PROTOCOL;
       this.#answered = false;
+      this.#admitted = false;
       this.#quiet = true;
       this.#sockets++;
       this.#step("socket-open");
+      this.#remember();
       this.#steadyTimer = setTimeout(() => this.#backoff.reset(), STEADY_SOCKET_MS);
       this.#keepalive = this.#wire.keepalive(
         () => socket.send(this.#wire.ping),
@@ -822,8 +975,7 @@ export class ObjectLink<Caller> {
         if (this.#socket !== socket) return;
         this.#syncQueued = false;
         await this.#withReplica((holder, id) => this.#sendSync(holder, id));
-        // Pending writes again under their first IDs, in order (the object runs a repeat once), before any newer one.
-        if (this.#socket === socket) this.#writes.flush();
+        this.#askSchema();
       });
     } catch {
       // A refused upgrade looks like a network failure here: the next try
@@ -840,6 +992,7 @@ export class ObjectLink<Caller> {
     this.#socket = null;
     this.#socketSynced = false;
     this.#missedNotices = true;
+    this.#dropAsks();
     // Writes sent on it and not confirmed go again on the next; the drop limit's clock starts now.
     this.#writes.socketLost();
     this.#clearSocketTimers();
@@ -901,6 +1054,9 @@ export class ObjectLink<Caller> {
         if (this.#handedOff && message.t === "delta") this.#noticeAlone(message);
         if (typeof message.n === "number") this.#numbered = true;
         this.#answered = true;
+        if (message.t !== "snapshot" || labelSchemaVersion(message.schema) === this.spec.schemaVersion) this.#admitWrites();
+        else if (!this.#host.holder()) return this.#otherSchema(message.schema);
+        if (this.#unsure.length) void this.#askUnsure();
         if (message.t === "snapshot") this.#quiet = true;
         return this.#take(message, message.n ?? this.#socketAsked);
       case "checks":
@@ -914,9 +1070,11 @@ export class ObjectLink<Caller> {
       case "error":
         // With an ID it refuses a write (or answers a subscription this link never makes); without, the sync itself.
         if (message.id) {
+          this.#answerAsks(message.id, null);
           if (!this.pending.has(message.id)) return;
-          this.pending.refused(message.id);
+          this.pending.refused(message.id, message.error);
           this.#take({ t: "refused", id: message.id, error: message.error });
+          this.#onWord?.();
           return;
         }
         return this.#enqueue(() => this.#syncError(message.error.code));
@@ -924,13 +1082,49 @@ export class ObjectLink<Caller> {
         // Settles once the replica reaches its version: a delta carries the write's rows.
         if (!this.pending.has(message.id)) return;
         this.pending.answered(message.id, message.version ?? null);
+        this.#onWord?.();
         return this.#take({ t: "answered", id: message.id, version: message.version ?? null });
+      case "outcome":
+        return this.#answerAsks(message.id, { ran: message.ran === true });
       case "authOk":
         if (typeof message.now === "number") this.#writes.learnClock(message.now);
         return;
       default:
         return;
     }
+  }
+
+  /**
+   * The object answered `sync`, and its schema is this code's: the pending
+   * writes go again under their first IDs, in order (the object runs a
+   * repeat once), before any newer one. An object of another schema gets
+   * none of them: they wait for the code that brings them over
+   * (`migrateWrite`), or for the object this code was deployed with.
+   */
+  #admitWrites() {
+    if (this.#admitted || !this.#socket) return;
+    this.#admitted = true;
+    void this.#writes.flush();
+  }
+
+  /**
+   * A hub whose replica is another's to hold still sends the writes it has:
+   * it asks for rows as an empty replica would, for the schema the answer
+   * names (`#admitWrites`), and reads none.
+   */
+  #askSchema() {
+    if (this.#socketSynced || this.#host.holder() || !this.pending.toSend().length) return;
+    const n = ++this.#asked;
+    if (!this.#send({ t: "sync", protocol: this.#speaks, schema: this.spec.schemaVersion, version: null, life: null, n })) return;
+    this.#socketAsked = n;
+    this.#quiet = false;
+    this.#socketSynced = true;
+  }
+
+  #otherSchema(schema: string) {
+    this.#status = { ...this.#status, version: null };
+    this.stop("schema-mismatch");
+    this.#host.schemaMismatch(labelSchemaVersion(schema), this.spec.schemaVersion);
   }
 
   /** Puts a message in the inbox; one queued turn takes everything there. */
@@ -1072,10 +1266,7 @@ export class ObjectLink<Caller> {
     if (labelSchemaVersion(schema) !== this.spec.schemaVersion) {
       // The object's replicas are built by other code: empty this one rather than download what it can't hold.
       await holder.call<ReplicaState>("reset", { id });
-      this.#status = { ...this.#status, version: null };
-      this.stop("schema-mismatch");
-      this.#host.schemaMismatch(labelSchemaVersion(schema), this.spec.schemaVersion);
-      return;
+      return this.#otherSchema(schema);
     }
     const url = this.#host.snapshotUrl(path);
     if (!url) throw new Error("The object named a snapshot outside this origin");
@@ -1096,9 +1287,7 @@ export class ObjectLink<Caller> {
         this.#changed(outcome.tables, outcome.version, "catching-up", undefined);
         return this.#sendSync(holder, id);
       case "schema-mismatch":
-        this.#status = { ...this.#status, version: null };
-        this.stop("schema-mismatch");
-        return this.#host.schemaMismatch(labelSchemaVersion(outcome.schema), this.spec.schemaVersion);
+        return this.#otherSchema(outcome.schema);
       case "cut":
         this.#changed([], null, "catching-up", undefined);
         throw new Error(outcome.reason);
@@ -1120,7 +1309,9 @@ export class ObjectLink<Caller> {
     if (code === "unavailable" && this.#socketSynced && !this.#answered && this.#speaks === SYNC_PROTOCOL) {
       this.#speaks = SYNC_PROTOCOL - 1;
       this.#quiet = true;
-      return this.#withReplica((holder, id) => this.#sendSync(holder, id));
+      this.#socketSynced = false;
+      await this.#withReplica((holder, id) => this.#sendSync(holder, id));
+      return this.#askSchema();
     }
     this.#setPhase("retrying");
     this.#resyncLater();
@@ -1129,6 +1320,9 @@ export class ObjectLink<Caller> {
   async #forbidden() {
     this.#replica = null;
     this.#status = { ...this.#status, version: null };
+    // Its refusals of the writes sent after `sync` are right behind: without them, those might have run.
+    await this.#lastWord();
+    if (this.#stopped || this.#closed) return;
     this.stop("forbidden");
     await this.#host.wipeReplica(this.spec);
   }
@@ -1282,12 +1476,19 @@ export class ObjectLink<Caller> {
     // Ended here with no replica open, or sent another way by the tab that got no answer.
     const over = writes.filter((write) => this.#leaveOut.has(write.id) && !this.pending.has(write.id)).map((write) => write.id);
     if (this.#saves) this.#leaveOut.clear();
-    this.#writes.adopt(over.length ? writes.filter((write) => !over.includes(write.id)) : writes);
+    const joined = this.#writes.adopt(over.length ? writes.filter((write) => !over.includes(write.id)) : writes);
     this.#forget(over);
+    // On a socket that takes writes already these follow. Otherwise they go with the others, in the replica's order.
+    if (joined && this.#admitted) void this.#writes.flush();
     // Seen by the person, or heard by a tab, while no replica was open.
     const cleared = [...this.#clearLater];
     void this.#clearEnded(cleared);
-    this.#setLate((opened.ended ?? []).filter((outcome) => !cleared.includes(outcome.id)));
+    const ended = (opened.ended ?? []).filter((outcome) => !cleared.includes(outcome.id));
+    // Told before under another holder: as it was told, since the object may have been asked.
+    const told = new Map(this.#late.map((outcome) => [outcome.id, outcome]));
+    this.#unsure = ended.filter((outcome) => outcome.outcome === "unknown" && !told.has(outcome.id));
+    this.#setLate([...ended.filter((outcome) => !this.#unsure.includes(outcome)).map((outcome) => told.get(outcome.id) ?? outcome), ...this.#unsaved]);
+    if (this.#answered) void this.#askUnsure();
     for (const item of this.#heldRefusals.splice(0)) this.#take(item);
     this.#host.quiet?.();
   }
@@ -1508,9 +1709,26 @@ export class ObjectLink<Caller> {
     if (!this.#handedOff) this.#host.notify({ t: "status", object: this.key, status: this.#status });
   }
 
+  /** The replica and the hub keep who the session's token names, to go on as them while none can be had. */
+  #remember() {
+    const last = this.#host.lastCaller?.();
+    const holder = this.#host.holder();
+    const replica = this.#replica;
+    if (!last || !this.#saves || !holder || !replica || replica.generation !== holder.generation) return;
+    void holder.call("remember", { id: replica.id, ...last } satisfies RememberArgs).catch(() => undefined);
+  }
+
+  /** The socket went: no one answers what was asked on it. */
+  #dropAsks() {
+    this.#numbered = this.#admitted = this.#answered = false;
+    for (const id of [...this.#asks.keys()]) this.#answerAsks(id, null);
+    this.#onWord?.();
+  }
+
   #closeSocket(code: number, reason: string) {
     const socket = this.#socket;
     this.#socket = null;
+    this.#dropAsks();
     this.#clearSocketTimers();
     try {
       socket?.close(code, reason);

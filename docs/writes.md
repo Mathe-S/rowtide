@@ -37,11 +37,11 @@ sends a confirmed write.
 - The tab's sync state is `ready`, a holder is attached, the replica has its
   first snapshot, no snapshot is downloading, and the replica is not
   `stalled` or stopped. Otherwise `not-ready`.
-- The hub has the session's token, or a tab gives it one: the write runs as
-  the person it names. Otherwise `not-ready`. This holds offline too: the
-  hub reuses a token with more than 90 seconds left
-  (`REUSE_TOKEN_WHILE_LEFT_MS`) and then asks `getToken` again, so a
-  `getToken` that fails without a connection ends instant writes there.
+- The hub knows who writes. It has the session's token, or a tab gives it
+  one; a token with more than 90 seconds left is used again
+  (`REUSE_TOKEN_WHILE_LEFT_MS`). When no token comes, a saved replica
+  [goes on as the same person](#offline-past-the-token) for a while. Otherwise
+  `not-ready`.
 - The link is not past [the drop limits](#limits). Otherwise `lost`.
 - Its message is no larger than [a write may be](#limits). Otherwise
   `too-large`.
@@ -63,6 +63,36 @@ The undo log lives in the replica file and is written in the write's own
 transaction. A worker that dies with writes waiting leaves a replica that
 knows them. The next holder undoes those entries and runs the waiting
 writes again before anything reads the replica.
+
+## Offline past the token
+
+A token runs out within minutes or hours, and an app offline can't get
+another. In a saved replica, queries and instant writes go on as the person
+the last token named, for `HubApp.offlineMs` after that token was last seen
+(seven days, `DEFAULT_OFFLINE_MS`; 0 stops with the token). The replica
+remembers who that was, so this holds for a browser opened again without a
+connection too. A replica in memory stops with the token.
+
+`getToken` has to fail when it can't reach your server (throw or reject), and
+answer null only for a person who is signed out: null ends the session.
+
+Nothing is sent without a fresh token, and the server checks each write as it
+arrives. So this decides what a person sees and may write down offline, not
+what they may do:
+
+- **The same person comes back.** A new token, a new socket, and the writes go.
+- **Someone else signs in.** The session ends, and the replica is deleted
+  with the writes in it. The tabs that made them hear `refused` with
+  `unauthenticated`, or `unknown` for one that was sent. None is ever sent as
+  the other person.
+- **Their access ended meanwhile.** The server refuses `sync` and each write.
+  The writes end as `refused` with `forbidden` and the replica is deleted.
+- **They are gone for longer.** Queries and writes answer `not-ready` until
+  there is a token. What waits stays, for as long as
+  [`savedWrites.maxAgeMs`](#writes-that-outlive-the-browser).
+
+A person whose access you withdraw can go on reading what their device holds
+until it is online again, or for `offlineMs`. Lower it where that matters.
 
 ## Rebase: `drain`
 
@@ -169,22 +199,34 @@ A device learns that a write was committed in one of two ways:
 | `{ local: true, error }` | Refused by the replica. Nothing was written or sent. |
 | `{ local: false, reason }` | Not run here: `not-ready`, `no-method`, `unruled`, `unavailable`, `lost` or `too-large`. |
 
-`settled` resolves once:
+`settled` resolves once, with an `outcome`:
 
-- `{ ok: true }`: a delta's `applied` listed the write, or the server
-  answered it and the replica reached that version, or stopped first.
-- `{ ok: false, error }`: the server refused it, with the server's error.
-  The rebase has undone it in the replica.
-- `{ ok: false, error }` with `forbidden` or `unavailable`: the write was
-  still waiting when the object stopped syncing (no access any more, a
-  schema mismatch, a row too large to send, `reload`, the session ended) or, in a memory replica,
-  was [closed for being idle](#limits). An open replica forgets the write, so it
-  is not sent again. The server may already have run it, if it was sent.
-- `{ ok: false, error }` with `unavailable` after `DeviceSync.stop()`: only
-  this tab stopped waiting. The hub still holds the write and sends it, or
-  the replica's file keeps it for the next visit.
+| `outcome` | What it says | In the replica |
+| --- | --- | --- |
+| `confirmed` | The server ran it: a delta's `applied` listed it, or the server answered it and the replica reached that version, or stopped first. | Its rows stay. |
+| `refused`, with `error` | It didn't run and won't. The server's error, or one of Rowtide's: `forbidden`, `unauthenticated` or `unavailable` for a write that was never sent, `cancelled`, `too_old_schema`, `too_large`. | Undone. |
+| `expired` | It didn't run and won't: it was too old to send. | Undone. |
+| `kept` | Not over yet: this page stops, the write stays on the device, and a later page sends it. | Saved in the file. |
+| `unknown`, sometimes with `error` | It was sent, no answer came, and none can any more. It ran once or not at all. | Gone with the replica. |
 
-So read `unavailable` as "not known", not as "not written".
+`kept` is what a tab hears when it stops (`DeviceSync.stop()`), is asked to
+reload, or when the replica stops for a schema or a row it can't hold. The
+write ends later, and then shows among the
+[late outcomes](#late-outcomes) if it wasn't confirmed.
+
+`unknown` is rare. It takes a write that was sent, a socket that dropped
+before the answer, and an end that comes before the next socket: the person
+signed out or lost access, or the replica was in memory and its last tab
+closed. Say that it may not have been saved, not that it wasn't. Where a
+later page can still ask, Rowtide asks by itself before it says anything.
+
+**Asking by ID.** `ReplicaHandle.outcome(id)` asks the server whether a write
+ran, and answers from its receipt: `{ ran: true }`, `{ ran: false }`, or null
+when it can't be asked now (no connection, or a server of 0.2). It works for
+any write that has a receipt, so also for a confirmed write you sent over
+HTTP and got no answer to. A person can ask about their own writes only.
+`ran: false` is not a promise: a write on its way may still arrive, and one
+from before the receipts that are kept has none.
 
 `write` itself answers `local: false` with `unavailable` when the hub went,
 or the holder stopped answering, before the outcome was known. The caller
@@ -192,15 +234,37 @@ sends the write another way, so it must not also go out from the replica:
 the tab tells the next hub to drop it, and a write that a frozen holder runs
 late is undone.
 
+## What waits, and taking it back
+
+`ReplicaHandle.pendingWrites()` lists the writes that wait for the server, of
+this visit and of earlier ones: `id`, `method`, `args`, `madeAt` (on the
+server's clock) and `sent`. `cancelWrite(id)` takes back one that was never
+sent: it is undone here, taken out of the file, and its tab hears `refused`
+with `cancelled`. It answers false when the write isn't waiting, may have been
+sent, or can't be taken out of the file now, and then nothing has changed.
+
+<!-- excerpt: examples/excerpts/browser/writes.tsx#writes-pending -->
+```ts
+export async function undoLast(handle: ReplicaHandle): Promise<boolean> {
+  const waiting = await handle.pendingWrites();
+  const last = waiting.at(-1);
+  // One that was sent may have run: undo that with a write of its own.
+  return last !== undefined && !last.sent && (await handle.cancelWrite(last.id));
+}
+```
+
+The list is empty until the replica is open. There is no event for it: ask
+again when `DeviceSyncState.pendingWrites` changes, which counts them.
+
 ## Writes that outlive the browser
 
 A saved replica keeps its waiting writes in its own SQLite file, in two
 internal tables:
 
 - `_pending`: one row per waiting write (ID, method, arguments, the time it
-  was made, how the device's clock was corrected to get it, the caller), in
-  order. The row is written in the transaction
-  that runs the write and deleted in the one that settles it, so the rows a
+  was made, how the device's clock was corrected to get it, the caller, the
+  schema it was made for, whether it may have been sent), in order. The row
+  is written in the transaction that runs the write and deleted in the one that settles it, so the rows a
   write changed, how to undo them and the write itself are saved together
   or not at all.
 - `_pending_ended`: writes that ended without being applied.
@@ -218,7 +282,12 @@ object:
    once. Its answer's `version` confirms the write once the replica reaches
    it.
 
-At step 1, a saved write older than `savedWrites.maxAgeMs` (seven days
+Before it sends a write for the first time, the hub has the replica save that
+it may have been sent. So the next visit knows which ones surely never ran.
+
+At step 1, a write made with other code is
+[brought over](./schema-and-migrations.md#writes-that-wait-across-a-deploy), and
+one older than `savedWrites.maxAgeMs` (seven days
 unless the host says otherwise) is not sent: it is undone and recorded as
 `expired`. The age is measured on the device's own clock, so a device whose
 clock is days wrong still keeps its writes as long as the clock stays that
@@ -232,15 +301,16 @@ socket returns, and the server's `writeTooOld` refuses them.
 const app: HubApp<Caller> = {
   // …
   savedWrites: { maxAgeMs: 7 * 24 * 60 * 60_000, maxWaiting: 1_000 },
-maxWriteBytes: 512 * 1024,
+  maxWriteBytes: 512 * 1024,
+  offlineMs: 7 * 24 * 60 * 60_000,
 };
 ```
 
 ### Late outcomes
 
-A write whose tab has closed has nobody waiting for its `settled`. If the
-server refuses it, or it was too old or too large to send, the replica
-keeps a record until the person has seen it:
+A write whose tab has closed has nobody waiting for its `settled`. If it ends
+without being confirmed, the replica keeps a record until the person has seen
+it:
 
 <!-- excerpt: examples/excerpts/browser/writes.tsx#writes-late -->
 ```tsx
@@ -253,7 +323,8 @@ export function LateWrites({ handle }: { handle: ReplicaHandle | null }) {
     <section>
       {outcomes.map(({ id, method, madeAt, outcome, error }) => (
         <p key={id}>
-          {method} from {new Date(madeAt).toLocaleString()} {outcome === "refused" ? `was refused: ${error?.code}.` : `was ${outcome === "expired" ? "too old" : "too large"} to send.`}
+          {method} from {new Date(madeAt).toLocaleString()}{" "}
+          {outcome === "refused" ? `was refused: ${error?.code}.` : outcome === "expired" ? "was too old to send." : "may not have been saved."}
         </p>
       ))}
       <button type="button" onClick={() => clear()}>
@@ -265,7 +336,12 @@ export function LateWrites({ handle }: { handle: ReplicaHandle | null }) {
 ```
 
 Each outcome has the write's `id` and `method`, `madeAt`, `endedAt`,
-`outcome` (`refused`, `expired` or `too-large`) and, for a refusal, the server's `error`.
+`outcome` (`refused`, `expired` or `unknown`) and, for a refusal, the `error`.
+One that can't go out any more and may have been sent on an earlier visit
+isn't shown at once: the hub first asks the server whether it ran. If it did,
+nothing is shown. If it surely didn't, it is `refused` or `expired`. It is
+`unknown` when the server can't say: it is of 0.2, the write is older than
+its receipts, or it was asked three times and said nothing.
 `clear(ids)` forgets those, `clear()` all of them; they leave the list once
 the replica has forgotten them, so a notice that went stays gone. Without React,
 `handle.lateOutcomes`, `handle.onLateOutcomes(listener)` and
@@ -287,7 +363,9 @@ A confirmed write leaves no record: the person sees its rows.
   and the writes in them. Warn first: `state.pendingWrites` counts the
   waiting writes of the objects the tab has open.
 - **Losing access.** When the server answers `forbidden`, the replica is
-  deleted with its waiting writes and its late outcomes.
+  deleted. How its waiting writes ended is told to the tabs that made them,
+  or as late outcomes, which are then in the hub's memory alone: they are lost
+  if the browser closes before anyone has seen them.
 - **A file the browser evicted or that can't be read.** The replica is built
   again from a snapshot, without them.
 - **`unusedMs` without use** deletes the replica (30 days in the examples).
@@ -295,9 +373,8 @@ A confirmed write leaves no record: the person sees its rows.
   and rebuilds it, without its saved writes. This happens while pages of
   both versions are open after a deploy, and after rolling back.
 
-A schema change does keep them: the replica is built again, its saved writes
-and records are carried into the new file, and the writes run over the new
-snapshot.
+A schema change does keep them
+([how](./schema-and-migrations.md#writes-that-wait-across-a-deploy)).
 
 ## Ordering across a reconnect
 
@@ -305,9 +382,10 @@ snapshot.
 
 - A new write goes out at once only when every older one has gone out on the
   current socket. Otherwise it waits.
-- On a new socket the link sends `sync` from the open replica first, then
-  every waiting write again under its first ID, in order, before any newer
-  write.
+- On a new socket the link sends `sync` from the open replica first. Once the
+  server has answered it, and with the schema version of this page's code, the
+  link sends every waiting write again under its first ID, in order, before
+  any newer write. A server of another schema gets none of them.
 - The server sends a commit's deltas before the writer's `mutResult`, as
   long as the host calls `afterCommit` before it answers. The replica then
   sees a write's rows before its answer.
@@ -319,10 +397,9 @@ snapshot.
   `DEFAULT_MAX_WRITE_BYTES`). A larger one answers `too-large` before it
   runs, so it can't sit first in line and never get through. Send it as a
   confirmed write over HTTP, or keep the large part in a file store and
-  write its address. A write saved under a higher limit is undone and ends
-  as a late outcome when the replica is next opened; those behind it go
-  out. If the earlier visit sent it and closed before the answer, the server
-  may have run it, as with one that `expired`.
+  write its address. A write saved under a higher limit is undone when the
+  replica is next opened and ends as `refused` with `too_large`; those behind
+  it go out.
 - **A saved replica.** Waiting writes are in the file
   ([above](#writes-that-outlive-the-browser)). There is no time limit while
   the socket is down. Once
@@ -352,8 +429,8 @@ snapshot.
   - From a saved replica, until they settle, however long that takes.
   - From a memory replica, until they settle, the link is `lost`, or two
     more minutes pass. Then it closes, and the writes settle as
-    `unavailable` and are dropped. In an application that closes an object's
-    handle when the person moves to another screen, keep the handle open
+    `unknown`, or as `refused` with `unavailable` when they were never sent.
+    In an application that closes an object's handle when the person moves to another screen, keep the handle open
     until its writes have settled.
 
 ## Transaction boundaries

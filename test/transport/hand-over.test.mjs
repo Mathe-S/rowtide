@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { ReplicaHolder, ReplicaStore, HOLDER_IMMEDIATE_OPS, serveRpc, startDeviceSync } from "../../src/browser/index.ts";
 import { HOLDER_LOCK, LOCATION, runner, tabApp } from "../support/transport/app.mjs";
+import { OTHER_SCHEMA } from "../support/replicas.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
 import { boardSpec, PERSON, testHub, TestTab, tokenFor, until } from "../support/transport/test-hub.mjs";
 
@@ -121,8 +122,8 @@ describe("a hub asked to let its holder go", () => {
     await before.close();
     f.board.cards.delete("a");
     f.board.release();
-    await until(() => expect(tab.settled("write-kept")).toMatchObject({ ok: true }));
-    await until(() => expect(tab.settled("write-refused")).toMatchObject({ ok: false }));
+    await until(() => expect(tab.settled("write-kept")).toMatchObject({ outcome: "confirmed" }));
+    await until(() => expect(tab.settled("write-refused")).toMatchObject({ outcome: "refused" }));
     expect(tab.writes().pending).toBe(0);
 
     f.hold(tab);
@@ -164,9 +165,23 @@ describe("a hub asked to let its holder go", () => {
     await until(() => expect(tab.state().holder).toBe(false));
     await before.close();
     back();
-    await until(() => expect(tab.settled("write-offline")).toMatchObject({ ok: true }));
+    await until(() => expect(tab.settled("write-offline")).toMatchObject({ outcome: "confirmed" }));
     expect(f.board.cards.has(id)).toBe(true);
     expect(tab.status().phase).toBe("waiting");
+  });
+
+  it("without a holder too, sends nothing to an object of another schema, and asks for the reload", async () => {
+    const before = f.holder();
+    const tab = await holding("one", before);
+    f.drop();
+    await tab.write("cards.create", { id: randomUUID(), body: "made offline" }, "write-offline");
+    tab.send({ t: "holder-release", generation: "one" });
+    await until(() => expect(tab.state().holder).toBe(false));
+    await before.close();
+    f.board.schema = OTHER_SCHEMA;
+    f.server.add(f.board);
+    await until(() => expect(tab.messages.some((message) => message.t === "reload")).toBe(true));
+    expect([f.muts(), tab.settled("write-offline")?.outcome]).toEqual([[], "kept"]);
   });
 
   it("restarted, sends nothing before it has opened the replica, whose saved writes are older", async () => {
@@ -187,7 +202,7 @@ describe("a hub asked to let its holder go", () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(f.muts()).toEqual([]);
     f.hold(again, holder);
-    await until(() => expect(again.settled("write-edit")).toMatchObject({ ok: true }));
+    await until(() => expect(again.settled("write-edit")).toMatchObject({ outcome: "confirmed" }));
     expect(f.muts().map((message) => message.id)).toEqual(["write-create", "write-edit"]);
   });
 
@@ -227,7 +242,7 @@ describe("a hub asked to let its holder go", () => {
         f.board.cards.delete("a");
         const refuse = async () => {
           f.board.release();
-          await until(() => expect(tab.settled("write-refused")).toMatchObject({ ok: false }));
+          await until(() => expect(tab.settled("write-refused")).toMatchObject({ outcome: "refused" }));
         };
         if (when === "before") await refuse();
         await throughMemory(tab, when === "during" ? refuse : undefined);
@@ -520,7 +535,7 @@ describe("tabs of two builds", () => {
     await until(() => expect(a2.sync.state.holding).toBe(true));
     await waiting(b);
     f.board.release();
-    expect(await write.settled).toEqual({ ok: true });
+    expect(await write.settled).toEqual({ outcome: "confirmed" });
     await ready(b);
     await waiting(a2);
     expect(f.board.cards.has(id)).toBe(true);
@@ -543,7 +558,7 @@ describe("tabs of two builds", () => {
     await until(() => expect(a2.sync.state.holding).toBe(true));
     await waiting(b);
     back();
-    expect(await write.settled).toEqual({ ok: true });
+    expect(await write.settled).toEqual({ outcome: "confirmed" });
     await until(() => expect(b.sync.state.holding).toBe(true));
     await close();
   });

@@ -18,7 +18,7 @@ import {
   type WireError,
 } from "../core/index.js";
 import { changedRows, changedScopes, countChangedRows, logReaches, syncState, tablesReachingRules, type ChangedRows } from "./change-log.js";
-import { receiptsBetween } from "./receipts.js";
+import { readReceipt, receiptsBetween } from "./receipts.js";
 import { objectLife } from "./sync-tables.js";
 import { seesWholeTable, visibleIds, visibleRows, type SyncSource, type VisibleIds } from "./visible-rows.js";
 
@@ -237,6 +237,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       if (message.t === "sync") this.#sync(peer, attachment, message);
       else if (message.t === "rows") this.#rows(peer, attachment, message);
       else if (message.t === "follow") this.#noScope(peer, message);
+      // A person's receipts are their own: no role is needed to ask.
+      else if (message.t === "outcome") peer.send({ t: "outcome", id: message.id, ran: readReceipt(this.#source.sql, attachment.caller.identity, message.id) !== undefined });
       else this.#check(peer, attachment);
     });
   }

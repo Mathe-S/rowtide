@@ -1,4 +1,5 @@
-import type { ReplicaInboxItem, ReplicaRunner, ReplicaWrite, ReplicaWriteResult, Json, WriteSettled } from "../core/index.js";
+import { migrationsIn } from "../core/index.js";
+import type { ReplicaInboxItem, ReplicaRunner, ReplicaWrite, ReplicaWriteResult, Json, WireError, WriteSettled } from "../core/index.js";
 import { bindable, quote } from "./replica-tables.js";
 import type { CheckResult, ReplicaSnapshot, SnapshotEnd, SnapshotStart, DeltaMessage, Replica, RowsMessage, SnapshotResult } from "./replica.js";
 import { sizeOfWrite, type LateOutcome } from "./saved-writes.js";
@@ -35,8 +36,11 @@ import { UndoConflictError } from "./undo-log.js";
  *   write is saved in the transaction that runs it and removed in the one
  *   that settles it. A link's first opening of a replica takes up what it
  *   saved (`replace` with `adopt`), so writes outlive the browser. A write
- *   the object refused, or one too old or too large to send, is recorded as ended until
- *   a tab has heard of it.
+ *   the object refused, or one that can't be sent any more, is recorded as
+ *   ended until a tab has heard of it.
+ * - **Another schema.** A write taken up from a replica of another schema
+ *   version is brought over first (`ReplicaRunner.migrateWrite`), under its
+ *   first ID, so a write that had run is still answered from its receipt.
  */
 
 export type { ReplicaInboxItem, ReplicaWrite, WriteSettled };
@@ -70,9 +74,9 @@ export type ReplaceOptions<Caller> = {
    * there untouched for a hub that knows of it.
    */
   adopt?: boolean;
-  /** Saved writes made before this time, on the device's own clock, are too old to send: dropped and recorded as `expired`. */
+  /** Saved writes made before this time, on the device's own clock, are too old to send: dropped and recorded as ended. */
   oldest?: number;
-  /** Saved writes larger than this (`sizeOfWrite`) can't be sent: dropped and recorded as `too-large`. */
+  /** Saved writes larger than this (`sizeOfWrite`) can't be sent: dropped and recorded as ended. */
   maxBytes?: number;
   /** The session's caller: writes taken up from the replica run as it rather than as the caller saved with them. */
   caller?: Caller | null;
@@ -135,13 +139,13 @@ export class ReplicaWrites<Caller> {
    * Replaces the list when a holder opens the replica: undoes every entry the
    * log holds, leftovers of a worker that died included, then runs the
    * writes in order. With `adopt`, the writes the replica saved come first,
-   * but for those too old or too large to send.
+   * but for those that can't be sent any more. Throws when `migrateWrite`
+   * does: nothing has changed then, and the writes wait for code that can.
    */
   replace(runner: ReplicaRunner<Caller> | null, writes: readonly ReplicaWrite<Caller>[], options: ReplaceOptions<Caller> = {}): ReplaceResult<Caller> {
     const replica = this.#replica;
     const { adopt, oldest, maxBytes, caller, now = Date.now() } = options;
-    const expired: ReplicaWrite<Caller>[] = [];
-    const tooLarge: ReplicaWrite<Caller>[] = [];
+    const over: LateOutcome[] = [];
     let list = [...writes];
     if (adopt) {
       const given = new Set(writes.map((write) => write.id));
@@ -150,10 +154,25 @@ export class ReplicaWrites<Caller> {
       for (const write of replica.savedWrites.all<Caller>()) {
         listed.set(write.id, write);
         if (given.has(write.id)) continue;
+        const end = (outcome: "refused" | "expired", error?: WireError) =>
+          over.push({
+            id: write.id,
+            method: write.method,
+            madeAt: write.now,
+            endedAt: now,
+            // One an earlier visit may have sent may have run.
+            outcome: write.sent === false ? outcome : "unknown",
+            ...(error ? { error } : {}),
+          });
         // `now` is the object's time: the device may be days from it, and `oldest` is the device's.
-        if (oldest !== undefined && write.now - (write.clockOffset ?? 0) < oldest) expired.push(write);
-        else if (maxBytes !== undefined && sizeOfWrite(write) > maxBytes) tooLarge.push(write);
-        else taken.push(caller ? { ...write, caller } : write);
+        if (oldest !== undefined && write.now - (write.clockOffset ?? 0) < oldest) {
+          end("expired");
+          continue;
+        }
+        const moved = this.#migrated(runner, write);
+        if (!moved) end("refused", { code: "too_old_schema" });
+        else if (maxBytes !== undefined && sizeOfWrite(moved) > maxBytes) end("refused", { code: "too_large" });
+        else taken.push(caller ? { ...moved, caller } : moved);
       }
       // A tab that sends its write again doesn't say how its clock was corrected or what it was made for; the saved one does.
       const known = writes.map((write) => ({ ...listed.get(write.id), ...write }));
@@ -162,10 +181,7 @@ export class ReplicaWrites<Caller> {
     const save = () => {
       if (adopt === undefined) for (const write of list) replica.savedWrites.add(write);
       else replica.savedWrites.replace(list);
-      const end = (write: ReplicaWrite<Caller>, outcome: "expired" | "too-large") =>
-        replica.savedWrites.end({ id: write.id, method: write.method, madeAt: write.now, endedAt: now, outcome });
-      for (const write of expired) end(write, "expired");
-      for (const write of tooLarge) end(write, "too-large");
+      for (const outcome of over) replica.savedWrites.end(outcome);
     };
     const tables = new Set<string>();
     try {
@@ -181,6 +197,22 @@ export class ReplicaWrites<Caller> {
     }
     this.#writes = list;
     return { tables: [...tables], writes: list, ended: replica.savedWrites.ended() };
+  }
+
+  /** A write as this code's methods take it, or null when it can't be brought over. */
+  #migrated(runner: ReplicaRunner<Caller> | null, write: ReplicaWrite<Caller>): ReplicaWrite<Caller> | null {
+    const { schemaVersion } = this.#replica;
+    if (write.schemaVersion === undefined || write.schemaVersion === schemaVersion || !runner?.migrateWrite) return write;
+    const from = { schemaVersion: write.schemaVersion, migrations: migrationsIn(write.schemaVersion) };
+    const moved = runner.migrateWrite({ id: write.id, method: write.method, args: write.args, madeAt: write.now }, from);
+    return moved && { ...write, method: moved.method, args: moved.args, schemaVersion };
+  }
+
+  /** The hub is about to send these: whoever takes them up later knows they may have run. */
+  markSent(ids: readonly string[]) {
+    const sent = new Set(ids);
+    this.#replica.savedWrites.markSent(ids);
+    this.#writes = this.#writes.map((write) => (sent.has(write.id) ? { ...write, sent: true } : write));
   }
 
   /** Takes writes off the list (their tabs were told they ended): undone, removed from the saved list, and the rest run again. Returns the tables it changed. */

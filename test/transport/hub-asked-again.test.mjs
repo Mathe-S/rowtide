@@ -223,6 +223,6 @@ describe("a write waiting while the replica is busy and its socket closes", () =
     await settled();
     expect(f.muts().map(({ id }) => id)).toEqual(["w1"]);
     f.board.release();
-    await until(() => expect(on.settled("w1")).toMatchObject({ ok: true }));
+    await until(() => expect(on.settled("w1")).toMatchObject({ outcome: "confirmed" }));
   });
 });

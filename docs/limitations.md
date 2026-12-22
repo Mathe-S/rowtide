@@ -37,11 +37,11 @@ not kept:
 - past the host's count for a saved replica (1,000), where new instant
   writes answer `lost` while the socket is down;
 - in a memory replica whose object every tab closed: after about two
-  minutes without the server its waiting writes settle as `unavailable` and
-  are dropped ([limits](./writes.md#limits));
-- when the page is asked to reload for a newer schema, or the replica stops
-  for a schema it can't follow, while a tab waits for them: they settle as
-  `unavailable` and are dropped;
+  minutes without the server its waiting writes are dropped, and their tab
+  hears so ([limits](./writes.md#limits));
+- in a memory replica when the page is asked to reload for a newer schema;
+- when they don't fit a new schema and `migrateWrite` says so: they are
+  refused with `too_old_schema`;
 - when the replica is deleted: sign-out, another person signing in, access
   lost, or the browser evicting its files;
 - when a page of an older version of Rowtide opens the replica, as after a
@@ -49,9 +49,17 @@ not kept:
 - when the object was wiped while they waited: they are refused with
   `conflict`, since the rows they were made over are gone.
 
-A refusal counts as told once it was sent to the tab that made the write. If
-that tab closes or crashes in the moment before it reads it, no other tab
-hears of it.
+Three gaps in what a person is told:
+
+- A refusal counts as told once it was sent to the tab that made the write. If
+  that tab closes or crashes in the moment before it reads it, no other tab
+  hears of it.
+- When access ended, the replica goes, and what became of its waiting writes is
+  in memory only: closing the browser before anyone has seen it loses it.
+- A write that goes out while no tab holds the replica (in the moment one
+  tab hands over to another) isn't saved as sent. If the browser dies before
+  the next tab has the replica open and the write then can't be sent again, it
+  is called `refused` or `expired` though it may have run.
 
 A write runs once on the server only while the host keeps its receipts long
 enough and refuses older writes

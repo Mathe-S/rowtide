@@ -1,4 +1,4 @@
-import type { ReplicaMigrations, ReplicaObject, Json, NotLocalReason, WireError } from "../core/index.js";
+import type { ReplicaMigrations, ReplicaObject, Json, NotLocalReason, WireError, WriteOutcome } from "../core/index.js";
 import type { CheckMismatch } from "./replica.js";
 import type { LateOutcome } from "./saved-writes.js";
 
@@ -90,6 +90,17 @@ export type TabWrite = { id: string; method: string; args: Json };
 /** A write that ran in the replica: a tab keeps it to hand it to a restarted hub (`life`: the object's, of the replica it ran in). */
 export type MadeWrite = TabWrite & { now: number; life?: string };
 
+/** An instant write that waits for the object, for a list of them. */
+export type WaitingWrite = {
+  id: string;
+  method: string;
+  args: Json;
+  /** The `now` it ran with: the object's time, as the device knew it. */
+  madeAt: number;
+  /** Whether it may have been sent: until then it can be cancelled. */
+  sent: boolean;
+};
+
 /** The holder's `query` operation: one client query over one open replica, as the person. */
 export type ReplicaQueryArgs<Caller> = { id: number; method: string; args: Json; caller: Caller | null };
 
@@ -136,6 +147,12 @@ export type TabMessage =
   | { t: "call"; id: number; op: "query"; object: ReplicaObject; method: string; args: Json }
   /** Runs an instant write in the replica and sends it to the object; answered with a `WriteAnswer`, then `settled` once the object decided. */
   | { t: "call"; id: number; op: "write"; object: ReplicaObject; write: TabWrite }
+  /** The object's waiting writes, oldest first; answered with `WaitingWrite[]`. */
+  | { t: "call"; id: number; op: "waiting"; object: ReplicaObject }
+  /** Drops a write that was never sent; answered with whether it did. */
+  | { t: "call"; id: number; op: "cancel"; object: ReplicaObject; write: string }
+  /** Asks the object whether a mutation ran; answered with `{ ran }`, or null when it can't be asked now. */
+  | { t: "call"; id: number; op: "outcome"; object: ReplicaObject; write: string }
   /** A write this tab made that a restarted hub doesn't know: kept and sent under its first ID and `now`. */
   | { t: "resend"; object: ReplicaObject; write: MadeWrite }
   /** Writes this tab asked for and got no answer to (the hub went): the tab sends them another way, so a replica that saved one drops it. */
@@ -186,10 +203,9 @@ export type HubMessage =
    * write run in the replica alone, rows asked for).
    */
   | { t: "changed"; object: string; tables: string[]; version: number | null; notice?: string[] }
-  /** To the tab that made it: a delta confirmed the write, or the object refused it (the replica has undone it then). */
-  | { t: "settled"; object: string; id: string; ok: true }
-  | { t: "settled"; object: string; id: string; ok: false; error: WireError }
-  /** Every write of the object's replica that ended without being applied and that no tab heard of: the whole list, on each change. */
+  /** To the tab that made it: how the write ended for it. */
+  | ({ t: "settled"; object: string; id: string } & WriteOutcome)
+  /** Every write of the object's replica that ended without being confirmed and that no tab heard of: the whole list, on each change. */
   | { t: "late"; object: string; outcomes: LateOutcome[] }
   /** The object's writes waiting for it, and whether they are past the drop limits. */
   | { t: "writes"; object: string; pending: number; lost: boolean }

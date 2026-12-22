@@ -71,6 +71,20 @@ describe("a replica the release before left", () => {
     ]);
   });
 
+  it("adds what 0.3.0-alpha.0 left out of its own format", async () => {
+    await leftBehind();
+    const { replica } = await visit(now);
+    replica.db.exec("ALTER TABLE _pending DROP COLUMN sent; ALTER TABLE _replica DROP COLUMN caller; ALTER TABLE _replica DROP COLUMN caller_at");
+    const next = await visit(now);
+    expect([next.created(), titles(next.replica), next.replica.lastCaller()]).toEqual([false, ["milk", "eggs", "tea", "salt"], null]);
+    // Whether they were sent isn't known.
+    expect(next.replica.savedWrites.all().map(({ id, sent }) => [id, sent])).toEqual([["w1", undefined], ["w2", undefined]]);
+    next.replica.rememberCaller(ANN, NOW);
+    next.writes.write(runner, { ...write("w3"), sent: false });
+    const last = await visit(now);
+    expect([last.replica.lastCaller(), last.replica.savedWrites.all().at(-1).sent]).toEqual([{ caller: ANN, at: NOW }, false]);
+  });
+
   it("upgrades whole or not at all", async () => {
     await leftBehind();
     store.close();

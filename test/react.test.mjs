@@ -258,9 +258,9 @@ describe("the hooks in a tab", () => {
     });
     expect(result.local).toBe(true);
     expect(last()).toBe(1);
-    await act(async () => handle.writes[0].settle({ ok: false, error: { code: "forbidden", message: "no" } }));
+    await act(async () => handle.writes[0].settle({ outcome: "refused", error: { code: "forbidden", message: "no" } }));
     expect(last()).toBe(0);
-    await expect(result.settled).resolves.toEqual({ ok: false, error: { code: "forbidden", message: "no" } });
+    await expect(result.settled).resolves.toEqual({ outcome: "refused", error: { code: "forbidden", message: "no" } });
 
     let none;
     await render(() => (none = useReplicaWrite(null)).pending);
@@ -273,7 +273,7 @@ describe("the hooks in a tab", () => {
     });
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     act(() => root.unmount());
-    await handle.writes[1].settle({ ok: true });
+    await handle.writes[1].settle({ outcome: "confirmed" });
     await Promise.resolve();
     expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();

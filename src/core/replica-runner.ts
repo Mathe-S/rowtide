@@ -84,7 +84,19 @@ export type ReplicaRunner<Caller> = {
   instant: readonly string[];
   /** Runs an instant mutation over the replica, in whatever transaction the caller opened; it never commits or rolls back itself. */
   write(storage: ReplicaStorage, input: ReplicaWriteInput<Caller>): ReplicaWriteResult;
+  /** `ReplicaMethods.migrateWrite`. */
+  migrateWrite?: MigrateWrite;
 };
+
+/** What a waiting write was made for: a schema version, and how many migrations that had (null when it doesn't say). */
+export type WriteOrigin = { schemaVersion: string; migrations: number | null };
+
+/**
+ * Brings a write that waited through a deploy over to this code's methods:
+ * the method and arguments to run and send now, under the same ID, or null
+ * when it no longer means anything. It must give the same answer each time.
+ */
+export type MigrateWrite = (write: { id: string; method: string; args: Json; madeAt: number }, from: WriteOrigin) => { method: string; args: Json } | null;
 
 /** A write as the replica runs it: the hub's pending write without the tab's bookkeeping. */
 export type ReplicaWrite<Caller> = {
@@ -99,6 +111,8 @@ export type ReplicaWrite<Caller> = {
   /** The schema version and the object's life of the replica it was made in; the life is left out when that replica never heard it. */
   schemaVersion?: string;
   life?: string;
+  /** False only while it surely hasn't been sent; left out when that isn't known. */
+  sent?: boolean;
   caller: Caller | null;
   /** The object answered it (`mutResult`) at this version: confirmed once the replica reaches it. */
   answeredAt?: number;
@@ -115,4 +129,23 @@ export type ReplicaInboxItem =
   /** The object answered a write (`mutResult`); `version` absent from older builds. */
   | { t: "answered"; id: string; version: number | null };
 
+/** The server's word on a write. */
 export type WriteSettled = { id: string; ok: true } | { id: string; ok: false; error: WireError };
+
+/** How an instant write ended, for the person who made it. */
+export type WriteOutcome =
+  /** It ran on the server. */
+  | { outcome: "confirmed" }
+  /**
+   * It was turned down, and the replica has undone it. `error.code` is the
+   * server's, or says why it was never sent: `forbidden`, `unauthenticated`
+   * (the session ended), `too_large`, `too_old_schema`, `cancelled`, or
+   * `unavailable` when there was nowhere to keep it.
+   */
+  | { outcome: "refused"; error: WireError }
+  /** It waited longer than the host lets one wait. It was never sent, and is undone. */
+  | { outcome: "expired" }
+  /** It isn't over: it is kept on the device and goes out later. This tab won't hear how it ends. */
+  | { outcome: "kept" }
+  /** It was sent, no answer came, and nothing asks again. It may have run. `error` says why it was given up, when that isn't its age. */
+  | { outcome: "unknown"; error?: WireError };

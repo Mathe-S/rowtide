@@ -7,33 +7,34 @@ import type { ReplicaWrite, Json, WireError } from "../core/index.js";
  * write back; this keeps the write, to run and send it again.
  *
  * - `_pending (seq, id, method, args, made_at, caller, clock_offset,
- *   schema_version, life)`: one
+ *   schema_version, life, sent)`: one
  *   row per waiting write, in the order they were made. `made_at` is the
  *   write's `now`, and `clock_offset` what the device's clock was corrected
  *   by to get it (null before the object's clock was known). `schema_version` and `life` are
  *   those of the replica the write was made in: it keeps them in a replica
  *   built again for other code, and is sent with its life, so that an object
- *   that started over since refuses it. A row is written in the transaction
+ *   that started over since refuses it. `sent` is 0 while the write surely
+ *   hasn't gone out: it is raised before the first send, so a write that may
+ *   have run is never taken for one that hasn't. A row is written in the transaction
  *   that runs the write and deleted in the one that settles it, so the rows
  *   a write changed, its undo entries and the write itself commit together.
  * - `_pending_ended (id, method, made_at, ended_at, outcome, error)`: writes
- *   that ended without being applied (the object refused one, or one grew
- *   too old to send). A tab that hears of its write's end clears its row;
+ *   that ended without being confirmed (`LateOutcome`). A tab that hears of its write's end clears its row;
  *   what is left is shown to the person on a later visit (`LateOutcome`).
  *
  * Both names start with `_`: they are never synced, never part of a
  * snapshot and never emptied by a reset.
  */
 
-/** A write that ended without being applied while no tab waited for it. */
+/** A write that ended without being confirmed while no tab waited for it. */
 export type LateOutcome = {
   id: string;
   method: string;
   /** When the person made it. */
   madeAt: number;
   endedAt: number;
-  /** `refused`: the object's answer, in `error`. `expired`: older than the host's limit, never sent again. `too-large`: over the size a write may have now, not sent again. The object may have run either of the last two when an earlier visit sent it and closed before the answer. */
-  outcome: "refused" | "expired" | "too-large";
+  /** As in `WriteOutcome`. `unknown`: given up when the replica opened, though an earlier visit had sent it. */
+  outcome: "refused" | "expired" | "unknown";
   error?: WireError;
 };
 
@@ -47,7 +48,7 @@ export const MAX_ENDED_WRITES = 200;
 
 export function installSavedWrites(db: Database) {
   db.exec(
-    "CREATE TABLE IF NOT EXISTS _pending (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, method TEXT NOT NULL, args TEXT NOT NULL, made_at INTEGER NOT NULL, caller TEXT NOT NULL, clock_offset INTEGER, schema_version TEXT, life TEXT)",
+    "CREATE TABLE IF NOT EXISTS _pending (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, method TEXT NOT NULL, args TEXT NOT NULL, made_at INTEGER NOT NULL, caller TEXT NOT NULL, clock_offset INTEGER, schema_version TEXT, life TEXT, sent INTEGER)",
   );
   db.exec(
     "CREATE TABLE IF NOT EXISTS _pending_ended (id TEXT PRIMARY KEY NOT NULL, method TEXT NOT NULL, made_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, outcome TEXT NOT NULL, error TEXT)",
@@ -61,6 +62,7 @@ export function addWriteColumns(db: Database, schemaVersion: string) {
     ["clock_offset", "INTEGER"],
     ["schema_version", "TEXT"],
     ["life", "TEXT"],
+    ["sent", "INTEGER"],
   ] as const)
     if (!held.has(name)) db.exec(`ALTER TABLE _pending ADD COLUMN ${name} ${type}`);
   db.exec({ sql: "UPDATE _pending SET schema_version = ? WHERE schema_version IS NULL", bind: [schemaVersion] });
@@ -75,6 +77,7 @@ type PendingRow = [
   clockOffset: number | bigint | null,
   schemaVersion: string | null,
   life: string | null,
+  sent: number | null,
 ];
 type EndedRow = [id: string, method: string, madeAt: number | bigint, endedAt: number | bigint, outcome: string, error: string | null];
 
@@ -89,8 +92,8 @@ const parse = <T>(text: string | null, fallback: T): T => {
 
 /** The saved writes of a database, in order: for a store that carries them into a replica it builds again. */
 export function readSavedWrites<Caller>(db: Database): ReplicaWrite<Caller>[] {
-  const rows = db.selectArrays("SELECT id, method, args, made_at, caller, clock_offset, schema_version, life FROM _pending ORDER BY seq") as PendingRow[];
-  return rows.map(([id, method, args, madeAt, caller, clockOffset, schemaVersion, life]) => ({
+  const rows = db.selectArrays("SELECT id, method, args, made_at, caller, clock_offset, schema_version, life, sent FROM _pending ORDER BY seq") as PendingRow[];
+  return rows.map(([id, method, args, madeAt, caller, clockOffset, schemaVersion, life, sent]) => ({
     id,
     method,
     args: parse<Json>(args, null),
@@ -98,6 +101,7 @@ export function readSavedWrites<Caller>(db: Database): ReplicaWrite<Caller>[] {
     ...(clockOffset === null ? {} : { clockOffset: Number(clockOffset) }),
     ...(schemaVersion === null ? {} : { schemaVersion }),
     ...(life === null ? {} : { life }),
+    ...(sent === null ? {} : { sent: Number(sent) !== 0 }),
     caller: parse<Caller | null>(caller, null),
   }));
 }
@@ -105,8 +109,16 @@ export function readSavedWrites<Caller>(db: Database): ReplicaWrite<Caller>[] {
 export function readEndedWrites(db: Database): LateOutcome[] {
   const rows = db.selectArrays("SELECT id, method, made_at, ended_at, outcome, error FROM _pending_ended ORDER BY ended_at, rowid") as EndedRow[];
   return rows.map(([id, method, madeAt, endedAt, outcome, error]) => {
-    const late: LateOutcome = { id, method, madeAt: Number(madeAt), endedAt: Number(endedAt), outcome: outcome === "expired" || outcome === "too-large" ? outcome : "refused" };
-    const parsed = parse<WireError | null>(error, null);
+    // Earlier builds wrote `too-large`, and didn't know whether the write had been sent.
+    const tooLarge = outcome === "too-large";
+    const late: LateOutcome = {
+      id,
+      method,
+      madeAt: Number(madeAt),
+      endedAt: Number(endedAt),
+      outcome: tooLarge ? "unknown" : outcome === "expired" || outcome === "unknown" ? outcome : "refused",
+    };
+    const parsed = tooLarge ? { code: "too_large" as const } : parse<WireError | null>(error, null);
     return parsed ? { ...late, error: parsed } : late;
   });
 }
@@ -126,7 +138,7 @@ export class SavedWrites {
   /** Saves a write at the end of the list; one already saved keeps its place. */
   add<Caller>(write: ReplicaWrite<Caller>) {
     this.#db.exec({
-      sql: "INSERT OR IGNORE INTO _pending (id, method, args, made_at, caller, clock_offset, schema_version, life) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      sql: "INSERT OR IGNORE INTO _pending (id, method, args, made_at, caller, clock_offset, schema_version, life, sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       bind: [
         write.id,
         write.method,
@@ -136,6 +148,7 @@ export class SavedWrites {
         write.clockOffset ?? null,
         write.schemaVersion ?? null,
         write.life ?? null,
+        write.sent === undefined ? null : Number(write.sent),
       ],
     });
   }
@@ -145,13 +158,18 @@ export class SavedWrites {
     this.#db.exec({ sql: "DELETE FROM _pending WHERE id IN (SELECT value FROM json_each(?))", bind: [JSON.stringify(ids)] });
   }
 
+  /** These are about to go out: from here on they may have run. */
+  markSent(ids: readonly string[]) {
+    this.#db.exec({ sql: "UPDATE _pending SET sent = 1 WHERE id IN (SELECT value FROM json_each(?))", bind: [JSON.stringify(ids)] });
+  }
+
   /** Makes the saved list exactly `writes`, in that order. */
   replace<Caller>(writes: readonly ReplicaWrite<Caller>[]) {
     this.#db.exec("DELETE FROM _pending");
     for (const write of writes) this.add(write);
   }
 
-  /** Records a write that ended without being applied, and keeps the list short. */
+  /** Records a write that ended without being confirmed, and keeps the list short. */
   end(outcome: LateOutcome) {
     this.#db.exec({
       sql: "INSERT OR REPLACE INTO _pending_ended (id, method, made_at, ended_at, outcome, error) VALUES (?, ?, ?, ?, ?, ?)",

@@ -73,7 +73,7 @@ describe("the object's life", () => {
     again.open();
     await f.current(again);
     again.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "mine" }, now: answer.now, life: answer.life } });
-    await until(() => expect(again.settled("w1")).toMatchObject({ ok: false, error: { code: "conflict" } }));
+    await until(() => expect(again.settled("w1")).toMatchObject({ outcome: "refused", error: { code: "conflict" } }));
     expect(f.muts().at(-1)).toMatchObject({ id: "w1", life: "first" });
     expect([f.board.ran, await bodyOf(again, "a")]).toEqual([[], "house"]);
   });

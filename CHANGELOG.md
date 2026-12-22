@@ -4,6 +4,41 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## 0.3.0-alpha.1 (not released yet)
+
+What becomes of a write, whatever happens while it waits
+([#18](https://github.com/Mathe-S/rowtide/issues/18)). Under the npm tag
+`next`. **Read [Moving from 0.2 to 0.3](docs/migrating-to-0.3.md)**, points 5
+to 8.
+
+- **`settled` has an `outcome`**: `confirmed`, `refused`, `expired`, `kept` or
+  `unknown`, instead of `ok`
+  ([what each says](docs/writes.md#how-a-write-ends)). A page asked to reload
+  hears `kept`: its writes stay and go out later. It used to hear
+  `unavailable`, and an open page's writes were dropped.
+- **Writes that wait survive a deploy with a new schema.** `migrateWrite` in
+  your device code turns a write of the old form into the new one, or says that
+  it no longer fits, and the person hears so
+  ([how](docs/schema-and-migrations.md#writes-that-wait-across-a-deploy)).
+- **No write goes to a server of another schema.** They went out as soon as a
+  socket opened, before the server had said which schema it has, so
+  one of the old form could run against the new methods. They now wait for the
+  answer to `sync`: one round trip more after a reconnect, for writes that
+  waited.
+- **A replica is built again for a new schema in one transaction.** The old
+  file was deleted first, so a full disk or a crash in that moment lost the
+  writes in it. 0.2 has this fault too.
+- **Offline goes on past the token**, for the same person and up to
+  `HubApp.offlineMs` (seven days), in saved replicas
+  ([the rules](docs/writes.md#offline-past-the-token)).
+- **`outcome(id)`** on `ReplicaHandle` asks the server whether a write ran.
+  Rowtide asks by itself before it tells of a write that can't be sent again.
+  New in the protocol: the message `outcome`.
+- **`pendingWrites()` and `cancelWrite(id)`** on `ReplicaHandle`.
+- Replica format 4 has three more columns, added to a file of alpha.0 in place.
+- The messages between tabs, hub and holder changed: raise your
+  `transportVersion`.
+
 ## 0.3.0-alpha.0
 
 The breaking release before 1.0, in the making, under the npm tag `next`

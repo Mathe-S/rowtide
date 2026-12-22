@@ -8,7 +8,7 @@ import { migrations, SCHEMA } from "../replicas.mjs";
 // the application's own channels on a link's socket, and device code over
 // the cards fixture (test/support/replicas.mjs).
 
-export const TRANSPORT_VERSION = 3;
+export const TRANSPORT_VERSION = 4;
 export const TAB_LOCK_PREFIX = "test-sync-tab:";
 export const HUB_LOCK_PREFIX = "test-sync-hub:";
 export const HOLDER_LOCK = "test-sync-holder";

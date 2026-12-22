@@ -193,14 +193,14 @@ async function runEngine(engine, server, work) {
       assert.equal(written.local, true, JSON.stringify(written));
       assert.equal(written.value.body, "pear!");
       assert.equal(await cardBody(first, "b"), "pear!", "the other tab reads the write from the shared replica");
-      assert.deepEqual(await settledAt(second, written.index), { ok: true });
+      assert.deepEqual(await settledAt(second, written.index), { outcome: "confirmed" });
       await noWrites(second);
       assert.equal(site().cards.get("b")[2], "pear!");
       site().refuse.add("cards.setBody");
       try {
         const refused = await write(second, "cards.setBody", { id: "b", body: "pear?" });
         assert.equal(refused.value.body, "pear?");
-        assert.deepEqual(await settledAt(second, refused.index), { ok: false, error: { code: "forbidden" } });
+        assert.deepEqual(await settledAt(second, refused.index), { outcome: "refused", error: { code: "forbidden" } });
         assert.equal(await cardBody(second, "b"), "pear!", "the refused write was undone");
       } finally {
         site().refuse.clear();
@@ -230,7 +230,7 @@ async function runEngine(engine, server, work) {
       }
       assert.equal((await inspect(second)).writes.length, 2);
       site().release();
-      assert.deepEqual([await settledAt(second, renamed.index), await settledAt(second, created.index)], [{ ok: true }, { ok: true }]);
+      assert.deepEqual([await settledAt(second, renamed.index), await settledAt(second, created.index)], [{ outcome: "confirmed" }, { outcome: "confirmed" }]);
       await noWrites(second);
       const mine = await query(second, "cards.mine");
       const objectRows = [...site().cards.values()]
@@ -266,7 +266,7 @@ async function runEngine(engine, server, work) {
       const handOver = Date.now() - closed;
       assert.equal(await cardBody(second, "a"), "plum*", "the waiting write ran again in the new holder's replica");
       site().release();
-      assert.deepEqual(await settledAt(second, waiting.index), { ok: true });
+      assert.deepEqual(await settledAt(second, waiting.index), { outcome: "confirmed" });
       assert.equal(site().cards.get("a")[2], "plum*");
       site().commit({ remove: ["a"] });
       await current(second);

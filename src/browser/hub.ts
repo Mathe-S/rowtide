@@ -1,4 +1,4 @@
-import type { ReplicaObject } from "../core/index.js";
+import { migrationsIn, type ReplicaObject } from "../core/index.js";
 import type { LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
 import type { ReplicaMode, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage } from "./messages.js";
 import { objectKeyOf, objectPath } from "./endpoints.js";
@@ -73,6 +73,12 @@ const TOKEN_HEDGE_MS = 1_500;
 /** How long a tab's ask to let go holds without being repeated: longer than an asking tab's longest wait between asks. */
 const YIELD_ASK_MS = 2 * 60_000;
 
+/** How long a returning person's replicas wait for a token before they go on as the caller the last one named. */
+const CALLER_WAIT_MS = 1_000;
+
+/** How long a session goes on without a token, unless the host says otherwise. */
+export const DEFAULT_OFFLINE_MS = 7 * 24 * 60 * 60_000;
+
 /** What the application supplies: its names, socket protocol, addresses and what its tokens say. */
 export type HubApp<Caller> = {
   /** Bumped when the tab and hub messages change shape; a tab and a hub of different builds don't talk. */
@@ -108,6 +114,14 @@ export type HubApp<Caller> = {
    * left out).
    */
   savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
+  /**
+   * How long after the last token a saved replica still answers and takes
+   * writes when no new one can be had: the device is offline past the token's
+   * end, or was started so (7 days when left out; 0 to stop with the
+   * token). It is for the same person only, over what the device already
+   * holds; the server checks a fresh token before it takes any of the writes.
+   */
+  offlineMs?: number;
   /**
    * How large an instant write's message may be (512 KB when left out). A
    * larger one isn't run in the replica (`too-large`), since a socket might
@@ -155,17 +169,11 @@ type Tab = {
 };
 
 /** `saved`: whether it ever kept saved replicas, which a later "view as" (`mode` then `memory`) leaves on the disk. */
-type Session = { person: string; mode: ReplicaMode; saved: boolean };
+type Session = { person: string; mode: ReplicaMode; saved: boolean; last?: { caller: unknown; at: number } };
 type Holder = HolderHandle & { client: RpcClient; tab: Tab; label: string; saved: boolean; fallback: string | null };
 /** A holder asked to let go at the hub's next idle moment. */
 type Yield = { label: string; until: number; trying: boolean };
 type TokenAnswer = { resolve(token: string | null): void; reject(error: Error): void; tab: Tab };
-
-/** The migration count in a schema version (`syncSchemaVersion`: `<count>.<hash>`), or null. */
-const migrationCount = (schema: string) => {
-  const count = Number(schema.split(".")[0]);
-  return Number.isSafeInteger(count) ? count : null;
-};
 
 export class SyncHub<Caller> {
   readonly #deps: HubDeps<Caller>;
@@ -272,7 +280,13 @@ export class SyncHub<Caller> {
             ? this.#caller().then((caller) => link.query(message.method, message.args, caller))
             : message.op === "write"
               ? this.#runWrite(() => this.#caller().then((caller) => link.write(message.write, caller, tab.id)))
-              : link.inspect();
+              : message.op === "waiting"
+                ? Promise.resolve(link.waiting())
+                : message.op === "cancel"
+                  ? link.cancel(message.write)
+                  : message.op === "outcome"
+                    ? link.outcome(message.write)
+                    : link.inspect();
         return void work.then(
           (value) => this.#post(tab, { t: "answer", id: message.id, value }),
           (error: unknown) => this.#post(tab, { t: "answer", id: message.id, error: error instanceof Error ? error.message : String(error) }),
@@ -439,7 +453,7 @@ export class SyncHub<Caller> {
     if (!session) return;
     this.#session = null;
     this.#tokens.forget();
-    for (const link of this.#links.values()) link.close();
+    for (const link of this.#links.values()) link.close("unauthenticated");
     this.#links.clear();
     for (const tab of this.#tabs) {
       if (tab.person !== session.person) continue;
@@ -465,7 +479,7 @@ export class SyncHub<Caller> {
   #switchMode(mode: ReplicaMode) {
     const session = this.#session;
     if (!session || session.mode === mode) return;
-    for (const link of this.#links.values()) link.close();
+    for (const link of this.#links.values()) link.close("unavailable");
     this.#links.clear();
     this.#session = { ...session, mode };
     this.#relink();
@@ -672,6 +686,11 @@ export class SyncHub<Caller> {
       savedWrites: this.#app.savedWrites,
       maxWriteBytes: this.#app.maxWriteBytes,
       caller: () => this.#caller(),
+      lastCaller: () => this.#session?.last ?? null,
+      remembered: (last) => {
+        const session = this.#session;
+        if (session && last.at > (session.last?.at ?? 0)) session.last = last;
+      },
       quiet: () => this.#yieldWhenIdle(),
       stallMs: this.#deps.stallMs,
       behindMs: this.#deps.behindMs,
@@ -695,8 +714,8 @@ export class SyncHub<Caller> {
       reload: () => this.#reload(),
       schemaMismatch: (objectSchema, deviceSchema) => {
         // An object with more migrations than this code knows: this code is older, so the app asks to reload.
-        const theirs = migrationCount(objectSchema);
-        const ours = migrationCount(deviceSchema);
+        const theirs = migrationsIn(objectSchema);
+        const ours = migrationsIn(deviceSchema);
         if (theirs !== null && ours !== null && theirs > ours) this.#reload();
       },
     };
@@ -782,20 +801,41 @@ export class SyncHub<Caller> {
       return null;
     }
     if (facts.viewAs && session.mode === "saved") this.#switchMode("memory");
+    const caller = this.#app.callerOf(token, session.person);
+    if (this.#session && caller) this.#session.last = { caller, at: Date.now() };
     return token;
   }
 
   /**
    * The person queries over replicas run as: from the session's token, read
-   * without verifying (the application's `callerOf`). Null when there is none (signed
-   * out, or no tab answers), and the query is then not ready.
+   * without verifying (the application's `callerOf`). While none can be had
+   * (offline, no tab answers), as the caller the last one named, for
+   * `offlineMs`. Null when signed out or past that, and the query is then not ready.
    */
   async #caller(): Promise<Caller | null> {
     const session = this.#session;
     if (!session) return null;
-    const token = await this.#tokens.get({}).catch(() => null);
-    if (!token || this.#session !== session) return null;
-    return this.#app.callerOf(token, session.person);
+    const asked = this.#tokens.get({}).then(
+      (token) => token && this.#app.callerOf(token, session.person),
+      () => undefined,
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), CALLER_WAIT_MS);
+    });
+    // Without a last caller there is only the token to wait for.
+    const answer = await (this.#lastCaller(session) ? Promise.race([asked, waited]) : asked);
+    clearTimeout(timer);
+    if (this.#session !== session) return null;
+    return answer === undefined ? this.#lastCaller(session) : answer || null;
+  }
+
+  /** The caller the session's last token named, while the device may go on without another. A view of someone else ends with its token. */
+  #lastCaller({ last, mode }: Session): Caller | null {
+    if (!last || mode !== "saved") return null;
+    const past = Date.now() - last.at;
+    // A clock set back can't make it last longer.
+    return past >= 0 && past < (this.#app.offlineMs ?? DEFAULT_OFFLINE_MS) ? (last.caller as Caller) : null;
   }
 
   // ---- State ------------------------------------------------------------------

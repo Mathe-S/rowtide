@@ -51,9 +51,10 @@ export async function soak({ client, object, say, minutes, everyMs, restMs, rand
       problems.push(...device.problems.splice(0).map((problem) => `${device.user}: ${problem}`));
       for (const write of device.writes.values()) {
         const times = all.get(write.args.id)?.filter((mark) => mark === write.args.mark).length ?? 0;
-        const wanted = write.heard?.ok ? times === 1 : write.heard?.error?.code === "unavailable" || write.notRun ? times <= 1 : times === 0;
+        const end = write.heard?.outcome;
+        const wanted = end === "confirmed" ? times === 1 : end === "refused" || end === "expired" ? times === 0 : times <= 1;
         if (!wanted) problems.push(`${device.user}'s ${write.args.mark} is there ${times} times after ${JSON.stringify(write.heard)}`);
-        counts[write.heard?.ok ? "saved" : write.notRun ? "notRun" : "refused"]++;
+        counts[end === "confirmed" ? "saved" : write.notRun ? "notRun" : "refused"]++;
       }
       // Looked at once: a day of them would fill the memory.
       device.writes.clear();

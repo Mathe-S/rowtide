@@ -135,6 +135,9 @@ export class FakeObject {
         applied: [],
       });
     }
+    // `silent`: it says nothing to that many of these.
+    if (message.t === "outcome" && this.silent > 0) return void this.silent--;
+    if (message.t === "outcome") return this.#sync(connection, { t: "outcome", id: message.id, ran: this.mutations.has(message.id) });
     if (message.t === "check") {
       const rows = [...this.cards.values(), ...(this.misread ? [["other", null, "", 0]] : [])];
       if (typeof this.misread === "number" && this.misread > 0) this.misread--;

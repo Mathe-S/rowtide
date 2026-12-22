@@ -149,7 +149,7 @@ describe("a browser that closed with writes waiting", () => {
 
   it("drops a saved write older than the host's limit, undone and recorded as expired", () => {
     vi.useFakeTimers({ now: NOW + 10_000 });
-    const old = rename("a", "oat milk");
+    const old = { ...rename("a", "oat milk"), sent: false };
     const recent = add("tea");
     writes.write(runner, old);
     writes.write(runner, recent);
@@ -163,7 +163,7 @@ describe("a browser that closed with writes waiting", () => {
   it("tells a saved write's age by the device's own clock, however far that is from the object's", () => {
     const DAYS = 24 * 60 * 60_000;
     // The device's clock is ten days ahead, so the write's `now` is ten days before the device's.
-    const made = { ...add("tea"), now: NOW, clockOffset: -10 * DAYS };
+    const made = { ...add("tea"), now: NOW, clockOffset: -10 * DAYS, sent: false };
     const deviceTime = NOW + 10 * DAYS;
     writes.write(runner, made);
     expect(replica.savedWrites.all()).toMatchObject([made]);
@@ -253,7 +253,7 @@ describe("a browser that closed with writes waiting", () => {
 });
 
 /** The header under its name before format 4, and nothing that came with it. */
-const LEFT_BY_0_2 = "ALTER TABLE _replica RENAME TO _copy; ALTER TABLE _copy DROP COLUMN life; ALTER TABLE _copy DROP COLUMN whole_at; DROP TABLE _scopes";
+const LEFT_BY_0_2 = "ALTER TABLE _replica RENAME TO _copy; ALTER TABLE _copy DROP COLUMN life; ALTER TABLE _copy DROP COLUMN whole_at; ALTER TABLE _copy DROP COLUMN caller; ALTER TABLE _copy DROP COLUMN caller_at; DROP TABLE _scopes";
 
 describe("the replica's layout", () => {
   it("upgrades a replica from before saved writes in place, with its rows and version", async () => {
@@ -279,7 +279,7 @@ describe("the replica's layout", () => {
     const made = rename("a", "oat milk");
     writes.write(runner, made);
     // As 0.2.0-alpha.0 left it.
-    replica.db.exec(`ALTER TABLE _pending DROP COLUMN clock_offset; ALTER TABLE _pending DROP COLUMN schema_version; ALTER TABLE _pending DROP COLUMN life; ${LEFT_BY_0_2}; PRAGMA user_version = 3`);
+    replica.db.exec(`ALTER TABLE _pending DROP COLUMN clock_offset; ALTER TABLE _pending DROP COLUMN schema_version; ALTER TABLE _pending DROP COLUMN life; ALTER TABLE _pending DROP COLUMN sent; ${LEFT_BY_0_2}; PRAGMA user_version = 3`);
     replica.close();
     let created = null;
     const again = await store.openReplica({ ...OPEN, afterOpen: (_replica, opened) => (created = opened.created) });
@@ -340,6 +340,7 @@ describe("the hub's list", () => {
       { id: "saved2", method: "items.add", args: null, now: NOW - 1, caller: ANN },
       { id: "mine", method: "items.add", args: { title: "mine" }, now: NOW, caller: ANN },
     ]);
+    waiting.flush();
     expect(waiting.pending.all().map((entry) => [entry.id, entry.tab])).toEqual([
       ["saved1", null],
       ["saved2", null],
@@ -374,7 +375,7 @@ describe("the hub's list", () => {
       ]),
     ]).toEqual(["a"]);
     tabs.add("gone");
-    expect(waiting.drop({ code: "unavailable" })).toEqual(["d"]);
+    expect(waiting.drop({ code: "unavailable" }, false)).toMatchObject({ forget: ["d"], untold: [{ id: "e", outcome: "unknown", error: { code: "unavailable" } }] });
   });
 
   it("has no time limit when the replica saves its writes, only the host's count", () => {
@@ -449,7 +450,13 @@ describe("a link over a saved replica", () => {
         if (!online) throw new Error("offline");
         const socket = { sent: [], handlers: socketHandlers };
         sockets.push(socket);
-        return { send: (data) => socket.sent.push(data === "ping" ? data : JSON.parse(data)), close() {} };
+        const send = (data) => {
+          const message = data === "ping" ? data : JSON.parse(data);
+          socket.sent.push(message);
+          // Nothing new, as an object with this code's schema says it: the waiting writes may go.
+          if (message.t === "sync" && message.version !== null) setTimeout(() => socketHandlers.message(JSON.stringify({ ...delta(message.version, message.version, []), n: message.n })), 0);
+        };
+        return { send, close() {} };
       },
       notify: (message) => notices.push(message),
       tell: (tab, message) => tabs.has(tab) && told.push(message) > 0,
@@ -556,7 +563,7 @@ describe("a link over a saved replica", () => {
     await one.link.write({ id: "w1", method: "items.rename", args: { id: "a", title: "oat milk" } }, ANN, "tab");
     one.receive({ t: "error", id: "w1", error: { code: "forbidden" } });
     await settle();
-    expect(one.told).toEqual([{ t: "settled", object: "list/home", id: "w1", ok: false, error: { code: "forbidden" } }]);
+    expect(one.told).toEqual([{ t: "settled", object: "list/home", id: "w1", outcome: "refused", error: { code: "forbidden" } }]);
     expect(one.late()).toBeUndefined();
     expect((await file()).savedWrites.ended()).toEqual([]);
   });
@@ -586,18 +593,18 @@ describe("a link over a saved replica", () => {
     expect(after.late()).toBeUndefined();
   });
 
-  it("forgets what its tab was told had ended, and keeps what no tab heard of", async () => {
+  it("keeps every write when it closes, and says so to the tab that waits", async () => {
     const one = browser({ online: false });
     await settle();
     await one.link.write({ id: "heard", method: "items.add", args: { title: "tea" } }, ANN, "tab");
     await one.link.write({ id: "unheard", method: "items.add", args: { title: "jam" } }, ANN, "closed-tab");
     one.link.close();
     await settle();
-    expect(one.told).toEqual([{ t: "settled", object: "list/home", id: "heard", ok: false, error: { code: "unavailable" } }]);
-    expect((await file()).savedWrites.all().map((entry) => entry.id)).toEqual(["unheard"]);
+    expect(one.told).toEqual([{ t: "settled", object: "list/home", id: "heard", outcome: "kept" }]);
+    expect((await file()).savedWrites.all().map((entry) => entry.id)).toEqual(["heard", "unheard"]);
     const next = browser();
     await settle();
-    expect(next.muts().map((message) => message.id)).toEqual(["unheard"]);
+    expect(next.muts().map((message) => message.id)).toEqual(["heard", "unheard"]);
   });
 
   it("leaves out a saved write whose tab got no answer and sends it another way", async () => {
@@ -621,7 +628,7 @@ describe("a link over a saved replica", () => {
     await after.link.resend({ id: "w1", method: "items.add", args: { title: "tea" }, now: answer.now }, ANN, "tab");
     after.receive(delta(1, 2, [["w1", "ann", "tea", 0, answer.now]], ["w1"]));
     await settle();
-    expect(after.told).toEqual([{ t: "settled", object: "list/home", id: "w1", ok: true }]);
+    expect(after.told).toEqual([{ t: "settled", object: "list/home", id: "w1", outcome: "confirmed" }]);
     expect(after.muts()).toHaveLength(1);
   });
 

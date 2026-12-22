@@ -119,6 +119,17 @@ describe("a write whose reply was lost", () => {
     expect((await receipts()).map((receipt) => receipt.caller).sort()).toEqual([EDITOR, READER].sort());
   });
 
+  it("says whether a write ran to the person who made it, and to no one else", async () => {
+    await object.call(EDITOR, "cards.add", { id: "t", body: "dog" }, "w-ran");
+    const [mine, theirs] = [await object.synced(EDITOR, "editor"), await object.synced(READER, "reader")];
+    for (const socket of [mine, theirs]) for (const id of ["w-ran", "w-never"]) socket.send({ t: "outcome", id });
+    const answers = async (socket) => (await drain(socket)).filter((message) => message.t === "outcome").map(({ id, ran }) => [id, ran]);
+    expect(await answers(mine)).toEqual([["w-ran", true], ["w-never", false]]);
+    expect(await answers(theirs)).toEqual([["w-ran", false], ["w-never", false]]);
+    for (const id of [undefined, 7, "", "x".repeat(201)]) mine.send({ t: "outcome", id });
+    expect((await drain(mine)).filter((message) => message.t === "outcome")).toEqual([]);
+  });
+
   it("still answers from the receipt after deltas stop naming it", async () => {
     const from = await object.version();
     expect(await object.call(EDITOR, "cards.add", { id: "x", body: "dog" }, "w-old")).toMatchObject({ ok: true });

@@ -154,7 +154,7 @@ describe("a write interrupted, with a second fault before the object is back", (
 
         // Ben writes meanwhile, on his open socket.
         expect(await ben.write("cards.setBody", { id: "c", body: "my cat" }, "w-ben")).toMatchObject({ local: true });
-        await until(() => expect(ben.settled("w-ben")).toMatchObject({ ok: true }));
+        await until(() => expect(ben.settled("w-ben")).toMatchObject({ outcome: "confirmed" }));
         await current(ben);
         // Ben sees Ada's write only if the object has it.
         expect(await body(ben, "a")).toBe(board.cards.get("a")?.[2]);
@@ -164,7 +164,7 @@ describe("a write interrupted, with a second fault before the object is back", (
         await after?.();
 
         // The tab that wrote hears `settled`; after a hand-over it has closed, and the link's queue empties instead.
-        if (tab === ada.first) await until(() => expect(tab.settled("w-ada")).toMatchObject({ ok: true }));
+        if (tab === ada.first) await until(() => expect(tab.settled("w-ada")).toMatchObject({ outcome: "confirmed" }));
         await until(async () => expect((await tab.inspect()).link.pending).toEqual([]));
         await Promise.all([current(tab), current(ben)]);
         // Each write ran once, whatever was sent twice.

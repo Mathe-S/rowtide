@@ -46,6 +46,8 @@ export type SyncClientMessage =
   | { t: "rows"; table: string; ids: RowId[] }
   /** The checksums the object offered (`checks`), once no row is on its way. */
   | { t: "check" }
+  /** Whether the caller's mutation with this ID ran, for a write whose answer was lost. Answered with `outcome`. */
+  | { t: "outcome"; id: string }
   /** One more part of the object's rows. Answered with its rows as deltas at the current version, then `followed`; or `followed` with `refused`. */
   | ({ t: "follow" } & ScopeRef);
 
@@ -108,6 +110,8 @@ export type SyncServerMessage =
   | { t: "checks"; n?: number }
   /** The rows this person may hold at `version`: per table of their role, the columns, the count and a hash (`Checksum`). */
   | ({ t: "check" } & ReplicaCheck & { n?: number })
+  /** The answer to `outcome`. `ran` false: there is no receipt, so it was refused, hasn't arrived, or ran longer ago than receipts are kept. */
+  | { t: "outcome"; id: string; ran: boolean; n?: number }
   /** The device's code is older than this object accepts: reload the app. */
   | { t: "reload" };
 
@@ -119,6 +123,8 @@ const MAX_ROW_ID_LENGTH = 1_000;
 const TABLE_NAME = /^[A-Za-z][\w]{0,99}$/;
 const SCHEMA_VERSION = /^[\w.:-]{1,200}$/;
 const LIFE = /^[\w-]{1,64}$/;
+/** How long a mutation ID may be. */
+export const MAX_MUTATION_ID_LENGTH = 200;
 
 const isVersion = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
@@ -130,7 +136,7 @@ function parseScope(value: unknown): ScopeRef {
 }
 
 /**
- * Validates a parsed `sync`, `rows`, `check` or `follow` message from a
+ * Validates a parsed `sync`, `rows`, `check`, `outcome` or `follow` message from a
  * device; throws on anything else. Unknown fields are dropped.
  */
 export function parseSyncClientMessage(message: Record<string, unknown>): SyncClientMessage {
@@ -164,6 +170,11 @@ export function parseSyncClientMessage(message: Record<string, unknown>): SyncCl
     }
     case "check":
       return { t: "check" };
+    case "outcome": {
+      const { id } = message;
+      if (typeof id !== "string" || id.length === 0 || id.length > MAX_MUTATION_ID_LENGTH) throw new Error("bad id");
+      return { t: "outcome", id };
+    }
     case "follow":
       return { t: "follow", ...parseScope(message) };
     default:
@@ -184,6 +195,10 @@ export type SyncErrorCode =
   | "bad_message"
   /** A message to the device couldn't be sent, twice: its replica stops rather than ask for ever. */
   | "too_large"
+  /** A write made for an earlier schema that `migrateWrite` couldn't bring over. */
+  | "too_old_schema"
+  /** The person took back a write that hadn't been sent. */
+  | "cancelled"
   | "internal";
 
 /** Optional data is safe to show the caller. */

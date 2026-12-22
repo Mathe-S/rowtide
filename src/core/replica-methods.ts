@@ -1,4 +1,4 @@
-import type { ReplicaMigrations, ReplicaRunInput, ReplicaRunner, ReplicaStorage, ReplicaWriteInput } from "./replica-runner.js";
+import type { MigrateWrite, ReplicaMigrations, ReplicaRunInput, ReplicaRunner, ReplicaStorage, ReplicaWriteInput } from "./replica-runner.js";
 import type { Json, WireError } from "./protocol.js";
 
 /** Why a set of tables keeps an answer off a replica, or null when it can stand. */
@@ -35,6 +35,11 @@ export type ReplicaMethods<Caller> = {
   instant: readonly string[];
   /** The instant mutation, or undefined for a write only the server runs. */
   mutation(method: string): ((storage: ReplicaStorage, input: ReplicaWriteInput<Caller>) => ReplicaWriteAttempt) | undefined;
+  /**
+   * Called once for each write that waited in a replica of another schema
+   * version. Left out, such writes keep their method and arguments.
+   */
+  migrateWrite?: MigrateWrite;
   /** The refusal the server would send for this throw, or null for any other failure. */
   refusal(error: unknown): WireError | null;
 };
@@ -69,6 +74,7 @@ export function createReplicaRunner<Caller>(methods: ReplicaMethods<Caller>): Re
       return error ? { local: true, error, tables } : { local: false, reason: "unavailable" };
     },
     instant: methods.instant,
+    ...(methods.migrateWrite ? { migrateWrite: methods.migrateWrite } : {}),
     write(storage, input) {
       const mutation = methods.mutation(input.method);
       if (!mutation) return { local: false, reason: "no-method" };

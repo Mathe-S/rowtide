@@ -37,7 +37,27 @@ are sure of it.
 4. **Socket messages.** If your object checks or lists what a device may
    send, add `follow`. If you make the sync tables in migrations of your own,
    add `_sync_meta`; `reconcileTriggers` makes it when it is missing.
-5. **Optional: `on()`**, for a dependency where each row hangs on one row of
+5. **`settled` says how a write ended** in `outcome` instead of `ok`:
+
+   | 0.2 | 0.3 |
+   | --- | --- |
+   | `ok: true` | `confirmed` |
+   | `ok: false` with the server's error | `refused`, with `error` |
+   | `ok: false` with `unavailable`, on a reload or a stopped tab | `kept`: it is sent later, so don't call it a failure |
+   | `ok: false` with `unavailable` or `forbidden`, otherwise | `refused` when it never went out, `unknown` when it may have run |
+
+   A late outcome is `refused`, `expired` or `unknown`. What was `too-large`
+   is `refused` with `too_large` ([all of them](writes.md#how-a-write-ends)).
+6. **Let `outcome` through** if your object checks or lists what a device may
+   send, as with `follow`.
+7. **Offline, people go on past the token** for seven days. `offlineMs: 0` in
+   what you give `SyncHub` keeps what 0.2 did
+   ([what that means](writes.md#offline-past-the-token)). `getToken` must
+   throw or reject when it can't reach your server; null means signed out.
+8. **Optional: `migrateWrite`**, for writes that wait across a change of schema
+   ([how](schema-and-migrations.md#writes-that-wait-across-a-deploy)). Without
+   it they are sent as they are, as in 0.2.
+9. **Optional: `on()`**, for a dependency where each row hangs on one row of
    the other table ([how](auth-and-visibility.md#dependencies-on-one-row)).
    It isn't part of the schema version, so no replica is replaced for it.
 

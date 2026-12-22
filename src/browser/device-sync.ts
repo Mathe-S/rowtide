@@ -1,11 +1,11 @@
-import type { ReplicaObject, Json, WireError } from "../core/index.js";
+import type { ReplicaObject, Json, WireError, WriteOutcome } from "../core/index.js";
 import { watchReplica } from "./replica-watch.js";
 import { objectKeyOf } from "./endpoints.js";
 import type { CheckResult } from "./replica.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdReplicas, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
-import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
+import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, TabMessage, TabWrite, WaitingWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
 
@@ -43,7 +43,7 @@ export type TabApp = {
  * await replica.query("notes.list", args);          // { local: true, value, tables, version } or { local: false, reason }
  * const stop = replica.watch(method, args, (answer) => …); // the same, again after each change to a table it read
  * const write = await replica.write("notes.add", args);      // InstantWrite: run in the replica, refused there, or not run
- * if (write.local && "value" in write) await write.settled; // { ok: true } once a delta confirmed it, or the refusal
+ * if (write.local && "value" in write) await write.settled; // how it ended: a `WriteOutcome`
  * replica.close();
  * await sync.signOut();                     // deletes the person's replicas, then stops
  * ```
@@ -143,8 +143,8 @@ export type DeviceSyncState = {
 
 /** An instant write's outcome in this tab. */
 export type InstantWrite =
-  /** Ran in the replica and was sent (or waits for the socket). `settled` resolves once a delta's `applied` confirmed it, or the object refused it (the replica has then undone it). */
-  | { local: true; value: Json; settled: Promise<{ ok: true } | { ok: false; error: WireError }> }
+  /** Ran in the replica and was sent (or waits for the socket). `settled` resolves with how it ended, and never rejects. */
+  | { local: true; id: string; value: Json; settled: Promise<WriteOutcome> }
   /** Refused in the replica: nothing was written or sent. */
   | { local: true; error: WireError }
   /** Not run here: the tab sends it as a confirmed write instead. `lost`: past the drop limits (`WriteNotLocalReason`), the screen says the connection is lost. */
@@ -173,9 +173,29 @@ export type ReplicaHandle = {
   /** The replica's instant methods (the device code's `ReplicaRunner.instant`). */
   readonly instant: readonly string[];
   /**
-   * Writes that ended without being applied while no tab waited for them: a
+   * The person's instant writes that wait for the server on this object, from
+   * every tab and from earlier visits, oldest first. Ask again when
+   * `DeviceSyncState.pendingWrites` changes. Empty until the replica is open.
+   */
+  pendingWrites(): Promise<readonly WaitingWrite[]>;
+  /**
+   * Takes back a write that was never sent: the replica undoes it, and the
+   * tab that made it hears `refused` with `cancelled`. False, and nothing
+   * changes, once it may have been sent (undo that with another write), or
+   * when the replica can't forget it now.
+   */
+  cancelWrite(id: string): Promise<boolean>;
+  /**
+   * Whether the person's mutation with this ID ran, from the server's
+   * receipt, for one whose answer was lost. `ran: false` says there is no
+   * receipt: it was refused, hasn't arrived, or ran longer ago than receipts are
+   * kept. Null when the server can't be asked now.
+   */
+  outcome(id: string): Promise<{ ran: boolean } | null>;
+  /**
+   * Writes that ended without being confirmed while no tab waited for them: a
    * browser closed with them waiting, and on a later visit the object
-   * refused them or they were too old to send. The same array until it
+   * refused them or they couldn't be sent any more. The same array until it
    * changes. Show them, then clear them.
    */
   readonly lateOutcomes: readonly LateOutcome[];
@@ -224,11 +244,10 @@ type Entry = {
   lateListeners: Set<(outcomes: readonly LateOutcome[]) => void>;
 };
 
-type Settled = { ok: true } | { ok: false; error: WireError };
 /** A live client's channel on the hub (`liveSocket`): `resolve` until it opens or is refused. */
 type LiveChannel = { handlers: SocketHandlers; open: boolean; resolve: ((socket: LinkSocket | null) => void) | null };
 /** A write this tab made, kept until it settles so a restarted hub gets it again. */
-type WaitingWrite = { key: string; write: MadeWrite; resolve(outcome: Settled): void };
+type Made = { key: string; write: MadeWrite; resolve(outcome: WriteOutcome): void };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -256,7 +275,7 @@ class TabSync implements DeviceSync {
   /** Writes asked of a hub that went before answering, by ID, with their object's key. */
   readonly #unanswered = new Map<string, string>();
   readonly #released = new Map<string, () => void>();
-  readonly #made = new Map<string, WaitingWrite>();
+  readonly #made = new Map<string, Made>();
   readonly #channels = new Map<number, LiveChannel>();
   #nextChannel = 1;
   readonly #started = Date.now();
@@ -274,6 +293,7 @@ class TabSync implements DeviceSync {
   #introduced = false;
   #unsupported = false;
   #stopped = false;
+  #signedOut = false;
   #nextCall = 1;
   #hold: Hold | null = null;
   /** The last hold letting go after a hand-over, for `stop` to wait on. */
@@ -375,6 +395,9 @@ class TabSync implements DeviceSync {
           listener,
         ),
       write: (method, args) => this.#write(held, method, args),
+      pendingWrites: () => this.#call<WaitingWrite[]>({ op: "waiting", object: { kind: spec.kind, name: spec.name } }).catch(() => []),
+      cancelWrite: (id) => this.#call<boolean>({ op: "cancel", object: { kind: spec.kind, name: spec.name }, write: id }).catch(() => false),
+      outcome: (id) => this.#call<{ ran: boolean } | null>({ op: "outcome", object: { kind: spec.kind, name: spec.name }, write: id }).catch(() => null),
       instant: spec.instant ?? NO_INSTANT,
       close: () => {
         if (closed) return;
@@ -388,6 +411,7 @@ class TabSync implements DeviceSync {
   }
 
   async signOut(): Promise<"holder" | "folder" | "later"> {
+    this.#signedOut = true;
     const result = await this.#app.signOuts.signOutReplicas(this.#options.person, this.#port);
     await this.stop();
     return result;
@@ -409,10 +433,17 @@ class TabSync implements DeviceSync {
     this.#releaseTab?.();
     for (const call of this.#calls.values()) call.reject(new Error("Device sync stopped"));
     this.#calls.clear();
-    for (const made of this.#made.values()) made.resolve({ ok: false, error: { code: "unavailable" } });
+    for (const made of this.#made.values()) made.resolve(this.#leftBehind);
     this.#made.clear();
     this.#closeChannels(1000, "stopped");
     this.#update();
+  }
+
+  /** How a write that still waits ends for a tab that stops: the replica has it, or a hub other tabs keep. */
+  get #leftBehind(): WriteOutcome {
+    if (this.#signedOut) return { outcome: "unknown", error: { code: "unauthenticated" } };
+    const { saved, lastTab, ended } = this.#state;
+    return saved || (this.#shared && !lastTab && ended === null) ? { outcome: "kept" } : { outcome: "unknown", error: { code: "unavailable" } };
   }
 
   // ---- Live sockets ---------------------------------------------------------------
@@ -752,7 +783,8 @@ class TabSync implements DeviceSync {
         const made = this.#made.get(message.id);
         if (!made) return;
         this.#made.delete(message.id);
-        return made.resolve(message.ok ? { ok: true } : { ok: false, error: message.error });
+        const { t: _t, object: _object, id: _id, ...outcome } = message;
+        return made.resolve(outcome);
       }
       case "writes": {
         const entry = this.#entries.get(message.object);
@@ -860,9 +892,9 @@ class TabSync implements DeviceSync {
     }
     if (!answer.local || !("value" in answer)) return answer;
     // The hub answers before it can settle (the object hasn't seen the write yet), so the record is in place in time.
-    const settled = new Promise<Settled>((resolve) => this.#made.set(write.id, { key, write: { ...write, now: answer.now, life: answer.life }, resolve }));
-    if (this.#stopped) this.#made.get(write.id)?.resolve({ ok: false, error: { code: "unavailable" } });
-    return { local: true, value: answer.value, settled };
+    const settled = new Promise<WriteOutcome>((resolve) => this.#made.set(write.id, { key, write: { ...write, now: answer.now, life: answer.life }, resolve }));
+    if (this.#stopped) this.#made.get(write.id)?.resolve(this.#leftBehind);
+    return { local: true, id: write.id, value: answer.value, settled };
   }
 
   #call<T>(request: DistributiveOmit<Extract<TabMessage, { t: "call" }>, "t" | "id">): Promise<T> {

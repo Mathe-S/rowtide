@@ -54,7 +54,9 @@ A query answer with `local: false` means "ask your server". Its `reason`
 says why: `not-ready`, `unruled`, `no-method`, `history` or `unavailable`.
 A write answer with `local: false` means "send a confirmed write", except
 `lost`: past the [limits](./writes.md#limits) for waiting writes, where the
-examples refuse the write and say the connection is down. A `too-large`
+examples refuse the write and say the connection is down. A write that ran
+in the replica says later how it ended, in `settled`
+([what each end means](./writes.md#how-a-write-ends)). A `too-large`
 one needs a way with room for it, such as HTTP. A saved replica
 keeps its waiting writes when the browser closes
 ([writes](./writes.md#writes-that-outlive-the-browser)), so only one in

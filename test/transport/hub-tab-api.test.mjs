@@ -168,7 +168,7 @@ describe("a shared worker that crashes", () => {
     f.hold(living());
     f.board.holdMutations = false;
     f.board.release();
-    expect(await written.settled).toEqual({ ok: true });
+    expect(await written.settled).toEqual({ outcome: "confirmed" });
     expect(f.board.ran).toHaveLength(1);
     await until(() => expect(replica.status).toEqual({ phase: "current", version: f.board.version }));
     expect(await replica.query("cards.get", { id: "a" })).toMatchObject({ local: true, value: { body: "house!" } });

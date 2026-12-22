@@ -213,7 +213,7 @@ async function runEngine(engine, { a, b, previous = false }) {
       assert.equal((await state(a1)).status, "ready", "build A let the replicas go with a write waiting");
       site().release();
       await current(b3, HAND_OVER_MS);
-      assert.deepEqual((await a1.evaluate(() => window.harness.settled())).at(-1), { ok: true });
+      assert.deepEqual((await a1.evaluate(() => window.harness.settled())).at(-1), previous ? { ok: true } : { outcome: "confirmed" });
       for (const page of [a1, a2, a3]) await steppedAside(page);
       for (const card of made) await holds(b3, card.id);
     });

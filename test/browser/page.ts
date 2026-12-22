@@ -11,7 +11,7 @@ import {
   type LateOutcome,
   type TabMessage,
 } from "../../src/browser/index.ts";
-import type { Json } from "../../src/core/index.ts";
+import type { Json, WriteOutcome } from "../../src/core/index.ts";
 import { BUILD, createHub, harnessToken, makeSignOuts, names, TRANSPORT_VERSION } from "./app.ts";
 import { INSTANT, KIND, migrations, SCHEMA } from "./cards.ts";
 
@@ -45,7 +45,7 @@ const statuses = new Map<string, ReplicaStatus[]>();
 const problems: string[] = [];
 const watched: ReplicaAnswer[] = [];
 /** How each instant write made here settled, by the order it was made. */
-const settled: ({ ok: true } | { ok: false; error: unknown } | null)[] = [];
+const settled: (WriteOutcome | null)[] = [];
 
 const token = () => harnessToken({ sub: person, exp: Math.floor(Date.now() / 1000) + 3600, ...(viewing ? { viewAs: true } : {}) });
 

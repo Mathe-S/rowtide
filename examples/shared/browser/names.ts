@@ -23,7 +23,7 @@ export function appNames(app: string): AppNames {
   const pool = `${app}-replicas`;
   const fallbackChannel = `${app}-sync-fallback`;
   return {
-    transportVersion: 3,
+    transportVersion: 4,
     sharedWorker: `${app}-sync`,
     sqliteWorker: `${app}-sync-sqlite`,
     holderLock: `${app}-sync-holder`,

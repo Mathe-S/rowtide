@@ -81,12 +81,14 @@ dropped and silent connections, closed tabs and browsers, failing disks, message
 too large to send, a server that sleeps, is pruned, wiped or restored, expired tokens, changed
 roles. In some runs the server or a page is of the release before
 (`rowtide-0.2` in `package.json`), and a deploy or a rollback comes in the
-middle. It checks that:
+middle. In some the application itself has a next release with another schema,
+and writes wait across it. It checks that:
 
 - a replica that says it is current holds exactly the rows its person may
   see at that version;
 - no message carries a row to a person who may not see it;
-- a write runs once, and is told its result once;
+- a write runs once, or ended refused or expired, and someone was told which;
+- no write goes to a server of another schema than it was made for;
 - a write never runs in another life of the object than it was made in;
 - when the faults stop, everything becomes current.
 

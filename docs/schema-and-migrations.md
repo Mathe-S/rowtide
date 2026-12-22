@@ -94,10 +94,13 @@ caller's role now, and answers a different one with a snapshot.
 
 No migration ever runs over an existing replica. When a replica opens,
 the store reads its header. If the person, object or schema version
-differs from the one being opened, the file is deleted and built again. The
+differs from the one being opened, the replica is built again. The
 same goes for a file that can't be read or has a replica format this build
-can't upgrade. When only the schema version differs, the writes saved in the
-old file move to the new one.
+can't upgrade. When only the schema version differs, the writes saved in it
+are put into the new replica
+([below](#writes-that-wait-across-a-deploy)), and the change happens in the same
+file and in one transaction: until it is whole, the old replica and its writes are
+there.
 
 1. The device code's migrations run in order on an empty database, in one
    transaction. A statement containing `-- objects only` (`OBJECT_ONLY`) is
@@ -114,9 +117,51 @@ old file move to the new one.
    calls `onReload`; pass it to `startDeviceSync` to ask the person to
    reload. Otherwise the replica tries again after ten minutes.
 
-Writes still waiting for the server when a replica stops this way settle
-with an `unavailable` error in the tab that made them. Saved writes that no
-open tab made stay in the replica and are sent when it syncs again.
+## Writes that wait across a deploy
+
+Someone writes on a train, you deploy, and they come back online. Their page
+has the old code, the server the new. No write goes out then: the link waits
+for the server to name its schema version, and the page is asked to reload. The
+tab that made the writes hears `kept`, so there is nothing to warn about.
+
+The reloaded page has the new code. Before it runs a waiting write it hands it
+to `migrateWrite`, in the runner you give `createReplicaRunner`:
+
+<!-- excerpt: examples/excerpts/browser/writes.tsx#migrate-write -->
+```ts
+export const migrateWrite: MigrateWrite = ({ method, args }, from) => {
+  // The fourth migration came with `items.rename` taking `name` instead of `title`.
+  if (method === "items.rename" && (from.migrations ?? 0) < 4) {
+    const { id, title } = args as { id: string; title: string };
+    return { method, args: { id, name: title } };
+  }
+  // Pins are gone: there is nothing to do any more.
+  if (method === "items.pin") return null;
+  return { method, args };
+};
+```
+
+- **It gets the write and `from`**: the `schemaVersion` it was made for and how
+  many `migrations` that had (null when the version isn't one Rowtide made). A
+  page may skip releases, so compare with `<`, and handle every release whose
+  writes may still wait.
+- **It returns the method and arguments the server takes now.** The ID and the
+  time stay. So a write that had already run is answered from its receipt, and
+  doesn't run again in its new form.
+- **It returns null when the write means nothing any more.** The write is undone
+  and the person is told: a late outcome, `refused` with `too_old_schema`. If it
+  may have been sent, the server is asked first whether it ran.
+- **Without it**, every write goes on as it was. That is right as long as your
+  methods still take what they took. When you change a method's arguments
+  without a migration, the schema version stays the same and `migrateWrite`
+  isn't asked: keep taking the old form, or add a migration entry.
+- **It must not throw.** One that does leaves the replica closed and the writes
+  in it, and the page reads from the server until a build comes that can. The
+  same holds while the device code can't be loaded. You hear of both in
+  `onProblem`.
+
+Keep the cases for as long as you accept old writes (`savedWrites.maxAgeMs`,
+seven days), and test them with arguments as the old code made them.
 
 ## On the server
 

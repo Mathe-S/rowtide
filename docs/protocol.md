@@ -23,7 +23,7 @@ one from `MIN_SYNC_PROTOCOL` on, now 1.
 
 What protocol 2 adds: `n` is required; `visible` may come in parts and be
 about some parents alone; `sync`, `delta`, the snapshot and `mut` name the
-object's life; snapshots come in pages; `follow` and `followed`.
+object's life; snapshots come in pages; `outcome`; `follow` and `followed`.
 
 A field either end doesn't know is ignored, so one may be added without a
 new number. A message the other end would act on wrongly needs one.
@@ -43,11 +43,15 @@ the rules below rely on.
 | `sync` | `protocol`, `schema`, `version`, `n`, `life`, `scopes?` | Start, or resume from `version` (null: no replica). `schema` is the replica's label, `<schema version>:<role>`. `n` rises with every `sync` of a device. `life` is null when the replica never heard one. |
 | `rows` | `table`, `ids` | The rows it lacks after a `visible`, 5,000 IDs at most. |
 | `check` | | It takes the offer of a `checks`. |
+| `outcome` | `id` | Did my write with this ID run? Sent once the object has answered `sync` in protocol 2. |
 | `follow` | `scope`, `args` | One more part of the object's rows. Reserved: every object answers with `refused` for now. |
 
 Two more are the host's to handle, in the shape the link sends them:
 `auth` (`token`), answered with `authOk`, and `mut` (`id`, `method`, `args`,
-`now`, `life?`), answered with `mutResult` or an `error` with its `id`.
+`now`, `life?`), answered with `mutResult` or an `error` with its `id`. A
+device sends no `mut` on a socket before the object has answered its `sync`
+with the schema version of the device's code: the arguments may be of another
+release.
 
 ### From the object
 
@@ -58,6 +62,7 @@ Each carries the `n` of the socket's last `sync`.
 | `snapshot` | `path`, `schema` | Fetch a snapshot at `path`, then `sync` again. |
 | `delta` | `from`, `to`, `tables`, `applied`, `changed?`, `life?` | Per table, rows to upsert as they are now and IDs to remove. `applied`: the person's own writes in the range. `changed`: what the commit wrote, for the host's own queries. |
 | `visible` | `version`, `table`, `rows`, `part?`, `among?` | The IDs of the rows the person may hold, each with the version of its last write. |
+| `outcome` | `id`, `ran` | Whether there is a receipt for that write of the person's. |
 | `followed` | `scope`, `args`, `version` or `refused` | The answer to `follow`. |
 | `checks`, `check` | `version`, `tables` | An offer to compare, and the counts and checksums to compare with. |
 | `error` | `error` (`code`, `data?`), `id?` | With an `id`, a write's refusal. Without, a `sync` that failed: `forbidden` deletes the replica, any other is tried again. |
@@ -159,8 +164,8 @@ migrations make the object's tables; beside them:
 
 | Table | What |
 | --- | --- |
-| `_replica` | One row: the person, the object, the schema version its tables were built for, the label, the saved version, the object's life, `whole_at` (a paged snapshot's last version, until it is reached) and when it was made and last used. |
-| `_pending` | The writes that wait, in order: ID, method, arguments, the time they were made, the caller, the clock's offset, and the schema version and life of the replica they were made in. |
+| `_replica` | One row: the person, the object, the schema version its tables were built for, the label, the saved version, the object's life, `whole_at` (a paged snapshot's last version, until it is reached), when it was made and last used, and `caller` and `caller_at`: who the last token named, and when. |
+| `_pending` | The writes that wait, in order: ID, method, arguments, the time they were made, the caller, the clock's offset, the schema version and life of the replica they were made in, and `sent`: whether they may have gone out (null: not known). |
 | `_pending_ended` | Writes that ended without being applied and that no tab has shown. |
 | `_undo`, `_undo_state` | How to take the waiting writes back, filled by triggers. |
 | `_scopes` | The parts of the object it holds. Reserved; empty for now. |
@@ -171,7 +176,7 @@ migrations make the object's tables; beside them:
 | --- | --- | --- |
 | 2 | 0.1 | upgraded in place |
 | 3 | 0.2 | upgraded in place, with the writes that wait in it |
-| 4 | 0.3 | as it is |
+| 4 | 0.3 | as it is; `sent`, `caller` and `caller_at` are added to a file of 0.3.0-alpha.0 |
 | any other | | built again from a snapshot |
 
 An earlier release can't read format 4. After a rollback it builds the

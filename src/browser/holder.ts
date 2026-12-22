@@ -54,7 +54,7 @@ export type HolderDeps<Caller> = {
 
 /** `version`: what the rows show (`Replica.shown`). */
 export type ReplicaState = { label: string | null; version: number | null; savedVersion: number | null };
-/** `writes`: the waiting writes as the replica lists them now, the ones it saved included; `ended`: writes that ended and no tab has heard of. */
+/** `writes`: the waiting writes as the replica lists them now, the ones it saved included; `ended`: writes that ended unconfirmed and no tab has heard of. */
 export type OpenedReplica<Caller = unknown> = ReplicaState & {
   id: number;
   created: boolean;
@@ -62,6 +62,8 @@ export type OpenedReplica<Caller = unknown> = ReplicaState & {
   saved: boolean;
   writes: ReplicaWrite<Caller>[];
   ended: LateOutcome[];
+  /** Who a token last named here, and when (`Replica.rememberCaller`). */
+  lastCaller: { caller: Caller; at: number } | null;
 };
 
 export type SnapshotOutcome =
@@ -79,8 +81,8 @@ export type HolderWriteResult = ReplicaWriteResult & { life?: string; schemaVers
 /**
  * `writes`: the hub's writes waiting for the object, run again in the replica
  * once it opens. `adopt`: the link's first opening, so the writes the replica
- * saved are taken up too, as `caller`, but for those made before `oldest`
- * or larger than `maxBytes`.
+ * saved are taken up too, as `caller`, but for those made before `oldest`,
+ * larger than `maxBytes`, or that this code can't take over.
  */
 export type OpenArgs<Caller = unknown> = {
   person: string;
@@ -92,6 +94,7 @@ export type OpenArgs<Caller = unknown> = {
   maxBytes?: number;
   caller?: Caller | null;
 };
+export type RememberArgs<Caller = unknown> = ReplicaArgs & { caller: Caller; at: number };
 export type ForgetArgs = ReplicaArgs & { ids: string[] };
 export type ReplicaArgs = { id: number };
 /** `keep`: list the write even if it doesn't run here (one the hub already sent). */
@@ -126,7 +129,11 @@ export class ReplicaHolder<Caller> {
   async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, caller }: OpenArgs<Caller>): Promise<OpenedReplica<Caller>> {
     const store = await this.#store(mode);
     // Without device code (it failed to load), the writes wait with no effect in the replica.
-    const runner = await this.#runner(object.kind).catch(() => null);
+    let failed: { error: unknown } | null = null;
+    const runner = await this.#runner(object.kind).catch((error: unknown) => {
+      failed = { error };
+      return null;
+    });
     let created = false;
     const replica = await store.openReplica({
       person,
@@ -137,6 +144,9 @@ export class ReplicaHolder<Caller> {
         created = opened.created;
       },
     });
+    // Writes made for another schema mustn't go out before the code that brings them over is here: the hub opens again later.
+    if (failed && adopt && replica.savedWrites.all().some((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion))
+      throw (failed as { error: unknown }).error;
     // Leftover undo entries first, then the hub's writes, all before anything can read the replica.
     const listed = this.#writesOf(replica).replace(runner, writes, { adopt, oldest, maxBytes, caller });
     let id = this.#ids.get(replica);
@@ -145,7 +155,7 @@ export class ReplicaHolder<Caller> {
       this.#ids.set(replica, id);
       this.#replicas.set(id, replica);
     }
-    return { id, created, saved: mode === "saved" && store.saved, ...stateOf(replica), writes: listed.writes, ended: listed.ended };
+    return { id, created, saved: mode === "saved" && store.saved, ...stateOf(replica), writes: listed.writes, ended: listed.ended, lastCaller: replica.lastCaller<Caller>() };
   }
 
   syncMessage({ id }: ReplicaArgs): SyncMessage {
@@ -231,6 +241,16 @@ export class ReplicaHolder<Caller> {
     return this.#writesOf(replica).forget(runner, ids);
   }
 
+  /** The hub sends these next (`SavedWrites.markSent`). */
+  markSent({ id, ids }: ForgetArgs) {
+    this.#writesOf(this.#replica(id)).markSent(ids);
+  }
+
+  /** A token named this caller at `at`. */
+  remember({ id, caller, at }: RememberArgs<Caller>) {
+    this.#replica(id).rememberCaller(caller, at);
+  }
+
   /** A tab has heard of these ended writes (or the person dismissed them): the replica forgets them. */
   clearEnded({ id, ids }: ForgetArgs): LateOutcome[] {
     const replica = this.#replica(id);
@@ -304,6 +324,8 @@ export class ReplicaHolder<Caller> {
       drain: (args: DrainArgs) => this.drain(args),
       write: (args: WriteArgs<Caller>) => this.write(args),
       forget: (args: ForgetArgs) => this.forget(args),
+      markSent: (args: ForgetArgs) => this.markSent(args),
+      remember: (args: RememberArgs<Caller>) => this.remember(args),
       clearEnded: (args: ForgetArgs) => this.clearEnded(args),
       reset: (args: ReplicaArgs) => this.reset(args),
       inspect: (args: ReplicaArgs) => this.inspect(args),

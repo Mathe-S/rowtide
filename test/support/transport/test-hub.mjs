@@ -18,7 +18,7 @@ export const HOUR = 60 * 60_000;
 export const BOARD = { kind: KIND, name: "home" };
 
 export const loadSqlite = createSqliteLoader(initialize);
-export const boardSpec = (name = BOARD.name) => ({ kind: KIND, name, schemaVersion: SCHEMA, migrations });
+export const boardSpec = (name = BOARD.name, schemaVersion = SCHEMA) => ({ kind: KIND, name, schemaVersion, migrations });
 /** A token for `person` good for an hour, unless told otherwise. */
 export const tokenFor = (person, claims = {}) => fakeToken({ sub: person, exp: Math.floor((Date.now() + HOUR) / 1000), ...claims });
 
@@ -209,7 +209,12 @@ export class TestTab {
       this.messages.push(message);
       if (message.t === "token?") {
         this.tokenAsks++;
-        this.send({ t: "token", id: message.id, token: this.token(message.forceRefresh) });
+        // A token request that fails (offline) isn't a signed-out person.
+        try {
+          this.send({ t: "token", id: message.id, token: this.token(message.forceRefresh) });
+        } catch (error) {
+          this.send({ t: "token", id: message.id, token: null, error: error.message });
+        }
       }
       if (message.t === "live-opened" || message.t === "live-message" || message.t === "live-closed") this.#live(message);
     };
@@ -281,6 +286,19 @@ export class TestTab {
   /** An instant write, as `ReplicaHandle.write` sends it; `id` is the write's. */
   write(method, args, id = crypto.randomUUID(), spec = boardSpec()) {
     return this.#answer({ op: "write", object: objectOf(spec), write: { id, method, args } });
+  }
+
+  /** `ReplicaHandle.pendingWrites`, `cancelWrite` and `outcome`. */
+  waiting(spec = boardSpec()) {
+    return this.#answer({ op: "waiting", object: objectOf(spec) });
+  }
+
+  cancel(write, spec = boardSpec()) {
+    return this.#answer({ op: "cancel", object: objectOf(spec), write });
+  }
+
+  outcome(write, spec = boardSpec()) {
+    return this.#answer({ op: "outcome", object: objectOf(spec), write });
   }
 
   /** The `settled` the hub sent for a write, if any. */

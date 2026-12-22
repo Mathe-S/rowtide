@@ -1,6 +1,6 @@
 import { eq, inArray } from "drizzle-orm";
-import { all, defineSync, notSent, on, own, Refusal, schemaVersionOf, visibility } from "../../examples/shared/define";
-import { cardComments, cards, cardsDefinition, cardsSchema, cardTags, roleOf } from "../workers/definitions.mjs";
+import { all, defineSync, migrations, notSent, on, own, Refusal, schemaVersionOf, visibility } from "../../examples/shared/define";
+import { cardComments, cards, cardsDefinition, cardsMigrations, cardsSchema, cardTags, roleOf } from "../workers/definitions.mjs";
 
 /**
  * What the simulated people work on: the Workers tests' cards (scoped rows,
@@ -98,7 +98,32 @@ export const definition = {
   },
 };
 
+/**
+ * What the next release of the people's application has instead: one more
+ * migration, so another schema, and `cards.append` names its card `card`.
+ * A write the release before made is brought over, but for one it marked
+ * `gone`: that one means nothing any more.
+ */
+const [{ tag }] = cardsMigrations.journal.entries;
+const append = definition.methods["cards.append"];
+export const nextDefinition = {
+  ...definition,
+  migrations: migrations([
+    { tag, sql: cardsMigrations.migrations.m0000 },
+    { tag: "0001_label", sql: "ALTER TABLE cards ADD COLUMN label TEXT" },
+  ]),
+  methods: { ...definition.methods, "cards.append": { ...append, run: (ctx, { card, ...args }) => append.run(ctx, { ...args, id: card }) } },
+};
+/** A plan's arguments, which are the first release's, as `release` writes them. */
+export const argsIn = (release, method, { id, ...args }) => (release === 2 && method === "cards.append" ? { card: id, ...args } : { id, ...args });
+export function migrateWrite({ method, args }, from) {
+  if (from.migrations !== 1) throw new Error(`Written with ${from.migrations} migrations`);
+  return args.gone ? null : { method, args: argsIn(2, method, args) };
+}
+
 export const SCHEMA_VERSION = schemaVersionOf(definition);
+/** The two releases, by number. */
+export const RELEASES = { 1: { definition, schemaVersion: SCHEMA_VERSION }, 2: { definition: nextDefinition, schemaVersion: schemaVersionOf(nextDefinition) } };
 
 /**
  * The rules an object of the release before runs: a card written lists every

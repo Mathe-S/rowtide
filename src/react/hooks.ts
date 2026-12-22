@@ -55,9 +55,9 @@ const NO_OUTCOMES: readonly LateOutcome[] = Object.freeze([]);
 const noOutcomes = () => NO_OUTCOMES;
 
 /**
- * Writes that ended without being applied while no tab waited for them: the
+ * Writes that ended without being confirmed while no tab waited for them: the
  * person closed the browser with them waiting, and the server later refused
- * them or they grew too old to send. Tell the person, then `clear`.
+ * them or they couldn't be sent any more. Tell the person, then `clear`.
  */
 export function useLateOutcomes(replica: LateOutcomeSource | null): { outcomes: readonly LateOutcome[]; clear(ids?: readonly string[]): void } {
   const outcomes = useSyncExternalStore(replica ? (listener) => replica.onLateOutcomes(listener) : noStore, replica ? () => replica.lateOutcomes : noOutcomes, noOutcomes);
@@ -68,7 +68,7 @@ export function useLateOutcomes(replica: LateOutcomeSource | null): { outcomes: 
 /**
  * Instant writes to a replica. `write` never rejects: without a replica it
  * answers `not-ready`, so the caller sends a confirmed write. `pending`
- * counts this component's writes the server hasn't settled.
+ * counts this component's writes that haven't ended (`WriteOutcome`).
  */
 export function useReplicaWrite(replica: Pick<ReplicaReader, "write"> | null): { write(method: string, args: Json): Promise<InstantWrite>; pending: number } {
   const [pending, setPending] = useState(0);

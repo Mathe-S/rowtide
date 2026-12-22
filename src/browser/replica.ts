@@ -99,7 +99,9 @@ export type VisibleResult =
  *
  * 2: `_copy`, `_undo` and `_undo_state`. 3: saved writes. 4: the header is
  * `_replica`, with `life` and `whole_at`; `_scopes`; a saved write says which
- * schema version and life it was made for.
+ * schema version and life it was made for, and whether it may have been
+ * sent. The last, and the header's `caller`, are columns 0.3.0-alpha.0 didn't
+ * have yet: added when missing.
  */
 export const REPLICA_FORMAT = 4;
 /** Earlier layouts, whose header is `_copy`. */
@@ -118,7 +120,9 @@ const HEADER_TABLE = `CREATE TABLE _replica (
   created_at INTEGER NOT NULL,
   used_at INTEGER NOT NULL,
   life TEXT,
-  whole_at INTEGER
+  whole_at INTEGER,
+  caller TEXT,
+  caller_at INTEGER
 )`;
 
 export const objectKey = (object: ReplicaObject) => `${object.kind}/${object.name}`;
@@ -132,11 +136,21 @@ export function labelSchemaVersion(label: string): string {
 /** Brings a replica of an earlier layout up to this one, in one transaction; other layouts are left as they are. */
 export function upgradeReplica(db: Database) {
   const format = Number(db.selectValue("PRAGMA user_version"));
+  const addCaller = () => {
+    db.exec("ALTER TABLE _replica ADD COLUMN caller TEXT");
+    db.exec("ALTER TABLE _replica ADD COLUMN caller_at INTEGER");
+  };
+  if (format === REPLICA_FORMAT && !db.selectValue("SELECT 1 FROM pragma_table_info('_replica') WHERE name = 'caller'"))
+    return db.transaction(() => {
+      db.exec("ALTER TABLE _pending ADD COLUMN sent INTEGER");
+      addCaller();
+    });
   if (!UPGRADABLE_FORMATS.includes(format)) return;
   db.transaction(() => {
     db.exec("ALTER TABLE _copy RENAME TO _replica");
     db.exec("ALTER TABLE _replica ADD COLUMN life TEXT");
     db.exec("ALTER TABLE _replica ADD COLUMN whole_at INTEGER");
+    addCaller();
     db.exec(SCOPES_TABLE);
     installSavedWrites(db);
     // The writes waiting in it ran over tables of its schema version.
@@ -196,13 +210,35 @@ export class ReplicaMigrationError extends Error {
  * Builds a replica in an empty database, in one transaction: the object's
  * migrations make its tables, then the undo log with a trigger set per table
  * (`undo-log.ts`), then the header. Migrations run only here: a replica built
- * by other code is deleted and built again, never migrated.
+ * by other code is built again, never migrated.
  *
  * A statement marked `OBJECT_ONLY` writes to a table only objects have (a
  * job in `_jobs`, say) and is left out here.
  */
-export function createReplica(db: Database, header: Omit<ReplicaHeader, "label" | "version" | "life" | "wholeAt" | "usedAt">, migrations: ReplicaMigrations) {
+export function createReplica(db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations) {
+  db.transaction(() => buildReplica(db, header, migrations));
+}
+
+type NewReplicaHeader = Omit<ReplicaHeader, "label" | "version" | "life" | "wholeAt" | "usedAt">;
+
+/**
+ * Builds a replica in place of one that other code made, in its own file and
+ * one transaction: the writes that wait in the old one (`carry` puts them
+ * into the new) exist nowhere else, so there is no moment without them.
+ */
+export function rebuildReplica(db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations, carry: () => void) {
   db.transaction(() => {
+    const named = (type: string) =>
+      // Virtual tables first: those they keep their data in go with them.
+      db.selectValues("SELECT name FROM sqlite_schema WHERE type = ? AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC", [type]) as string[];
+    for (const view of named("view")) db.exec(`DROP VIEW ${quote(view)}`);
+    for (const table of named("table")) db.exec(`DROP TABLE IF EXISTS ${quote(table)}`);
+    buildReplica(db, header, migrations);
+    carry();
+  });
+}
+
+function buildReplica(db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations) {
     for (const entry of migrations.journal.entries) {
       const text = migrations.migrations[`m${String(entry.idx).padStart(4, "0")}`];
       if (text === undefined) throw new ReplicaMigrationError(entry.tag, new Error("missing from the bundle"));
@@ -223,7 +259,6 @@ export function createReplica(db: Database, header: Omit<ReplicaHeader, "label" 
       bind: [header.person, header.object, header.schemaVersion, header.createdAt, header.createdAt],
     });
     db.exec(`PRAGMA user_version = ${REPLICA_FORMAT}`);
-  });
 }
 
 export type ReplicaOptions = {
@@ -345,6 +380,23 @@ export class Replica {
     this.#assertOpen();
     this.#savedWrites ??= new SavedWrites(this.db);
     return this.#savedWrites;
+  }
+
+  /** Who a token last named, on the device's clock: the replica goes on as them while none can be had (`HubApp.offlineMs`). */
+  rememberCaller(caller: unknown, at: number) {
+    this.#assertOpen();
+    this.db.exec({ sql: "UPDATE _replica SET caller = ?, caller_at = ? WHERE id = 1", bind: [JSON.stringify(caller), at] });
+  }
+
+  lastCaller<Caller>(): { caller: Caller; at: number } | null {
+    this.#assertOpen();
+    const row = this.db.selectArray("SELECT caller, caller_at FROM _replica WHERE id = 1") as [string | null, number | null] | undefined;
+    if (!row || row[0] === null || row[1] === null) return null;
+    try {
+      return { caller: JSON.parse(row[0]) as Caller, at: Number(row[1]) };
+    } catch {
+      return null;
+    }
   }
 
   /**

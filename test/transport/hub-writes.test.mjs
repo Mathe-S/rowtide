@@ -37,7 +37,7 @@ describe("an instant write", () => {
       version: 1,
       notice: [],
     });
-    await until(() => expect(on.settled("w1")).toEqual({ t: "settled", object: "board/home", id: "w1", ok: true }));
+    await until(() => expect(on.settled("w1")).toEqual({ t: "settled", object: "board/home", id: "w1", outcome: "confirmed" }));
     expect(f.muts()).toEqual([{ t: "mut", id: "w1", method: "cards.setBody", args: { id: "a", body: "house!" }, now }]);
     expect(await on.inspect()).toMatchObject({ writes: [], version: 2, link: { pending: [] } });
     expect(on.writes()).toEqual({ t: "writes", object: "board/home", pending: 0, lost: false });
@@ -67,7 +67,7 @@ describe("the object's answers", () => {
     f.board.refuse.add("cards.setBody");
     const on = await f.ready();
     expect(await on.write("cards.setBody", { id: "a", body: "house!" }, "w1")).toMatchObject({ local: true });
-    await until(() => expect(on.settled("w1")).toEqual({ t: "settled", object: "board/home", id: "w1", ok: false, error: { code: "forbidden" } }));
+    await until(() => expect(on.settled("w1")).toEqual({ t: "settled", object: "board/home", id: "w1", outcome: "refused", error: { code: "forbidden" } }));
     expect(await body(on, "a")).toBe("house");
     expect(await on.inspect()).toMatchObject({ writes: [], link: { pending: [] } });
     // Its tab heard of it: nothing is kept for a later visit.
@@ -96,7 +96,7 @@ describe("the object's answers", () => {
     await until(() => expect(f.board.sockets).toBe(2), 3_000);
     await new Promise((resolve) => setTimeout(resolve, 400));
     failing = false;
-    await until(() => expect(on.settled("w1")).toMatchObject({ ok: false }), 3_000);
+    await until(() => expect(on.settled("w1")).toMatchObject({ outcome: "refused" }), 3_000);
     expect(f.muts()).toHaveLength(1);
     expect(f.board.ran).toEqual([]);
     await until(async () => expect(await body(on, "a")).toBe("house"), 3_000);
@@ -107,7 +107,7 @@ describe("the object's answers", () => {
     f.board.loseNextReply = true;
     expect(await on.write("cards.create", { id: NEW_CARD, body: "new" }, "w1")).toMatchObject({ local: true });
     // The object committed it, but the socket dropped before its delta and answer: a new socket sends it again.
-    await until(() => expect(on.settled("w1")).toMatchObject({ ok: true }));
+    await until(() => expect(on.settled("w1")).toMatchObject({ outcome: "confirmed" }));
     expect(f.board.sockets).toBe(2);
     expect(f.muts().map((message) => message.id)).toEqual(["w1", "w1"]);
     expect(f.board.ran).toEqual(["w1"]);
@@ -125,8 +125,8 @@ describe("the object's answers", () => {
     expect([await body(on, "a"), await body(on, "b"), await body(on, NEW_CARD)]).toEqual(["house!", "car?", "new"]);
     expect((await on.inspect()).writes).toEqual(["w1", "w2"]);
     f.board.release();
-    await until(() => expect(on.settled("w2")).toMatchObject({ ok: true }));
-    expect(on.settled("w1")).toMatchObject({ ok: true });
+    await until(() => expect(on.settled("w2")).toMatchObject({ outcome: "confirmed" }));
+    expect(on.settled("w1")).toMatchObject({ outcome: "confirmed" });
     expect(objectBodies()).toEqual([
       [NEW_CARD, "new"],
       ["a", "house!"],
@@ -159,7 +159,7 @@ describe("a drop", () => {
     expect(await body(on, "a")).toBe("house?");
     expect(on.writes()).toMatchObject({ pending: 3, lost: false });
     back();
-    await until(() => expect(on.settled("w3")).toMatchObject({ ok: true }), 6_000);
+    await until(() => expect(on.settled("w3")).toMatchObject({ outcome: "confirmed" }), 6_000);
     expect(f.muts().map((message) => message.id)).toEqual(["w1", "w2", "w3"]);
     expect(f.board.ran).toEqual(["w1", "w2", "w3"]);
     expect(objectBodies()).toEqual([
@@ -181,7 +181,7 @@ describe("a drop", () => {
     expect(on.writes()).toEqual({ t: "writes", object: "board/home", pending: 2, lost: true });
     expect((await on.inspect()).link.lost).toBe(true);
     back();
-    await until(() => expect(on.settled("w2")).toMatchObject({ ok: true }), 6_000);
+    await until(() => expect(on.settled("w2")).toMatchObject({ outcome: "confirmed" }), 6_000);
     expect(on.writes()).toMatchObject({ pending: 0, lost: false });
     expect(f.board.ran).toEqual(["w1", "w2"]);
   });
@@ -251,13 +251,13 @@ describe("writes that outlive their tab", () => {
     back();
     await until(async () => {
       await vi.advanceTimersByTimeAsync(100);
-      expect(on.settled("w1")).toMatchObject({ ok: true });
+      expect(on.settled("w1")).toMatchObject({ outcome: "confirmed" });
     }, 6_000);
     expect(f.board.ran).toEqual(["w1"]);
     await until(() => expect(f.server.openSockets(f.board)).toHaveLength(0));
   });
 
-  it("past the drop limits with no tab left on the object, end unavailable and the link closes", async () => {
+  it("past the drop limits with no tab left on the object, are kept by a replica that saves them and the link closes", async () => {
     f.restart({ writeLimits: { writes: 200, ms: 30_000 } });
     fakeClock();
     const on = await writer();
@@ -268,7 +268,7 @@ describe("writes that outlive their tab", () => {
     await vi.advanceTimersByTimeAsync(IDLE_CLOSE_MS + 1_000);
     expect(on.settled("w1")).toBeUndefined();
     await vi.advanceTimersByTimeAsync(30_000);
-    await until(() => expect(on.settled("w1")).toEqual({ t: "settled", object: "board/home", id: "w1", ok: false, error: { code: "unavailable" } }));
+    await until(() => expect(on.settled("w1")).toEqual({ t: "settled", object: "board/home", id: "w1", outcome: "kept" }));
     // Closed for good: the object coming back gets no socket and no write.
     const sockets = f.board.sockets;
     f.server.add(f.board);
@@ -296,7 +296,7 @@ describe("writes that outlive their tab", () => {
     back();
     await until(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(on.settled("w1")).toMatchObject({ ok: true });
+      expect(on.settled("w1")).toMatchObject({ outcome: "confirmed" });
     }, 120_000);
     expect(f.board.ran).toEqual(["w1"]);
     await until(() => expect(f.server.openSockets(f.board)).toHaveLength(0));
@@ -311,7 +311,7 @@ describe("writes that outlive their tab", () => {
     back();
     await until(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(on.settled("w1")).toMatchObject({ ok: true });
+      expect(on.settled("w1")).toMatchObject({ outcome: "confirmed" });
     }, 120_000);
   });
 
@@ -380,13 +380,13 @@ describe("the tab API", () => {
     expect(await replica.query("cards.get", { id: "a" })).toMatchObject({ local: true, value: { body: "house!" } });
     await until(() => expect(sync.state).toMatchObject({ pendingWrites: 1, lost: false }));
     f.board.release();
-    expect(await written.settled).toEqual({ ok: true });
+    expect(await written.settled).toEqual({ outcome: "confirmed" });
     await until(() => expect(sync.state.pendingWrites).toBe(0));
 
     f.board.refuse.add("cards.setBody");
     const refused = await replica.write("cards.setBody", { id: "b", body: "car!" });
     if (!refused.local || !("value" in refused)) throw new Error("Not written");
-    expect(await refused.settled).toEqual({ ok: false, error: { code: "forbidden" } });
+    expect(await refused.settled).toEqual({ outcome: "refused", error: { code: "forbidden" } });
     expect(await replica.query("cards.get", { id: "b" })).toMatchObject({ local: true, value: { body: "car" } });
     // The tab heard of it: it isn't listed as late.
     expect(replica.lateOutcomes).toEqual([]);

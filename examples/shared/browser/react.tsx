@@ -162,8 +162,11 @@ export async function write(
   if (result.local) {
     if ("error" in result) return { ok: false, error: result.error, undone: false };
     onLocal?.();
-    const settled = await result.settled;
-    return settled.ok ? { ok: true, value: result.value, instant: true } : { ok: false, error: settled.error, undone: true };
+    const end = await result.settled;
+    // `kept`: this page goes, the write stays on the device, and a later page sends it.
+    if (end.outcome === "confirmed" || end.outcome === "kept") return { ok: true, value: result.value, instant: true };
+    if (end.outcome === "unknown") return { ok: false, error: { code: "unavailable", data: "That may not have been saved. Look before you do it again." }, undone: false };
+    return { ok: false, error: end.outcome === "refused" ? end.error : { code: "conflict", data: "That was made too long ago to save." }, undone: true };
   }
   // Past the limits for waiting writes: the connection has been down too long.
   if (result.reason === "lost") return { ok: false, error: { code: "unavailable" }, undone: false };

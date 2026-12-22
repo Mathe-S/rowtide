@@ -3,7 +3,7 @@ import { deviceRunner } from "../../examples/shared/device";
 import * as previous from "../support/previous.mjs";
 import { diskFiles } from "../support/replicas.mjs";
 import { createHub, fakeToken, LOCATION, TAB_LOCK_PREFIX, TRANSPORT_VERSION } from "../support/transport/app.mjs";
-import { definition, identityOf, RULED, SCHEMA_VERSION } from "./definition.mjs";
+import { argsIn, definition, identityOf, migrateWrite, RELEASES, RULED } from "./definition.mjs";
 
 /**
  * A browser of a simulated run: one person, a disk that outlives it, the
@@ -15,9 +15,14 @@ import { definition, identityOf, RULED, SCHEMA_VERSION } from "./definition.mjs"
 const ORIGIN = "https://app.example";
 const TOKEN_MS = 10 * 60_000;
 const UNUSED_MS = 30 * 24 * 60 * 60_000;
-const SPEC = { kind: definition.kind, name: "home", schemaVersion: SCHEMA_VERSION, migrations: definition.migrations };
-const OBJECT = { kind: SPEC.kind, name: SPEC.name };
-const runner = deviceRunner(definition);
+const OBJECT = { kind: definition.kind, name: "home" };
+/** What each release of the application gives a page: its spec and its device code. */
+const CODE = Object.fromEntries(
+  Object.entries(RELEASES).map(([release, { definition: its, schemaVersion }]) => [
+    release,
+    { spec: { ...OBJECT, schemaVersion, migrations: its.migrations }, runner: { ...deviceRunner(its), ...(release === "2" ? { migrateWrite } : {}) } },
+  ]),
+);
 /** Its browser code: this one's, and the release's before. */
 const BUILDS = { now: browser, before: previous.browser };
 
@@ -30,6 +35,9 @@ export class SimDevice {
   online = true;
   /** The write IDs each living tab made and the outcomes it heard. */
   writes = new Map();
+  /** The release its pages have, and the one the site serves: a page opened anew gets that. */
+  release = 1;
+  site = 1;
   problems = [];
   /** Statements the disk still takes before one fails, or null. */
   failAfter = null;
@@ -39,6 +47,8 @@ export class SimDevice {
   posted = new Set();
   /** Requests that fail before the network answers again. */
   failRequests = 0;
+  /** When its browser last opened the site. */
+  #started = null;
   /** The run reads the replica itself, which fails nothing. */
   #looking = false;
   #connections = new Set();
@@ -86,6 +96,16 @@ export class SimDevice {
 
   start(tabs = 1) {
     this.locks = new Map();
+    // A replica not opened for that long is deleted, with what waits in it (docs/limitations.md).
+    if (this.#started !== null && this.world.now - this.#started > UNUSED_MS) this.#undo();
+    this.#started = this.world.now;
+    if (this.release !== this.site) {
+      this.counts.releases++;
+      this.release = this.site;
+      // The build before drops what waited when the schema changes.
+      if (this.build === "before") this.#undo();
+    }
+    this.wasBefore ||= this.build === "before";
     const hub = createHub({
       Hub: BUILDS[this.build].SyncHub,
       app: { callerOf: (_token, person) => asCaller(person) },
@@ -131,8 +151,20 @@ export class SimDevice {
   update(build) {
     if (build === this.build) return false;
     this.stop();
-    if (build === "before") for (const write of this.writes.values()) write.undone = true;
+    if (build === "before") this.#undo();
     this.build = build;
+    this.start();
+    return true;
+  }
+
+  #undo() {
+    for (const write of this.writes.values()) write.undone = true;
+  }
+
+  /** The page does what it was asked: it loads the site again. False when it wasn't asked. */
+  reload() {
+    if (!this.hub || !this.tabs.some((tab) => tab.status?.phase === "reload")) return false;
+    this.stop();
     this.start();
     return true;
   }
@@ -151,7 +183,7 @@ export class SimDevice {
     const channel = world.channel(`${id} port`, this);
     const post = channel.one.postMessage;
     channel.one.postMessage = (message, transfer) => {
-      if (message.t === "settled") this.posted.add(message.id);
+      if (message.t === "settled" && message.outcome !== "kept") this.posted.add(message.id);
       post(message, transfer);
     };
     const tab = { id, port: channel.other, holder: null, status: null, answers: new Map(), end: null };
@@ -163,7 +195,7 @@ export class SimDevice {
     this.hub.connect(channel.one);
     channel.other.onmessage = ({ data }) => this.#heard(tab, data);
     channel.other.postMessage({ t: "hello", v: TRANSPORT_VERSION, tab: id, person: this.person, viewAs: false, wipes: [] });
-    channel.other.postMessage({ t: "open", object: SPEC });
+    channel.other.postMessage({ t: "open", object: CODE[this.release].spec });
     this.tabs.push(tab);
     return tab;
   }
@@ -212,7 +244,7 @@ export class SimDevice {
         return store;
       },
       fetch: (input, init) => this.#fetch(input, init, tab),
-      loadRunner: async () => runner,
+      loadRunner: async () => CODE[this.release].runner,
     });
     const channel = world.channel(`${tab.id} holder`, this);
     serveRpc(channel.other, holder.handlers(), undefined, HOLDER_IMMEDIATE_OPS);
@@ -225,7 +257,8 @@ export class SimDevice {
   #heard(tab, message) {
     switch (message.t) {
       case "token?":
-        return tab.port.postMessage({ t: "token", id: message.id, token: this.#token() });
+        // No connection, no token: the page's own request fails too.
+        return tab.port.postMessage({ t: "token", id: message.id, ...(this.online ? { token: this.#token() } : { token: null, error: "offline" }) });
       case "status":
         if (tab === this.tabs[0]) this.log?.(`${this.name} status ${JSON.stringify(message.status)}`);
         tab.status = message.status;
@@ -237,7 +270,10 @@ export class SimDevice {
         const write = this.writes.get(message.id);
         if (!write) return void this.problems.push(["told", `${message.id} settled, which no one made`]);
         if (write.heard) this.problems.push(["told", `${write.method} ${message.id} settled twice: ${JSON.stringify([write.heard, message])}`]);
-        write.heard = message;
+        // The build before says only whether it was saved.
+        write.heard = { ...message, outcome: message.outcome ?? (message.ok ? "confirmed" : "refused") };
+        if (write.heard.outcome === "unknown") this.counts.unknown++;
+        if (write.heard.outcome === "kept") this.counts.kept++;
         return;
       }
       case "checked":
@@ -247,7 +283,11 @@ export class SimDevice {
       case "late":
         for (const outcome of message.outcomes) {
           const write = this.writes.get(outcome.id);
-          if (write) write.late = outcome;
+          if (!write || write.late) continue;
+          write.late = outcome;
+          this.counts.late++;
+          if (outcome.outcome === "unknown") this.counts.unknown++;
+          if (outcome.error?.code === "too_old_schema") this.counts.unfit++;
         }
         return;
     }
@@ -258,9 +298,10 @@ export class SimDevice {
   }
 
   /** An instant write in a tab, as `ReplicaHandle.write` sends it. */
-  write(at, method, args, id) {
+  write(at, method, planned, id) {
     const tab = this.tabs[at % this.tabs.length];
     if (!tab) return;
+    const args = argsIn(this.release, method, planned);
     const call = ++this.#calls;
     const write = { id, method, args, accepted: false, heard: null, late: null, tab };
     this.writes.set(id, write);
@@ -272,6 +313,25 @@ export class SimDevice {
       } else write.refused = true;
     });
     tab.port.postMessage({ t: "call", id: call, op: "write", object: OBJECT, write: { id, method, args } });
+  }
+
+  /** `ReplicaHandle.cancelWrite` for one of the writes no one was told of; false when there is none. */
+  cancel(at) {
+    const open = [...this.writes.values()].filter((write) => write.accepted && !write.heard && !write.late);
+    const write = open[Math.floor(at * open.length)];
+    const [tab] = this.tabs;
+    if (!write || !tab || this.build === "before") return false;
+    const call = ++this.#calls;
+    // Until it hears, it may be gone already: a browser that closes meanwhile has no one to tell.
+    write.cancelling = (write.cancelling ?? 0) + 1;
+    tab.answers.set(call, ({ value }) => {
+      write.cancelling--;
+      if (value !== true) return;
+      write.cancelled = true;
+      this.counts.cancelled++;
+    });
+    tab.port.postMessage({ t: "call", id: call, op: "cancel", object: OBJECT, write: write.id });
+    return true;
   }
 
   wake() {
@@ -341,7 +401,9 @@ export class SimDevice {
               this.log?.(`${this.name} => ${open ? "" : "(closed) "}${data.slice(0, 300)}`);
               if (!open) return;
               const { t, id } = data.startsWith("{") ? JSON.parse(data) : {};
-              if (t === "mut" && this.#refusals.has(id)) this.problems.push(["told", `${id} is sent again after its refusal`]);
+              if (t === "mut" && this.build === "now" && this.release !== object.release && object.sockets.has(ws))
+                this.problems.push(["schema", `${id} goes to an object of release ${object.release} as release ${this.release} wrote it`]);
+              if (t === "mut" && this.build === "now" && this.#refusals.has(id)) this.problems.push(["told", `${id} is sent again after its refusal`]);
               world.send(up, () => object.receive(ws, data));
             },
             close: () => connection.cut(false),
@@ -464,7 +526,9 @@ export class SimDevice {
     return this.#look(() =>
       this.replica.savedWrites.all().filter(({ id, method, args }, at, list) => {
         if (method !== "cards.append" || this.object.everRan.has(id)) return false;
-        const marks = this.replica.db.selectValue("SELECT body FROM cards WHERE id = ?", [args.id])?.split("+");
+        // The build before keeps one of the release before as it was, which doesn't run any more, and calls it one of the next.
+        if (this.writes.get(id)?.undone && !args[this.release === 1 ? "id" : "card"]) return false;
+        const marks = this.replica.db.selectValue("SELECT body FROM cards WHERE id = ?", [args.card ?? args.id])?.split("+");
         if (!marks || marks.includes(args.mark)) return false;
         return !list.slice(at + 1).some((later) => later.method === "cards.create" && later.args.mark === marks[0]);
       }),

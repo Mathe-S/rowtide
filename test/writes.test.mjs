@@ -204,7 +204,7 @@ describe("a link", () => {
     const { writes: waiting, sent, heard, open } = link();
     waiting.learnClock(NOW + 500);
     const first = waiting.stamp({ id: "w1", method: "items.add", args: { title: "tea" } }, ANN, "tab1");
-    expect(first).toEqual({ id: "w1", method: "items.add", args: { title: "tea" }, now: NOW + 500, clockOffset: 500, caller: ANN, tab: "tab1" });
+    expect(first).toEqual({ id: "w1", method: "items.add", args: { title: "tea" }, now: NOW + 500, clockOffset: 500, sent: false, caller: ANN, tab: "tab1" });
     waiting.keep(first);
     open(true);
     waiting.flush();
@@ -216,7 +216,7 @@ describe("a link", () => {
     expect(sent).toEqual([mut, mut, { t: "mut", id: "w2", method: "items.remove", args: { id: "a" }, now: NOW + 60_500 }]);
     waiting.settle([{ id: "w1", ok: true }]);
     expect(heard.slice(-2)).toEqual([
-      { tab: "tab1", t: "settled", object: "list/home", id: "w1", ok: true },
+      { tab: "tab1", t: "settled", object: "list/home", id: "w1", outcome: "confirmed" },
       { t: "writes", object: "list/home", pending: 1, lost: false },
     ]);
   });

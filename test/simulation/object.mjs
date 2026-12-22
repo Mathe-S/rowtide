@@ -7,7 +7,7 @@ import { trackedStorage } from "../../examples/shared/tracking";
 import { CLOSE_TOKEN_EXPIRED, PING, PONG, readToken, TOKEN_PROTOCOL_PREFIX } from "../support/transport/app.mjs";
 import * as previous from "../support/previous.mjs";
 import { cardsSchema } from "../workers/definitions.mjs";
-import { definition, identityOf, MAY_SEE, SCHEMA_VERSION, syncBefore } from "./definition.mjs";
+import { argsIn, definition, identityOf, MAY_SEE, RELEASES, syncBefore } from "./definition.mjs";
 
 /**
  * The object of a simulated run: the package's server code over SQLite
@@ -71,6 +71,13 @@ export class SimObject {
     this.#open(null);
   }
 
+  /** Which release of the application it runs (`RELEASES`). */
+  release = 1;
+
+  get schemaVersion() {
+    return RELEASES[this.release].schemaVersion;
+  }
+
   get rules() {
     return this.build === "now" ? definition.sync : syncBefore;
   }
@@ -104,10 +111,11 @@ export class SimObject {
     const { createSyncTables, reconcileTriggers, SocketSync, UnsentMessageError } = this.engine;
     this.now(() => {
       const { sql } = this.storage;
-      if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'cards'").toArray().length) {
-        for (const { idx } of definition.migrations.journal.entries)
-          for (const statement of definition.migrations.migrations[`m${String(idx).padStart(4, "0")}`].split("--> statement-breakpoint")) sql.exec(statement);
-      }
+      const columns = sql.exec("SELECT name FROM pragma_table_info('cards')").toArray();
+      const ran = !columns.length ? 0 : columns.some(({ name }) => name === "label") ? 2 : 1;
+      const { journal, migrations } = RELEASES[this.release].definition.migrations;
+      for (const { idx } of journal.entries.slice(ran))
+        for (const statement of migrations[`m${String(idx).padStart(4, "0")}`].split("--> statement-breakpoint")) sql.exec(statement);
       createSyncTables(sql);
       reconcileTriggers(this.storage, this.rules);
       const db = drizzle(
@@ -118,7 +126,7 @@ export class SimObject {
       this.sync = new SocketSync({
         ctx: { getWebSockets: (tag) => [...this.sockets].filter((ws) => tag === undefined || ws.tag === tag) },
         source: this.source,
-        schemaVersion: () => SCHEMA_VERSION,
+        schemaVersion: () => this.schemaVersion,
         kind: definition.kind,
         objectName: () => "home",
         callerOf: (caller) => this.callerOf(caller),
@@ -148,7 +156,9 @@ export class SimObject {
   // ---- Writes ----------------------------------------------------------------
 
   /** `deviceNow` and `life` as the example's object takes them. */
-  mutate(caller, name, args, id, deviceNow, life) {
+  mutate(caller, name, given, id, deviceNow, life) {
+    // A plan's own commits; a device's come as its code wrote them.
+    const args = deviceNow === undefined ? argsIn(this.release, name, given) : given;
     const { readReceipt, recordReceipt, syncState, writeTooOld, writeOfAnotherLife, RECEIPT_KEEP_MS } = this.engine;
     if (deviceNow === undefined) this.#asks({ do: "commit", person: caller.userId, method: name, args, id });
     return this.now(() => {
@@ -171,7 +181,9 @@ export class SimObject {
           this.tooOld.add(id);
           throw new Refusal("conflict");
         }
-        const method = definition.methods[name];
+        const method = RELEASES[this.release].definition.methods[name];
+        // The other release's, which a host's method refuses too.
+        if (name === "cards.append" && !args[this.release === 1 ? "id" : "card"]) throw new Refusal("invalid_args");
         const now = deviceNow !== undefined && Math.abs(deviceNow - serverNow) <= CLOCK_TRUST_MS ? deviceNow : serverNow;
         done = this.storage.transactionSync(() => {
           const version = this.engine.raiseVersion(sql, serverNow);
@@ -265,6 +277,15 @@ export class SimObject {
     if (build === this.build) return false;
     this.#endAll();
     this.build = build;
+    this.start();
+    return true;
+  }
+
+  /** The application's next release: another schema over the same rows. False when it runs that. */
+  upgrade() {
+    if (this.release === 2) return false;
+    this.#endAll();
+    this.release = 2;
     this.start();
     return true;
   }
@@ -385,7 +406,7 @@ export class SimObject {
       try {
         if (pathname === `${this.path}/snapshot`) {
           if (this.pages && this.engine.acceptsPages?.(accept)) return this.#paged(caller);
-          const snapshot = this.engine.readSnapshot(this.source, this.callerOf(caller), () => SCHEMA_VERSION);
+          const snapshot = this.engine.readSnapshot(this.source, this.callerOf(caller), () => this.schemaVersion);
           this.counts.snapshots++;
           this.#check(caller, { t: "delta", tables: snapshot.tables.map(({ table, ...upsert }) => ({ table, upsert, remove: [] })) });
           this.#asks({ do: "snapshot", person: caller.userId, answer: JSON.stringify(snapshot) });
@@ -405,7 +426,7 @@ export class SimObject {
   /** `next()` reads the next line's text, "" once there is none; throws when the object it was asked of is gone. */
   #paged(caller) {
     const { source } = this;
-    const lines = this.engine.snapshotLines(source, { caller: () => this.callerOf(caller), schemaVersion: () => SCHEMA_VERSION, limits: this.pages });
+    const lines = this.engine.snapshotLines(source, { caller: () => this.callerOf(caller), schemaVersion: () => this.schemaVersion, limits: this.pages });
     let ahead = lines.next();
     let text = "[";
     this.counts.paged++;
