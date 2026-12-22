@@ -8,6 +8,7 @@ function storage() {
   db.exec(`
     CREATE TABLE _mutations (caller TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, at INTEGER NOT NULL, version INTEGER, PRIMARY KEY (caller, id));
     CREATE INDEX _mutations_by_at ON _mutations (at);
+    CREATE TABLE _changes (version INTEGER NOT NULL, at INTEGER NOT NULL);
   `);
   return {
     exec: (query, ...values) => {

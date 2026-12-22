@@ -15,7 +15,7 @@ import {
   type WireError,
 } from "../core/index.js";
 import { changedRows, changedScopes, countChangedRows, logReaches, syncState, tablesReachingRules, type ChangedRows } from "./change-log.js";
-import { appliedReceipts } from "./receipts.js";
+import { receiptsBetween } from "./receipts.js";
 import { seesWholeTable, visibleIds, visibleRows, type SyncSource, type VisibleIds } from "./visible-rows.js";
 
 /**
@@ -175,12 +175,14 @@ type Pass = {
   changes: Map<string, Map<string, ChangedRows>>;
   scopes: Map<string, Map<string, Map<string, Set<string>>>>;
   counts: Map<number, LogCount[]>;
+  /** By span, the mutations each caller hears are in it. */
+  receipts: Map<string, Map<string, string[]>>;
   /** For the roles that see whole tables: a table's changes, a delta's parts and a table's list, each read once. */
   shared: { changes: Map<string, SyncTableChanges | null>; parts: Map<string, SyncTableChanges[][]>; lists: Map<string, VisibleIds> };
 };
 type LogCount = { version: number; n: number };
 
-const newPass = (): Pass => ({ callers: new Map(), changes: new Map(), scopes: new Map(), counts: new Map(), shared: { changes: new Map(), parts: new Map(), lists: new Map() } });
+const newPass = (): Pass => ({ callers: new Map(), changes: new Map(), scopes: new Map(), counts: new Map(), receipts: new Map(), shared: { changes: new Map(), parts: new Map(), lists: new Map() } });
 
 export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   readonly #host: SocketSyncHost<Sql, D, C>;
@@ -514,7 +516,9 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       else shared = false;
       if (change) tables.push(change);
     }
-    const applied = appliedReceipts(this.#source.sql, caller.identity, from, to, Date.now());
+    let receipts = pass.receipts.get(`${from}:${to}`);
+    if (!receipts) pass.receipts.set(`${from}:${to}`, (receipts = receiptsBetween(this.#source.sql, from, to, Date.now())));
+    const applied = receipts.get(caller.identity) ?? [];
     const parts = (shared && pass.shared.parts.get(span)) || this.#split(tables);
     if (shared) pass.shared.parts.set(span, parts);
     // A part after the first carries more rows of the same version (from = to); `applied` and `changed` come with the last.
