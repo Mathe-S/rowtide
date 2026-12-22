@@ -27,7 +27,11 @@ try {
       throw new Error("Missing entry or declaration for " + entry);
     }
   }
-  if (process.argv.includes("--build")) cpSync(output, path.join(root, "dist"), { recursive: true });
+  if (process.argv.includes("--build")) {
+    // Files of another version's build would be packed too.
+    rmSync(path.join(root, "dist"), { recursive: true, force: true });
+    cpSync(output, path.join(root, "dist"), { recursive: true });
+  }
 } finally {
   rmSync(output, { recursive: true, force: true });
 }

@@ -4,7 +4,16 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## 0.2.0-beta.6
+
+The code of 0.2.0-beta.5, packed so that it loads. The entry points of
+0.2.0-beta.5 name files that aren't in its package, so importing it fails:
+don't install it. What changed since 0.2.0-beta.4 is in the next section.
+
 ## 0.2.0-beta.5
+
+**Can't be loaded: use 0.2.0-beta.6.**
+
 
 Fixes in the browser, for a write whose tab closes at once. The sync
 protocol, the replica format and the API are the same; server and page may be

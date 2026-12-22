@@ -31,6 +31,10 @@ was reviewed and what the registry serves.
    node scripts/dist-digest.mjs rowtide-sync-<version>.tgz
    ```
 
+   Always with this command, never `npm pack`: only pnpm points the entries
+   at `dist/`. It installs the tarball and imports every entry, which the
+   digest, of the built files alone, says nothing about.
+
 3. The digest must be the one CI printed for the commit ("Check, test and
    pack"). If it isn't, stop: the build is not reproducible from this
    commit, and that is the bug to fix first.
@@ -58,6 +62,10 @@ was reviewed and what the registry serves.
 
    ```sh
    node scripts/dist-digest.mjs rowtide-sync-<version>.tgz <the digest from before>
+   ```
+
+   ```sh
+   node scripts/check-tarball.mjs rowtide-sync-<version>.tgz
    ```
 
 2. Install it in a copy of [examples/](examples/README.md) outside the
