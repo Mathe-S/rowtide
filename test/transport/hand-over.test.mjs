@@ -4,7 +4,7 @@ import { ReplicaHolder, ReplicaStore, HOLDER_IMMEDIATE_OPS, SCHEMA_RETRY_MS, ser
 import { HOLDER_LOCK, LOCATION, runner, tabApp } from "../support/transport/app.mjs";
 import { OTHER_SCHEMA } from "../support/replicas.mjs";
 import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
-import { boardSpec, PERSON, testHub, TestTab, tokenFor, until } from "../support/transport/test-hub.mjs";
+import { boardSpec, BrowserLocks, PERSON, testHub, TestTab, tokenFor, until } from "../support/transport/test-hub.mjs";
 
 // After a deploy, tabs of two builds are open, each build with its own hub,
 // and one tab holds the replicas for its own build alone. The build whose page
@@ -470,41 +470,6 @@ describe("a hub asked to let its holder go", () => {
     await other.close();
   });
 });
-
-/** Web Locks as the browser grants them, requests withdrawn by their signal included. */
-class BrowserLocks {
-  #queues = new Map();
-
-  request = (name, optionsOrRun, given) => {
-    const run = given ?? optionsOrRun;
-    const signal = given ? optionsOrRun.signal : undefined;
-    const queue = this.#queues.get(name) ?? [];
-    this.#queues.set(name, queue);
-    return new Promise((resolve, reject) => {
-      const entry = { granted: false, start: () => void Promise.resolve().then(run).then(resolve, reject).finally(() => this.#next(name, entry)) };
-      signal?.addEventListener("abort", () => {
-        if (entry.granted) return;
-        queue.splice(queue.indexOf(entry), 1);
-        reject(new Error("aborted"));
-      });
-      queue.push(entry);
-      this.#grant(name);
-    });
-  };
-
-  #next(name, entry) {
-    const queue = this.#queues.get(name);
-    queue.splice(queue.indexOf(entry), 1);
-    this.#grant(name);
-  }
-
-  #grant(name) {
-    const [first] = this.#queues.get(name);
-    if (!first || first.granted) return;
-    first.granted = true;
-    first.start();
-  }
-}
 
 describe("tabs of two builds", () => {
   /** An SQLite worker as a tab starts it, on the fixture's files. */

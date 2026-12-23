@@ -368,6 +368,19 @@ describe("signOut", () => {
     expect(engine.signOutReplicas).toHaveBeenCalledExactlyOnceWith("owner1", null);
   });
 
+  it("deletes them also while sync is still loading, which then doesn't start", async () => {
+    page.person = "owner1";
+    act(() => root.render(createElement(Page)));
+    expect(await client.signOut()).toBe(true);
+    await settle();
+    expect(engine.signOutReplicas).toHaveBeenCalledExactlyOnceWith("owner1", null);
+    expect(engine.started).toEqual([]);
+    // Signed in again.
+    await show({ person: null });
+    await show({ person: "owner1" });
+    expect(engine.started).toHaveLength(1);
+  });
+
   it("deletes them also when the provider went first, by who was last seen here", async () => {
     expect(await client.signOut()).toBe(true);
     expect(engine.signOutReplicas).not.toHaveBeenCalled();

@@ -54,7 +54,7 @@ export type Sync = {
 export function createSync(options: SyncOptions): Sync {
   const context = createContext<Running>(NOT_RUNNING);
   /** Who sync runs for now, and their tokens: another person never gets the ones before. */
-  let session: { person: string; sync: DeviceSync | null; tokens: Promise<Tokens> } | null = null;
+  let session: { person: string; sync: DeviceSync | null; tokens: Promise<Tokens>; signedOut: boolean } | null = null;
   const tokensOf = (): Promise<Tokens> =>
     engine().then(
       ({ tokenSource }) => tokenSource((ask) => options.getToken(ask), options.hub?.readToken),
@@ -67,12 +67,14 @@ export function createSync(options: SyncOptions): Sync {
     const [running, setRunning] = useState<Running>(NOT_RUNNING);
     useEffect(() => {
       if (person === null) return;
-      const mine = { person, sync: null as DeviceSync | null, tokens: tokensOf() };
+      const mine = { person, sync: null as DeviceSync | null, tokens: tokensOf(), signedOut: false };
       session = mine;
       let stopped = false;
       void Promise.all([engine(), mine.tokens])
         .then(([{ appNames, hubApp, startSync }, tokens]) => {
           if (stopped) return;
+          // Signed out while this loaded: nothing opens the replicas again, and the page reads from the server until it goes.
+          if (mine.signedOut) return setRunning({ sync: null, failed: true });
           const names = appNames(options.app);
           mine.sync = startSync(
             names,
@@ -117,6 +119,7 @@ export function createSync(options: SyncOptions): Sync {
       if (waiting && confirm && !(await confirm(waiting))) return false;
       if (sync) await sync.signOut();
       else {
+        if (session) session.signedOut = true;
         const mine = session?.person;
         const { appNames, deleteReplicas, lastPerson } = await engine();
         const names = appNames(options.app);

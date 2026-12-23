@@ -18,7 +18,7 @@ export type SignOutConfig = {
   poolDirectory: string;
   /** Where the holding tab's in-page hub listens when there is no `SharedWorker`. */
   fallbackChannel: string;
-  /** Deletes what the application saved outside the replicas' folder. */
+  /** Deletes what the application saved outside the replicas' folder. When it fails, the replicas are deleted all the same, and the sign-out then rejects with its error. */
   beforeWipe?: () => Promise<unknown>;
 };
 
@@ -128,11 +128,23 @@ export function signOuts(config: SignOutConfig) {
    * the holding tab's channel where there is no shared worker) when a holder
    * is alive, else by removing the replicas' folder. Resolves how: `holder`,
    * `folder`, or `later` (the record stays for the next hub with a holder).
+   * Rejects, once that is done, with the error of a `beforeWipe` that failed.
    */
   async function signOutReplicas(person: string, port: Parameters<typeof askHubToSignOut>[0] | null): Promise<"holder" | "folder" | "later"> {
     recordSignOut(person);
     // What the application saved outside the pool, in files no worker holds.
-    await config.beforeWipe?.();
+    let failed: { error: unknown } | null = null;
+    try {
+      await config.beforeWipe?.();
+    } catch (error) {
+      failed = { error };
+    }
+    const how = await wipe(person, port);
+    if (failed) throw failed.error;
+    return how;
+  }
+
+  async function wipe(person: string, port: Parameters<typeof askHubToSignOut>[0] | null): Promise<"holder" | "folder" | "later"> {
     const wiped = port ? await askHubToSignOut(port, person) : await askFallbackHolder(person);
     if (wiped) {
       forgetSignOuts([person]);

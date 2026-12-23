@@ -435,6 +435,12 @@ resolves `"holder"`, `"folder"` or `"later"`; with `"later"`, the next hub
 that gets a holder finishes the wipe from the record. Without `localStorage`
 there is no record, so nothing finishes it.
 
+From the call on, the tab opens no replica and starts no sync, also when it
+was still starting. When your `beforeWipe` fails, the replicas are deleted all
+the same, and `signOut()` then rejects with its error: catch it, and end your
+own session anyway. A person who signs in again before a `"later"` was
+finished keeps their replicas, and the record of it goes.
+
 The hub also deletes the person's replicas when your token source returns
 null, and when a tab or token for another person appears. With no holder at
 that moment it does so when one attaches, but only while that hub lives, so

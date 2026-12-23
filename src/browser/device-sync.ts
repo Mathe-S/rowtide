@@ -256,7 +256,7 @@ export type DeviceSync = {
   inspect(): TabInspection;
   subscribe(listener: (state: DeviceSyncState) => void): () => void;
   open(object: DeviceObjectSpec): ReplicaHandle;
-  /** Deletes the person's replicas on this device, then stops. */
+  /** Deletes the person's replicas on this device, then stops: also when the host's `beforeWipe` failed, whose error it then rejects with. */
   signOut(): Promise<"holder" | "folder" | "later">;
   stop(): Promise<void>;
   /**
@@ -580,9 +580,22 @@ class TabSync implements DeviceSync {
 
   async signOut(): Promise<"holder" | "folder" | "later"> {
     this.#signedOut = true;
-    const result = await this.#app.signOuts.signOutReplicas(this.#options.person, this.#port);
-    await this.stop();
-    return result;
+    // One that waits for the replicas, or whose worker is starting, mustn't open them now. One that has them deletes them.
+    if (this.#hold && this.#hold.generation === null) {
+      this.#lettingGo = Promise.all([this.#lettingGo, this.#hold.stop()]);
+      this.#hold = null;
+      this.#watchHandOver();
+    }
+    try {
+      return await this.#app.signOuts.signOutReplicas(this.#options.person, this.#port);
+    } finally {
+      await this.stop();
+    }
+  }
+
+  /** Nothing starts any more: a hello after `signOut` would take the person for signed in again, and the sign-out off the record. */
+  get #ending(): boolean {
+    return this.#stopped || this.#signedOut;
   }
 
   async stop(): Promise<void> {
@@ -701,7 +714,7 @@ class TabSync implements DeviceSync {
         )
         .catch(() => granted());
     });
-    if (this.#stopped) return this.#releaseTab?.();
+    if (this.#ending) return this.#releaseTab?.();
     if (sharedWorker) {
       try {
         this.#connect(sharedWorker().port);
@@ -713,7 +726,7 @@ class TabSync implements DeviceSync {
     this.#update();
     await (this.#options.afterFirstPaint ?? afterFirstPaint)();
     // A tab the hub can't talk to mustn't hold the replicas the hub's own tabs wait for.
-    if (this.#stopped || this.#state.status === "other-build") return;
+    if (this.#ending || this.#state.status === "other-build") return;
     this.#hold = this.#holdReplicas(locks);
     // Without a shared worker each tab has a hub of its own, whatever its build.
     if (!this.#shared) return;
@@ -769,7 +782,7 @@ class TabSync implements DeviceSync {
 
   /** Lets the holder lock go, or stops waiting for it, and waits for it again behind the tabs that wait now. */
   #queueAgain() {
-    if (!this.#hold || !this.#locks || this.#stopped || this.#cantHold) return;
+    if (!this.#hold || !this.#locks || this.#ending || this.#cantHold) return;
     const before = this.#hold;
     this.#hold = this.#holdReplicas(this.#locks);
     this.#lettingGo = Promise.all([this.#lettingGo, before.stop()]);
@@ -785,7 +798,7 @@ class TabSync implements DeviceSync {
       ?.request(lock, async () => {
         // WebKit starts the worker again by itself and the new hub asks `hello?`.
         setTimeout(() => {
-          if (!this.#stopped && this.#hubLock === lock && this.#hellos === hellos) this.#hubDied();
+          if (!this.#ending && this.#hubLock === lock && this.#hellos === hellos) this.#hubDied();
         }, HUB_RESTART_WAIT_MS);
       })
       .catch(() => undefined);
@@ -929,7 +942,7 @@ class TabSync implements DeviceSync {
         this.#hellos++;
         this.#forgetHub("The shared worker restarted");
         // This tab's person signed out or was replaced: its hello would end the session of the one signed in now.
-        if (endedForGood(this.#hubState)) return;
+        if (this.#signedOut || endedForGood(this.#hubState)) return;
         this.#hello();
         return this.#handBack();
       case "hub":

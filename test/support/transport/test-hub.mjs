@@ -99,6 +99,41 @@ export class QueuedLocks {
   };
 }
 
+/** Web Locks as the browser grants them, requests withdrawn by their signal included. */
+export class BrowserLocks {
+  #queues = new Map();
+
+  request = (name, optionsOrRun, given) => {
+    const run = given ?? optionsOrRun;
+    const signal = given ? optionsOrRun.signal : undefined;
+    const queue = this.#queues.get(name) ?? [];
+    this.#queues.set(name, queue);
+    return new Promise((resolve, reject) => {
+      const entry = { granted: false, start: () => void Promise.resolve().then(run).then(resolve, reject).finally(() => this.#next(name, entry)) };
+      signal?.addEventListener("abort", () => {
+        if (entry.granted) return;
+        queue.splice(queue.indexOf(entry), 1);
+        reject(new Error("aborted"));
+      });
+      queue.push(entry);
+      this.#grant(name);
+    });
+  };
+
+  #next(name, entry) {
+    const queue = this.#queues.get(name);
+    queue.splice(queue.indexOf(entry), 1);
+    this.#grant(name);
+  }
+
+  #grant(name) {
+    const [first] = this.#queues.get(name);
+    if (!first || first.granted) return;
+    first.granted = true;
+    first.start();
+  }
+}
+
 const personOf = (token) => (token ? readToken(token)?.sub : undefined);
 
 /** Objects reached by sockets, snapshot and catch-up requests. */
