@@ -1,6 +1,7 @@
 export {
   acceptsPages,
   isSyncSnapshot,
+  MAX_MUTATION_ID_LENGTH,
   MAX_SCOPE_SIZE,
   MAX_SCOPES,
   MAX_SYNC_ROW_IDS,

@@ -1,7 +1,7 @@
 import type { SQL } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { DurableObject } from "cloudflare:workers";
-import { acceptsPages, parseSyncClientMessage, type Json, type ScopeRef, type SyncIdentity, type WireError } from "../../core/index.js";
+import { acceptsPages, MAX_MUTATION_ID_LENGTH, parseSyncClientMessage, type Json, type ScopeRef, type SyncIdentity, type WireError } from "../../core/index.js";
 import {
   createSyncTables,
   explainRow,
@@ -408,6 +408,7 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     try {
       const method = this.#method(name);
       if (method.type !== "mutation") throw new Refusal("unknown_method");
+      if (id.length === 0 || id.length > MAX_MUTATION_ID_LENGTH) throw new Refusal("invalid_args");
       const recorded = readReceipt(sql, caller.identity, id);
       if (recorded) return { ok: true, value: recorded.value, version: syncState(sql).version };
       const serverNow = Date.now();

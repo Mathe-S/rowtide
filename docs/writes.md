@@ -179,6 +179,10 @@ all of this holds:
   receipts with it ([more](./recovery.md#an-object-that-started-over)). The
   device sends the life as `life` in `mut`. A write without one passes.
 
+- **An ID has 1 to 200 characters** (`MAX_MUTATION_ID_LENGTH`).
+  `recordReceipt` refuses any other with `invalid_args`, and the write rolls
+  back with it. The kit refuses it before the method runs.
+
 Receipts are per caller. Pass the verified identity, so another person's
 write under the same ID is their own. Confirmed writes use the same receipts
 when the host sends a mutation ID with them, as the kit does. The kit sends such
