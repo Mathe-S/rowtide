@@ -418,6 +418,7 @@ class TabSync implements DeviceSync {
 
   async signOut(): Promise<"holder" | "folder" | "later"> {
     this.#signedOut = true;
+    this.#handOver?.signOut(this.#options.person);
     // One that waits for the copies, or whose worker is starting, mustn't open them now. One that has them deletes them.
     if (this.#hold && this.#hold.generation === null) {
       this.#lettingGo = Promise.all([this.#lettingGo, this.#hold.stop()]);
@@ -566,6 +567,8 @@ class TabSync implements DeviceSync {
       openedAt: this.#options.openedAt ?? performance.timeOrigin,
       hub: () => this.#hubLock,
       onAsked: () => this.#letGo(),
+      // The hub's answer to it goes to no one: the tab that signs out asks its own.
+      onSignOut: (person) => void this.#send({ t: "sign-out", id: 0, person }),
     });
     this.#handOver.announce();
     this.#watchHandOver();

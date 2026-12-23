@@ -176,6 +176,11 @@ write still waiting in a hub that lost its holder is sent all the same, and
 its tab hears how it ended from the server's answer. A hub that restarted
 sends nothing until it has opened the replica, which may hold older writes.
 
+A person who signs out in one build is signed out in the other too: its tabs
+hear of it over the same channel, its hub ends the session, and the holder
+deletes the files. A build from before 0.2.0-beta.7 ignores that message
+([what then](./limitations.md#local-retention)).
+
 ### A holder tab that stops answering
 
 A holder that doesn't answer a call within five seconds (`HOLDER_STALL_MS`),
