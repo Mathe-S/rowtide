@@ -3,7 +3,7 @@ import type { MigrateWrite } from "@rowtide/sync/core";
 // #region writes-late
 import { useLateOutcomes } from "@rowtide/sync/react";
 // #endregion
-import type { Caller } from "../../shared/tokens";
+import type { Caller } from "@rowtide/sync/drizzle";
 
 /** docs/writes.md: the host's limits for saved writes, in what it gives `SyncHub`. */
 export function limits(rest: Omit<HubApp<Caller>, "savedWrites">): HubApp<Caller> {

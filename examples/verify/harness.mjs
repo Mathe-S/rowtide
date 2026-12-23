@@ -48,9 +48,9 @@ export function profiles(type) {
 }
 
 /** Starts `wrangler dev` for an example on fresh storage; resolves once it answers. */
-export async function startWorker(example, port) {
+export async function startWorker(example, port, vars = {}) {
   const storage = mkdtempSync(path.join(tmpdir(), `rowtide-${example}-`));
-  const child = spawn("pnpm", ["exec", "wrangler", "dev", "--config", `${example}/wrangler.jsonc`, "--port", String(port), "--persist-to", storage], {
+  const child = spawn("pnpm", ["exec", "wrangler", "dev", "--config", `${example}/wrangler.jsonc`, "--port", String(port), "--persist-to", storage, ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`])], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
@@ -183,12 +183,7 @@ export async function signIn(page, origin, user) {
 }
 
 export const status = (page) =>
-  page.getByTestId("status").evaluate((node) => ({
-    phase: node.dataset.phase,
-    pending: Number(node.dataset.pending),
-    holding: node.dataset.holding === "yes",
-    saved: node.dataset.saved === "yes",
-  }));
+  page.getByTestId("status").evaluate((node) => JSON.parse(node.dataset.status));
 
 export const current = (page) => until(async () => (await status(page)).phase === "current", "the replica never became current");
 

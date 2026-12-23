@@ -6,9 +6,11 @@
     "typecheck": "tsc -p tsconfig.worker.json && tsc -p tsconfig.browser.json",
     "build:notes": "vite build notes",
     "build:workspace": "vite build workspace",
-    "build": "pnpm build:notes && pnpm build:workspace",
+    "build:demo": "vite build demo",
+    "build": "pnpm build:notes && pnpm build:workspace && pnpm build:demo",
     "dev:notes": "pnpm build:notes && wrangler dev --config notes/wrangler.jsonc --port 8801",
     "dev:workspace": "pnpm build:workspace && wrangler dev --config workspace/wrangler.jsonc --port 8802",
+    "dev:demo": "pnpm build:demo && wrangler dev --config demo/wrangler.jsonc --port 8803 --var TOKEN_SECRET:local-demo-secret",
     "verify": "node verify/run.mjs"
   },
   "dependencies": {

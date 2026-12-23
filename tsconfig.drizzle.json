@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  // Drizzle's declarations name types of Cloudflare's, which a page's build doesn't have.
+  "compilerOptions": { "lib": ["ES2022", "DOM"], "skipLibCheck": true },
+  "include": ["src/drizzle/*.ts"]
+}

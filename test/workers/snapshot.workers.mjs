@@ -4,7 +4,7 @@ import { EDITOR, label, lifeOf, OTHER, READER, seedCards, testObject, tokenFor }
 
 /**
  * A replica's first snapshot over HTTP: the examples' route
- * `GET /live/<kind>/<name>/snapshot` (examples/shared/worker.ts) and the
+ * `GET /live/<kind>/<name>/snapshot` (src/drizzle/cloudflare/sync-worker.ts) and the
  * object's `readSnapshot`, on the test-only cards rules.
  */
 

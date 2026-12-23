@@ -16,7 +16,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { beforeEach, describe, expect, it } from "vitest";
-import { defineSync, drizzleSql, syncCallerFor, visibility } from "../../examples/shared/define";
+import { defineSync, drizzleSql, syncCallerFor, visibility } from "../../src/drizzle/index.ts";
 import { cardsSchema, cardsSync } from "./definitions.mjs";
 import { call, EDITOR, inObject, objectOf, OTHER, READER, seedCards, testObject } from "./support.mjs";
 

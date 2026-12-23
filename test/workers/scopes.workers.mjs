@@ -3,7 +3,7 @@ import { all, MAX_SCOPE_SIZE, MAX_SCOPES, notSent, scope, scopeKey } from "@rowt
 import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { defineSync, drizzleSql, on, schemaVersionOf, visibility } from "../../examples/shared/define";
+import { defineSync, drizzleSql, on, schemaVersionOf, visibility } from "../../src/drizzle/index.ts";
 import { cardComments, cards, cardsDefinition, cardsSchema, cardTags, roleOf } from "./definitions.mjs";
 import { EDITOR, OTHER, READER, seedCards, serving, testObject } from "./support.mjs";
 

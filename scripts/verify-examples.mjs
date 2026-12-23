@@ -11,10 +11,10 @@ import { fileURLToPath } from "node:url";
  * 1. Builds and packs the tarball.
  * 2. Copies `examples/` to a new directory outside this repository, with
  *    the tarball as its only source of Rowtide, and installs it there.
- * 3. Type-checks and builds both examples.
+ * 3. Type-checks and builds the examples.
  * 4. Searches the tarball and the built pages, workers and source maps for
  *    anything `ROWTIDE_FORBIDDEN` names.
- * 5. Runs both examples against local Durable Objects in a real browser:
+ * 5. Runs the examples against local Durable Objects in a real browser:
  *    Chromium, or the engines `--browser` names (`webkit`, `firefox`, a
  *    comma-separated list, or `all`; `ROWTIDE_BROWSER` does the same).
  *
@@ -95,21 +95,26 @@ try {
   console.log(`  installed @rowtide/sync ${installed.version}: ${Object.keys(installed.exports).join(", ")}`);
   console.log(`  react is an optional peer: ${installed.peerDependenciesMeta?.react?.optional === true}`);
 
-  step("Type-check and build both examples");
+  step("Type-check and build the examples");
   run("pnpm", ["typecheck"], out);
   run("pnpm", ["build"], out);
-  for (const example of ["notes", "workspace"]) {
+  for (const example of ["notes", "workspace", "demo"]) {
     const assets = readdirSync(path.join(out, example, "dist/assets"));
     const has = (pattern) => assets.some((name) => pattern.test(name));
-    const parts = { "SQLite worker": has(/^sqlite-worker-.*\.js$/), "shared worker": has(/^shared-worker-.*\.js$/), wasm: has(/^sqlite3-.*\.wasm$/) };
+    const parts = { worker: has(/^sync-.*\.js$/), wasm: has(/^sqlite3-.*\.wasm$/) };
     for (const [part, present] of Object.entries(parts)) if (!present) throw new Error(`${example}: no ${part} file was built`);
-    console.log(`  ${example}: ${assets.length} files, with its own SQLite worker, shared worker and WASM`);
+    // What the page loads before anyone is signed in: the kit's hooks, and no Drizzle or engine where the definition is loaded later.
+    const html = readFileSync(path.join(out, example, "dist/index.html"), "utf8");
+    const first = [...html.matchAll(/(?:src|href)="\/([^"]+\.js)"/g)].map(([, file]) => readFileSync(path.join(out, example, "dist", file), "utf8"));
+    const later = /createClient\(\s*\(\) =>/.test(readFileSync(path.join(out, example, "page.tsx"), "utf8"));
+    if (!first.length || (later && first.some((text) => text.includes("drizzle:")))) throw new Error(`${example}: Drizzle is in the page's first load`);
+    console.log(`  ${example}: ${assets.length} files, with its own sync worker and WASM; the page first loads ${Math.round(first.join("").length / 1024)} KB${later ? ", without Drizzle" : ""}`);
   }
 
   step(`Search for forbidden references (${LEAKS.length} patterns)`);
   const leaks = [
     ...leaksIn(path.join(out, "node_modules/@rowtide/sync"), () => true).map((leak) => `tarball ${leak}`),
-    ...["notes", "workspace"].flatMap((example) =>
+    ...["notes", "workspace", "demo"].flatMap((example) =>
       leaksIn(path.join(out, example, "dist"), (file) => /\.(js|map|html|css)$/.test(file)).map((leak) => `${example} ${leak}`),
     ),
   ];
@@ -119,7 +124,7 @@ try {
   } else console.log("  ✓ none in the tarball, the built pages, the workers or their source maps");
 
   if (!process.argv.includes("--no-browser")) {
-    step("Run both examples in a browser against local Durable Objects");
+    step("Run the examples in a browser against local Durable Objects");
     try {
       run("node", ["verify/run.mjs", ...(browsers ? ["--browser", browsers] : [])], out, false);
     } catch {

@@ -1,11 +1,11 @@
 import { eq, inArray } from "drizzle-orm";
 import { integer, primaryKey, sqliteTable, text as textColumn } from "drizzle-orm/sqlite-core";
-import { all, defineSync, migrations, notSent, Refusal, text, visibility } from "../../examples/shared/define";
+import { all, defineSync, migrations, notSent, Refusal, visibility } from "../../src/drizzle/index.ts";
 
 /**
- * Test-only object definitions, built with the examples' helpers
- * (examples/shared/define.ts) and run by the examples' object
- * (examples/shared/sync-object.ts). They cover what the examples' tables
+ * Test-only object definitions, built with the kit's parts
+ * (src/drizzle/object.ts) and run by the kit's object
+ * (src/drizzle/cloudflare/sync-object.ts). They cover what the examples' tables
  * don't: a text key whose rule leaves history out, a composite key whose
  * parent cascades, an integer key whose parent sets it to null, a column
  * one role isn't sent, a rule that reads another table, and a table with
@@ -113,6 +113,12 @@ export const cardsSync = defineSync(cardsSchema, {
   },
 });
 
+/** A text argument, or a refusal: these definitions take arguments unchecked, as the engine hands them over. */
+const text = (args, key, max = 2_000) => {
+  const value = typeof args === "object" && args !== null && !Array.isArray(args) ? args[key] : undefined;
+  if (typeof value !== "string" || value.length === 0 || value.length > max) throw new Refusal("invalid_args", `${key} must be text`);
+  return value;
+};
 const field = (args, key) => (typeof args === "object" && args !== null && !Array.isArray(args) ? args[key] : undefined);
 const optionalText = (args, key) => (field(args, key) === undefined ? undefined : text(args, key));
 const tagsOf = (args) => {
@@ -135,7 +141,7 @@ export const cardsDefinition = {
   sync: cardsSync,
   methods: {
     /** `{ identity, role }`, role null to remove. Only `ADMIN` calls it. */
-    "members.set": mutation((ctx, args) => {
+    "members.set": { anyone: true, ...mutation((ctx, args) => {
       if (ctx.caller.userId !== ADMIN) throw new Refusal("forbidden", "Only the admin sets roles.");
       const identity = text(args, "identity");
       const role = field(args, "role");
@@ -144,7 +150,7 @@ export const cardsDefinition = {
         ctx.db.insert(members).values({ identity, role }).onConflictDoUpdate({ target: members.identity, set: { role } }).run();
       else throw new Refusal("invalid_args", "role must be editor, reader or null");
       return null;
-    }),
+    }) },
     "cards.add": mutation((ctx, args) => {
       member(ctx);
       const id = text(args, "id");

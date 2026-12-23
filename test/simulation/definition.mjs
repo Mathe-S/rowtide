@@ -1,7 +1,6 @@
 import { and, count, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { all, defineSync, migrations, notSent, on, own, Refusal, schemaVersionOf, tableNames, visibility } from "../../examples/shared/define";
-import { rowsRead, trackedStorage } from "../../examples/shared/tracking";
+import { all, defineSync, migrations, notSent, on, own, Refusal, rowsRead, schemaVersionOf, tableNames, trackedStorage, visibility } from "../../src/drizzle/index.ts";
 import { createReplicaRunner, scope, scopeKey } from "../../src/core/index.ts";
 import { cardComments, cards, cardsDefinition, cardsMigrations, cardsSchema, cardTags, roleOf } from "../workers/definitions.mjs";
 

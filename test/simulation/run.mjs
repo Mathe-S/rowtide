@@ -128,6 +128,9 @@ export function plan(seed, length = 300) {
     // Long enough for one that isn't used to go.
     for (let left = Math.floor(other7() * 8); left > 0; left--) steps.splice(Math.floor(other7() * steps.length), 0, { do: "pass", ms: 5_000 + Math.round(other7() * 70_000) });
   }
+  // Half the times nothing gets through, the server is down and the device doesn't know.
+  const other10 = random(seed ^ 0x2d0e5);
+  for (const step of steps) if (step.do === "offline" && step.on && other10() < 0.5) step.server = true;
   for (const step of releases) steps.splice(Math.floor(more() * steps.length), 0, step);
   // The holding tab closes around the refusal of another's write, and then the browser: rare by chance alone.
   const other9 = random(seed ^ 0x510e5);
@@ -167,7 +170,7 @@ export async function trace(seed, length) {
 export async function simulate({ setup, steps }, { log = null } = {}) {
   const sqlite3 = await loadSqlite();
   const counts = Object.fromEntries(
-    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread"].map(
+    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread", "outages"].map(
       (name) => [name, 0],
     ),
   );
@@ -355,6 +358,8 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         case "offline":
           if (device.online === !step.on) return false;
           device.online = !step.on;
+          device.serverDown = step.on && step.server === true;
+          if (device.serverDown) counts.outages++;
           if (step.on) device.cut();
           return true;
         case "new-tab":

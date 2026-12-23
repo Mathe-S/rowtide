@@ -1,5 +1,5 @@
 import { syncReplicaSchema } from "../../src/core/index.ts";
-import { SOCKET_PROTOCOL, TOKEN_PROTOCOL_PREFIX } from "../../examples/shared/protocol";
+import { SOCKET_PROTOCOL, TOKEN_PROTOCOL_PREFIX } from "../../src/drizzle/index.ts";
 import { SCHEMA_VERSION } from "./definition.mjs";
 
 /** Speaks to the test Worker: its key's calls, and sockets as a device holds them, without a replica. */
@@ -18,13 +18,13 @@ export function client(url, key) {
       throw new Error(`${path} answered ${response.status}: ${text.slice(0, 200)}`);
     }
   };
-  const signIn = async (user) => (await post("/api/login", { user })).token;
+  const signIn = async (user) => (await post("/login", { user })).token;
   return {
     origin,
     signIn,
     control: (object, op, body) => post(`/control/${object}/${op}`, body),
     async call(object, user, method, args) {
-      const answer = await post(`/api/live/${object}/call`, { method, args }, { authorization: `Bearer ${await signIn(user)}` });
+      const answer = await post(`/live/live/${object}/call`, { method, args }, { authorization: `Bearer ${await signIn(user)}` });
       if (!answer.ok) throw new Error(`${method} was refused: ${JSON.stringify(answer.error)}`);
       return answer.value;
     },

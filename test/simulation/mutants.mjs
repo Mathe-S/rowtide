@@ -527,4 +527,28 @@ export const MUTANTS = [
     caught: ["shown"],
     seed: 128589,
   },
+  {
+    name: "a method's reads aren't noticed",
+    file: "src/drizzle/tracking.ts",
+    from: "current.read.add(table);",
+    to: "",
+    caught: ["shown"],
+    seed: 1,
+  },
+  {
+    name: "a condition is taken with the first one's value",
+    file: "src/drizzle/tracking.ts",
+    from: "first: bindings(sql.slice(0, from))",
+    to: "first: 0",
+    caught: ["shown"],
+    seed: 1,
+  },
+  {
+    name: "a migration that failed is taken as run",
+    file: "src/drizzle/cloudflare/migrate.ts",
+    from: "for (const statement of statements) sql.exec(statement);",
+    to: "",
+    caught: ["object", "error"],
+    seed: 1,
+  },
 ];

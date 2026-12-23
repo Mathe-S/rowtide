@@ -2,17 +2,18 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 import { deviceStorage } from "../../src/browser/wasm-storage.ts";
 import * as cloudflare from "../../src/cloudflare/index.ts";
 import * as core from "../../src/core/index.ts";
-import { drizzleSql, Refusal, syncCallerFor, tableNames } from "../../examples/shared/define";
-import { trackedStorage } from "../../examples/shared/tracking";
+import { migrate } from "../../src/drizzle/cloudflare/migrate.ts";
+import { schemaProblem } from "../../src/drizzle/cloudflare/schema-check.ts";
+import { drizzleSql, Refusal, syncCallerFor, tableNames, trackedStorage } from "../../src/drizzle/index.ts";
 import { CLOSE_TOKEN_EXPIRED, PING, PONG, readToken, TOKEN_PROTOCOL_PREFIX } from "../support/transport/app.mjs";
 import * as previous from "../support/previous.mjs";
 import { cardsSchema } from "../workers/definitions.mjs";
 import { argsIn, definition, identityOf, inParts, MAY_SEE, RELEASES, RELEASES_IN_PARTS, syncBefore } from "./definition.mjs";
 
 /**
- * The object of a simulated run: the package's server code over SQLite
- * WebAssembly, in the order the examples' object uses it
- * (examples/shared/sync-object.ts), with its sockets on lanes. It can sleep,
+ * The object of a simulated run: the package's server code and the
+ * kit's parts over SQLite WebAssembly, in the order the kit's object uses it
+ * (src/drizzle/cloudflare/sync-object.ts), with its sockets on lanes. It can sleep,
  * be wiped, go back to a backup and be deployed with the release before this
  * one, and checks every message as it is sent: a device gets nothing its
  * person may not see.
@@ -133,11 +134,10 @@ export class SimObject {
     const { createSyncTables, reconcileTriggers, SocketSync, UnsentMessageError } = this.engine;
     this.now(() => {
       const { sql } = this.storage;
-      const columns = sql.exec("SELECT name FROM pragma_table_info('cards')").toArray();
-      const ran = !columns.length ? 0 : columns.some(({ name }) => name === "label") ? 2 : 1;
-      const { journal, migrations } = this.releases[this.release].definition.migrations;
-      for (const { idx } of journal.entries.slice(ran))
-        for (const statement of migrations[`m${String(idx).padStart(4, "0")}`].split("--> statement-breakpoint")) sql.exec(statement);
+      // One that a rollback of the release leaves behind stays, as in a real object.
+      this.storage.transactionSync(() => migrate(sql, this.releases[this.release].definition.migrations));
+      const missing = schemaProblem(sql, cardsSchema);
+      if (missing) this.problems.push(["object", missing]);
       createSyncTables(sql);
       reconcileTriggers(this.storage, this.rules);
       const db = drizzle(

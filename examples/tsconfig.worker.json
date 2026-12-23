@@ -1,6 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "lib": ["ES2023"], "types": ["@cloudflare/workers-types"] },
-  "include": ["shared/*.ts", "notes/*.ts", "workspace/*.ts", "excerpts/worker"],
-  "exclude": ["**/vite.config.ts"]
+  "include": ["sign-in/server.ts", "*/worker.ts", "excerpts/worker"]
 }

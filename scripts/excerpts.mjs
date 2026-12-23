@@ -8,6 +8,10 @@
 //
 //   <!-- excerpt: examples/excerpts/worker/writes.ts#receipt -->
 //
+// or a whole file, without a name:
+//
+//   <!-- excerpt: examples/notes/worker.ts -->
+//
 // or says why the block has none:
 //
 //   <!-- excerpt: none, <reason> -->
@@ -28,6 +32,7 @@ const TAG = /^\s*(?:\/\/|\{\/\*)\s*#(region|endregion|hide|endhide)\b\s*([\w-]*)
 
 export function region(file, name) {
   const lines = readFileSync(path.join(root, file), "utf8").split("\n");
+  if (!name) return lines.slice(0, lines.at(-1) === "" ? -1 : undefined).filter((line) => !TAG.test(line));
   /** A region may open more than once: its parts are shown in order, a blank line between them. */
   const parts = [];
   let part = null;
@@ -73,7 +78,7 @@ function sync(guide, write) {
       if (CHECKED.has(open[1])) problems.push(`${where}: a ${open[1]} block with no excerpt marker`);
     } else if (!marker[1].startsWith("none, ")) {
       const [file, name] = marker[1].split("#");
-      if (!file || !name) problems.push(`${where}: "${marker[1]}" should be file#region, or "none, <reason>"`);
+      if (!file) problems.push(`${where}: "${marker[1]}" should be a file, file#region, or "none, <reason>"`);
       else {
         try {
           const wanted = region(file, name);

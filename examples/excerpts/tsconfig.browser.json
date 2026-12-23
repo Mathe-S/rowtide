@@ -7,5 +7,5 @@
     "allowImportingTsExtensions": true,
     "paths": { "@rowtide/sync/*": ["../../src/*/index.ts"] }
   },
-  "include": ["browser"]
+  "include": ["browser", "../sign-in/page.tsx", "../*/page.tsx", "../*/sync.ts"]
 }

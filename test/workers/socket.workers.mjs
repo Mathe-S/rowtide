@@ -3,13 +3,12 @@ import { all, checksumOf, notSent, own, SYNC_PROTOCOL, syncReplicaSchema } from 
 import { eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defineSync, drizzleSql, schemaVersionOf, syncCallerFor, visibility } from "../../examples/shared/define";
-import { wireError } from "../../examples/shared/sync-object";
+import { defineSync, drizzleSql, schemaVersionOf, syncCallerFor, visibility, wireError } from "../../src/drizzle/index.ts";
 import { cardComments, cards, cardsDefinition, cardsSchema, cardsSync, cardTags, members } from "./definitions.mjs";
 import { drain, EDITOR, label, OTHER, READER, tableOf, testObject } from "./support.mjs";
 
 /**
- * Replicas over the live socket (`SocketSync`), in the examples' object on
+ * Replicas over the live socket (`SocketSync`), in the kit's object on
  * the test-only cards rules: `sync`, catching up, the deltas after each
  * commit, removals, `rows`, and what a socket's sync work does when it fails.
  */
@@ -183,7 +182,7 @@ describe("catching up", () => {
     const from = await version();
     await mutate("cards.add", { id: "d", body: "car" }, "editor-write-1");
     expect(await object.call(READER, "cards.add", { id: "s", body: "shoe" }, "reader-write-1")).toMatchObject({ ok: true });
-    // A write recorded without a version is never listed: receipts.workers.mjs, as the examples' object versions every write.
+    // A write recorded without a version is never listed: receipts.workers.mjs, as the kit's object versions every write.
 
     const reader = await open(READER);
     reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: from });
@@ -1166,7 +1165,7 @@ describe("after a restore to an earlier time", () => {
       sql.exec("UPDATE cards SET body = 'horse' WHERE id = 'a'");
       sql.exec("DELETE FROM _changes WHERE version > ?", before - 2);
       sql.exec("UPDATE _sync_version SET v = ?", before - 2);
-      // What the host runs after a restore (the examples' object has no restore hook): versions start past every one a device can hold, and sockets close.
+      // What the host runs after a restore (the kit's object has no restore hook): versions start past every one a device can hold, and sockets close.
       restartVersions(sql, Date.now());
       for (const ws of state.getWebSockets()) ws.close(1012, "restored");
     });

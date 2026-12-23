@@ -3,13 +3,13 @@ import { ReplicaStore, ReplicaWrites } from "../../src/browser/index.ts";
 import { concerns, RowChanges } from "../../src/browser/row-changes.ts";
 import { deviceStorage } from "../../src/browser/wasm-storage.ts";
 import { createReplicaRunner } from "../../src/core/index.ts";
-import { filterIn, rowsRead, trackedStorage } from "../../examples/shared/tracking.ts";
+import { filterIn, rowsRead, trackedStorage } from "../../src/drizzle/index.ts";
 import { label, migrations, READER_CARD_COLUMNS, SCHEMA } from "../support/replicas.mjs";
 import { cardsRunner as runner, loadSqlite, MIA, storeConfig } from "../support/replica/cards.mjs";
 
 // Which rows a transaction changed (src/browser/row-changes.ts), compared with
 // the whole tables before and after it, and which rows a query looked for
-// (examples/shared/tracking.ts), compared with what it gives.
+// (src/drizzle/tracking.ts), compared with what it gives.
 
 let sqlite3;
 beforeAll(async () => {

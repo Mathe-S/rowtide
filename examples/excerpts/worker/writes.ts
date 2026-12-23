@@ -4,11 +4,10 @@ import { raiseVersion, readReceipt, RECEIPT_KEEP_MS, recordReceipt, syncState, w
 // #endregion
 import type { SocketSync } from "@rowtide/sync/cloudflare";
 import type { Json } from "@rowtide/sync/core";
-import { Refusal, type Db, type Method, type MethodContext, type Schema } from "../../shared/define";
-import type { Answer } from "../../shared/sync-object";
-import type { Caller } from "../../shared/tokens";
+import { Refusal, type Caller, type Db, type Method, type MethodContext, type Schema } from "@rowtide/sync/drizzle";
+import type { Answer } from "@rowtide/sync/drizzle/cloudflare";
 
-/** docs/writes.md: the examples' `#mutate`, without its tracking of written tables and its error handling. */
+/** docs/writes.md: the kit's object's `#mutate`, without its tracking of written tables and its error handling. */
 export function mutate<S extends Schema>(
   ctx: DurableObjectState,
   socketSync: SocketSync<SQL, Db<S>, Caller>,

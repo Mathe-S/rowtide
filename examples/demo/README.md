@@ -1,0 +1,64 @@
+# The demo
+
+A project board anyone can start, share by link and use offline. It is the
+kit ([docs/kit.md](../../docs/kit.md)) with the limits a page open to
+everyone needs.
+
+- [board.ts](./board.ts): the tables, rules and methods. Everyone with a
+  board's link is a member.
+- [worker.ts](./worker.ts): the Durable Objects, the limits, and visitors
+  known by a cookie.
+- [filter.ts](./filter.ts): what a title may not say. Only the server has
+  it, so a refused card shows for a moment and is then undone.
+- [network.ts](./network.ts): the "Go offline" button. It cuts the hub's
+  connection, for all tabs of the browser.
+- [page.tsx](./page.tsx), [sync.ts](./sync.ts), [visit.ts](./visit.ts).
+
+## Run it
+
+With Rowtide's tarball in `examples/`, as [the examples](../README.md)
+need it:
+
+```sh
+pnpm install
+pnpm dev:demo
+```
+
+## What it can cost
+
+| Limit                                    | Value  | Where                          |
+| ---------------------------------------- | ------ | ------------------------------ |
+| Boards a day, for the whole demo         | 300    | `BOARDS_PER_DAY`, `Ledger`     |
+| Boards a minute from one address         | 5      | `NEW_BOARDS`                   |
+| Requests a minute from one address       | 120    | `REQUESTS`                     |
+| A board's life                           | 1 day  | its name, and the object's alarm |
+| Changes to a board                       | 500    | `MAX_WRITES`                   |
+| Requests and messages to a board         | 2,000  | `MAX_ASKED`                    |
+| Cards and connections of a board         | 40, 20 | `MAX_CARDS`, `MAX_CONNECTIONS` |
+
+A change writes at most 8 rows, and a refused one at most 2
+([the test](../../test/workers/demo.workers.mjs)). A board that uses all of
+it writes about 7,000 rows, so 300 of them write 2.1 million a day and 64
+million a month. At Cloudflare's $1 for a million rows written (December
+2026; the first 50 million a month are in the paid plan) that is $64 if
+every limit is reached every day and nothing of the plan is left. One
+address can take all of a day's boards in an hour. Then nobody else can
+start one until midnight, UTC, and the cost stays the same.
+
+## What it keeps
+
+Cards, and for each the visitor's random number, until the board ends. A
+cookie holds that number for 30 days. The demo asks for no name or address.
+Anyone with a board's link can read it and change it. The filter turns down
+links, e-mail addresses, long numbers, some words and any script but Latin;
+it is a list, so it misses things.
+
+## Deploy it
+
+```sh
+wrangler secret put TOKEN_SECRET --config demo/wrangler.jsonc
+wrangler deploy --config demo/wrangler.jsonc
+```
+
+Without the secret it answers no one. To close it, set `BOARDS_PER_DAY` to 0
+and deploy again: the last board ends within a day.

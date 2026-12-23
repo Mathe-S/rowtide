@@ -3,10 +3,8 @@ import { objectLife, raiseVersion, reconcileTriggers, SocketSync, syncState } fr
 import { syncReplicaSchema } from "@rowtide/sync/core";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { expect } from "vitest";
-import { issueToken } from "../../examples/shared/auth";
-import { drizzleSql, schemaVersionOf, syncCallerFor } from "../../examples/shared/define";
-import { SOCKET_PROTOCOL, TOKEN_PROTOCOL_PREFIX } from "../../examples/shared/protocol";
-import { wireError } from "../../examples/shared/sync-object";
+import { signedTokens } from "../../src/drizzle/cloudflare/index.ts";
+import { drizzleSql, schemaVersionOf, SOCKET_PROTOCOL, syncCallerFor, TOKEN_PROTOCOL_PREFIX, wireError } from "../../src/drizzle/index.ts";
 import { ADMIN, cardsDefinition, cardsSchema } from "./definitions.mjs";
 
 /** Helpers for the server tests: tokens, calls, and sockets as a tab holds them. */
@@ -15,7 +13,7 @@ export const EDITOR = "editor1";
 export const READER = "reader1";
 export const OTHER = "reader2";
 
-const BINDINGS = { cards: "CARDS", notes: "NOTES", plain: "PLAIN", simulated: "SIMULATED" };
+const BINDINGS = { cards: "CARDS", notes: "NOTES", plain: "PLAIN", simulated: "SIMULATED", kit: "KIT" };
 
 /** An object stub by kind and name. */
 export const objectOf = (name, kind = "cards") => {
@@ -23,8 +21,8 @@ export const objectOf = (name, kind = "cards") => {
   return namespace.get(namespace.idFromName(name));
 };
 
-/** A token the examples' Worker accepts; `now` in the past makes an expired one. */
-export const tokenFor = (userId, now = Date.now()) => issueToken(env.TOKEN_SECRET, userId, now);
+/** A token the test Worker accepts; `now` in the past makes an expired one. */
+export const tokenFor = (userId, now = Date.now()) => signedTokens(env.TOKEN_SECRET).issue(userId, now);
 
 /** The replica label for a role of the cards definition. */
 export const label = (role, definition = cardsDefinition) => syncReplicaSchema(schemaVersionOf(definition), role);

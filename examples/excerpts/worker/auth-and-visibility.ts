@@ -4,10 +4,12 @@ import { syncCallerOf } from "@rowtide/sync/core";
 import type { SyncIdentity } from "@rowtide/sync/core";
 import { eq, inArray } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { all, defineSync, on, visibility, type Db } from "../../shared/define";
-import { assignments, documents, members, schema, tasks } from "../../workspace/definition";
+import { all, defineSync, on, visibility, type Db } from "@rowtide/sync/drizzle";
+import { assignments, documents, members, tasks, workspace } from "../../workspace/workspace";
 
 /** Compiled for docs/auth-and-visibility.md and docs/schema-and-migrations.md. */
+
+const { schema } = workspace;
 
 export function callerFor(db: Db<typeof schema>, verified: SyncIdentity | null) {
   // #region caller

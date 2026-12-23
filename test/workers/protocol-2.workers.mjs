@@ -4,8 +4,7 @@ import { all, notSent, SNAPSHOT_PAGES, syncReplicaSchema } from "@rowtide/sync/c
 import { and, eq, inArray, or, sql as statement } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defineSync, drizzleSql, on, own, schemaVersionOf, syncCallerFor, visibility } from "../../examples/shared/define";
-import { wireError } from "../../examples/shared/sync-object";
+import { defineSync, drizzleSql, on, own, schemaVersionOf, syncCallerFor, visibility, wireError } from "../../src/drizzle/index.ts";
 import { cardComments, cards, cardsDefinition, cardsSchema, cardsSync, cardTags, roleOf } from "./definitions.mjs";
 import { call, drain, EDITOR, label, OTHER, READER, seedCards, serving, testObject, tokenFor, value } from "./support.mjs";
 

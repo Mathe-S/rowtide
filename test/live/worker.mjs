@@ -1,8 +1,5 @@
 import { raiseVersion } from "@rowtide/sync/cloudflare";
-import { verifyToken } from "../../examples/shared/auth";
-import { TOKEN_PROTOCOL_PREFIX } from "../../examples/shared/protocol";
-import { SyncObject } from "../../examples/shared/sync-object";
-import { route } from "../../examples/shared/worker";
+import { routeSync, signedTokens, SyncObject } from "../../src/drizzle/cloudflare/index.ts";
 import { definition } from "./definition.mjs";
 
 /**
@@ -92,7 +89,8 @@ class Meter {
   }
 }
 
-const SPENT = { ok: false, error: { code: "forbidden", data: "Today's cap is used up." } };
+const SPENT = { code: "forbidden", data: "Today's cap is used up." };
+const verify = (token, env) => signedTokens(env.TOKEN_SECRET).verify(token);
 
 export class LiveObject extends SyncObject {
   #meter;
@@ -103,7 +101,7 @@ export class LiveObject extends SyncObject {
   constructor(ctx, env) {
     // Before anything else runs a statement.
     const meter = new Meter(ctx.storage, { read: Number(env.MAX_READ ?? MAX_READ), written: Number(env.MAX_WRITTEN ?? MAX_WRITTEN) });
-    super(ctx, env, definition);
+    super(ctx, env, definition, { verify });
     this.#meter = meter;
   }
 
@@ -119,31 +117,13 @@ export class LiveObject extends SyncObject {
   fetch(request) {
     return this.#within(
       () => super.fetch(request),
-      () => new Response("Today's cap is used up.", { status: 429 }),
+      () => Response.json({ error: SPENT }, { status: 403 }),
     );
   }
   webSocketMessage(ws, data) {
     return this.#within(
       () => super.webSocketMessage(ws, data),
       () => ws.close(1008, "cap"),
-    );
-  }
-  snapshot(...args) {
-    return this.#within(
-      () => super.snapshot(...args),
-      () => SPENT,
-    );
-  }
-  catchUp(...args) {
-    return this.#within(
-      () => super.catchUp(...args),
-      () => SPENT,
-    );
-  }
-  call(...args) {
-    return this.#within(
-      () => super.call(...args),
-      () => SPENT,
     );
   }
 
@@ -177,7 +157,7 @@ export class LiveObject extends SyncObject {
         }
         return this.stats();
       },
-      () => SPENT,
+      () => ({ error: SPENT }),
     );
   }
 
@@ -204,29 +184,19 @@ async function hasKey(request, env) {
   return crypto.subtle.timingSafeEqual(given, wanted);
 }
 
-/** The token a request carries: a socket's in its subprotocols, any other's in its header. */
-function tokenOf(request) {
-  const protocols = (request.headers.get("sec-websocket-protocol") ?? "").split(",").map((value) => value.trim());
-  return protocols.find((value) => value.startsWith(TOKEN_PROTOCOL_PREFIX))?.slice(TOKEN_PROTOCOL_PREFIX.length) ?? request.headers.get("authorization")?.replace(/^Bearer /, "");
-}
-
 async function serve(request, env) {
   if (!env.LIVE_KEY || !env.TOKEN_SECRET) return new Response("Not set up", { status: 503 });
   const { pathname } = new URL(request.url);
-  const [area, first, second] = pathname.split("/").filter(Boolean);
-  if (pathname === "/api/login" || area === "control") {
-    if (!(await hasKey(request, env))) return new Response("Forbidden", { status: 403 });
-    if (area !== "control") return route(request, env, {});
-    if (!OBJECTS.includes(first) || !CONTROLS.includes(second) || request.method !== "POST") return new Response("Not found", { status: 404 });
-    return Response.json(await env.LIVE.get(env.LIVE.idFromName(first))[second](await request.json().catch(() => ({}))));
+  const [area, name, operation] = pathname.split("/").filter(Boolean);
+  if (pathname === "/login" || area === "control") {
+    if (!(await hasKey(request, env)) || request.method !== "POST") return new Response("Forbidden", { status: 403 });
+    const body = await request.json().catch(() => ({}));
+    if (area !== "control") return Response.json({ token: await signedTokens(env.TOKEN_SECRET).issue(String(body.user)) });
+    if (!OBJECTS.includes(name) || !CONTROLS.includes(operation)) return new Response("Not found", { status: 404 });
+    return Response.json(await env.LIVE.get(env.LIVE.idFromName(name))[operation](body));
   }
-  if (first !== "live" || !OBJECTS.includes(second)) return new Response("Not found", { status: 404 });
-  try {
-    await verifyToken(env.TOKEN_SECRET, tokenOf(request));
-  } catch {
-    return new Response("Unauthorized", { status: 401 });
-  }
-  return route(request, env, { live: (bindings) => bindings.LIVE });
+  const allow = (object) => OBJECTS.includes(object.name);
+  return (await routeSync(request, env, { live: "LIVE" }, { verify, allow })) ?? new Response("Not found", { status: 404 });
 }
 
 export default { fetch: serve };

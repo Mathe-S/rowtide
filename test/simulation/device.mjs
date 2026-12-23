@@ -1,5 +1,5 @@
 import * as browser from "../../src/browser/index.ts";
-import { deviceRunner } from "../../examples/shared/device";
+import { deviceRunner } from "../../src/drizzle/index.ts";
 import * as previous from "../support/previous.mjs";
 import { diskFiles } from "../support/replicas.mjs";
 import { createHub, fakeToken, LOCATION, TAB_LOCK_PREFIX, TRANSPORT_VERSION } from "../support/transport/app.mjs";
@@ -36,6 +36,8 @@ export class SimDevice {
   hub = null;
   tabs = [];
   online = true;
+  /** The device says it is online though nothing gets through: a server that is down. */
+  serverDown = false;
   /** The write IDs each living tab made and the outcomes it heard. */
   writes = new Map();
   /** The release its pages have, and the one the site serves: a page opened anew gets that. */
@@ -117,7 +119,7 @@ export class SimDevice {
     this.wasBefore ||= this.build === "before";
     const hub = createHub({
       Hub: BUILDS[this.build].SyncHub,
-      app: { callerOf: (_token, person) => asCaller(person), ...(this.parts ? { scopeMs: this.parts.keepMs } : {}) },
+      app: { callerOf: (_token, person) => asCaller(person), reachable: async () => this.online, ...(this.parts ? { scopeMs: this.parts.keepMs } : {}) },
       origin: ORIGIN,
       openSocket: (url, protocols, handlers) => this.#openSocket(hub, protocols, handlers),
       fetch: (input, init) => this.#fetch(input, init),
@@ -129,7 +131,7 @@ export class SimDevice {
         },
       },
       random: () => 0,
-      online: () => this.online,
+      online: () => this.online || this.serverDown,
     });
     this.hub = hub;
     for (let at = 0; at < tabs; at++) this.newTab();

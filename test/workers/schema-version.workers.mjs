@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { notesDefinition } from "../../examples/notes/definition";
-import { defineSync, notSent, schemaVersionOf } from "../../examples/shared/define";
-import { workspaceDefinition } from "../../examples/workspace/definition";
+import { notes as notesDefinition } from "../../examples/notes/notes";
+import { defineSync, notSent, schemaVersionOf } from "../../src/drizzle/index.ts";
+import { workspace as workspaceDefinition } from "../../examples/workspace/workspace";
 
-/** A replica's schema version (`syncSchemaVersion`, through the examples' `schemaVersionOf`): a replica under another version is replaced. */
+/** A replica's schema version (`syncSchemaVersion`, through the kit's `schemaVersionOf`): a replica under another version is replaced. */
 
 describe("syncSchemaVersion", () => {
   it("is stable for the same migrations and rules", () => {

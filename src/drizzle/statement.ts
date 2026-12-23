@@ -1,0 +1,63 @@
+/**
+ * Which tables a SQL statement reads and writes, from its text. A name
+ * counts only where SQL takes a table (after FROM, JOIN, INTO, UPDATE, IN,
+ * and the commas of a FROM), so a column named like a table is none. Quoted
+ * and bare names both count. Names come back in lower case, as SQLite
+ * compares them, and may be of anything: a table, a `WITH` name, a table
+ * function. A written table counts as read too.
+ */
+export type StatementTables = { read: ReadonlySet<string>; written: ReadonlySet<string> };
+
+const TOKEN = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|[\p{L}_][\p{L}\p{N}_$]*|[(),.;]/gu;
+/** Words after which a FROM's list of tables is over. */
+const ENDS_LIST = new Set(["select", "where", "group", "order", "having", "limit", "window", "union", "intersect", "except", "set", "returning", "values"]);
+const VERBS = new Set(["select", "values", "insert", "replace", "update", "delete"]);
+
+export function tablesIn(statement: string): StatementTables {
+  const read = new Set<string>();
+  const written = new Set<string>();
+  /** Per bracket: whether a table's name comes next, and whether a comma brings another. */
+  let at = { next: false, list: false };
+  const outer: (typeof at)[] = [];
+  /** What the statement does, by its first verb outside brackets: a `WITH` comes before it. */
+  let verb: string | null = null;
+  let target = false;
+  let before = "";
+  for (const [token] of statement.matchAll(TOKEN)) {
+    if (token.startsWith("--") || token.startsWith("/*")) continue;
+    const last = before;
+    before = token.toLowerCase();
+    if (token === "(") {
+      outer.push({ next: false, list: at.list });
+      // `FROM (…)` holds a query, or more tables; `IN (…)` a query or values.
+      at = { next: at.next && at.list, list: at.next && at.list };
+    } else if (token === ")") at = outer.pop() ?? { next: false, list: false };
+    else if (token === ",") at.next = at.list;
+    else if (token === ";") {
+      at = { next: false, list: false };
+      outer.length = 0;
+      verb = null;
+    } else if (token === ".") {
+      // `main.card`: the name was the schema's.
+      if (last === "a table") at.next = true;
+    } else if (/^["`['\p{L}_]/u.test(token)) {
+      const word = /^[\p{L}_]/u.test(token) ? before : null;
+      if (word && !outer.length && !verb && VERBS.has(word)) {
+        verb = word;
+        target = word !== "select" && word !== "values";
+      }
+      if (word === "from" || word === "join") at = { next: true, list: true };
+      else if (word === "into" || word === "in" || (word === "update" && last !== "do")) at.next = true;
+      else if (word && ENDS_LIST.has(word)) at = { next: false, list: false };
+      else if (at.next && word !== "or" && last !== "or") {
+        const name = (word ?? token.slice(1, -1).replaceAll(token[0]! + token[0]!, token[0]!)).toLowerCase();
+        read.add(name);
+        if (target) written.add(name);
+        target = false;
+        at.next = false;
+        before = "a table";
+      }
+    }
+  }
+  return { read, written };
+}

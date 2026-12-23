@@ -1,8 +1,41 @@
 import type { ReplicaInboxItem, ReplicaMethods, ReplicaRunner, ReplicaWrite } from "@rowtide/sync/core";
 import type { Replica, DeviceObjectSpec, DeviceSync } from "@rowtide/sync/browser";
-import type { Caller } from "../../shared/tokens";
+import type { Caller } from "@rowtide/sync/drizzle";
 
 /** The README's browser and React code. Each region is shown in README.md; run `pnpm excerpts` after a change. */
+
+// #region readme-kit
+import { createClient } from "@rowtide/sync/drizzle/react";
+// #endregion
+import { getToken } from "../../sign-in/page";
+import { notes } from "../../notes/notes";
+
+// #region readme-kit
+const { SyncProvider, useQuery, useReplica, useWrite } = createClient(notes, {
+  app: "my-notes",
+  getToken, // Yours: a token for the person signed in, or null.
+  workers: {
+    shared: (name) => new SharedWorker(new URL("./sync.ts", import.meta.url), { type: "module", name }),
+    sqlite: (name) => new Worker(new URL("./sync.ts", import.meta.url), { type: "module", name }),
+  },
+});
+
+function Board() {
+  const board = useReplica("board");
+  const { value: list } = useQuery(board, "list");
+  const write = useWrite(board);
+  return (
+    <>
+      <button onClick={() => void write("add", { id: crypto.randomUUID(), body: "Buy milk" })}>Add</button>
+      <ul>{list?.map((note) => <li key={note.id}>{note.body}</li>)}</ul>
+    </>
+  );
+}
+
+const App = ({ person }: { person: string | null }) => <SyncProvider person={person}>{person && <Board />}</SyncProvider>;
+// #endregion
+
+export { App };
 
 // #region readme-store
 import { ReplicaStore, createSqliteLoader } from "@rowtide/sync/browser";

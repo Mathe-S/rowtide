@@ -6,7 +6,7 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { scope } from "@rowtide/sync/core";
 // #endregion needs
 import { notSent } from "@rowtide/sync/core";
-import { all, defineSync, on, visibility, type Method } from "../../shared/define";
+import { all, defineSync, on, visibility, type Method } from "@rowtide/sync/drizzle";
 
 /** Compiled for docs/scopes.md. */
 

@@ -1,7 +1,7 @@
 // #region paths
 import { objectPath, sameOriginUrl, socketUrl, type HubApp } from "@rowtide/sync/browser";
 // #endregion paths
-import type { Caller } from "../../shared/tokens";
+import type { Caller } from "@rowtide/sync/drizzle";
 
 /** Compiled for docs/auth-and-visibility.md. */
 

@@ -1,8 +1,7 @@
 import sqlite3InitModule from "@sqlite.org/sqlite-wasm";
-import { ReplicaHolder, ReplicaStore, createSqliteLoader, HOLDER_IMMEDIATE_OPS, serveRpc } from "../../src/browser/index.ts";
-import { createHub } from "../../examples/shared/browser/hub";
-import { appNames, UNUSED_MS } from "../../examples/shared/browser/names";
-import { deviceRunner } from "../../examples/shared/device";
+import { ReplicaHolder, ReplicaStore, createSqliteLoader, HOLDER_IMMEDIATE_OPS, serveRpc, SyncHub } from "../../src/browser/index.ts";
+import { appNames, hubApp, UNUSED_MS } from "../../src/drizzle/browser/index.ts";
+import { deviceRunner } from "../../src/drizzle/index.ts";
 import { definition, SCHEMA_VERSION } from "./definition.mjs";
 
 /**
@@ -27,7 +26,8 @@ export class LiveDevice {
     this.client = client;
     this.user = user;
     this.spec = { kind: definition.kind, name: object, schemaVersion: SCHEMA_VERSION, migrations: definition.migrations };
-    const hub = createHub(names, {
+    const hub = new SyncHub({
+      app: hubApp(names),
       origin: client.origin,
       locks: null,
       fetch: (input, init) => fetch(input, init),

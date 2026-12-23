@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.cloudflare.json",
+  "compilerOptions": { "skipLibCheck": true },
+  "include": ["src/drizzle/cloudflare/**/*.ts"]
+}

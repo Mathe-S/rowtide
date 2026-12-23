@@ -5,8 +5,7 @@ import { ReplicaStore, ReplicaWrites, deviceStorage } from "../../src/browser/in
 import { concerns } from "../../src/browser/row-changes.ts";
 import { createSyncTables, raiseVersion, readSnapshot, reconcileTriggers, SocketSync, syncState } from "../../src/cloudflare/index.ts";
 import { all, notSent, scope, syncReplicaSchema } from "../../src/core/index.ts";
-import { defineSync, drizzleSql, schemaVersionOf, visibility } from "../../examples/shared/define";
-import { deviceRunner } from "../../examples/shared/device";
+import { defineSync, deviceRunner, drizzleSql, schemaVersionOf, visibility } from "../../src/drizzle/index.ts";
 import { cards, cardsDefinition, cardsSchema } from "../workers/definitions.mjs";
 
 /**
