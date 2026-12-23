@@ -96,10 +96,12 @@ methods must be right then, or refuse
 
 ## Your schema on a device
 
-[Triggers and CHECKs](./schema-and-migrations.md#triggers-and-checks)
+[Triggers, CHECKs and generated columns](./schema-and-migrations.md#triggers-checks-and-generated-columns)
 says how each works there.
 
 - Your triggers run with instant writes only, not over the server's rows.
+- A generated column made of a column the role isn't sent has another value than
+  on the server.
 - A CHECK over a column the role isn't sent can keep an instant write from
   running on the device. It runs on the server then.
 

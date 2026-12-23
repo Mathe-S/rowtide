@@ -463,7 +463,7 @@ export class ReplicaWrites<Caller> {
       return false;
     }
     if (state.removed) return this.#replica.db.selectValue(`SELECT 1 FROM ${quote(table)} WHERE ${shape.match} = ?`, [id]) === undefined;
-    if (state.columns.some((column) => !shape.columns.has(column))) return false;
+    if (state.columns.some((column) => !shape.columns.has(column) && !shape.generated.has(column))) return false;
     const held = this.#replica.db.selectArray(`SELECT ${state.columns.map(quote).join(", ")} FROM ${quote(table)} WHERE ${shape.match} = ?`, [id]) as
       | unknown[]
       | undefined;
