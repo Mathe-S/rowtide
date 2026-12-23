@@ -520,6 +520,8 @@ export class SyncHub<Caller> {
     for (const link of this.#links.values()) link.close("unavailable");
     this.#links.clear();
     this.#session = { ...session, mode };
+    // What was asked before the switch is refused (`#askToken`): the new links ask for themselves.
+    this.#tokens.forget();
     this.#relink();
     void this.#queueHolderWork(() => (this.#holder ? this.#prepare(this.#holder) : Promise.resolve()));
   }
@@ -700,6 +702,7 @@ export class SyncHub<Caller> {
   }
 
   #linkHost(key: string): LinkHost {
+    const made = this.#session;
     const tell = (id: string, message: HubMessage) => {
       let told = false;
       for (const tab of this.#tabs) {
@@ -753,8 +756,9 @@ export class SyncHub<Caller> {
           await this.#holder?.call("wipeReplica", { person: session.person, object: { kind: spec.kind, name: spec.name }, modes: [session.mode] });
         }).catch(() => undefined);
       },
-      signedOut: () => this.#endSession("signed-out", true),
-      otherPerson: () => this.#endSession("replaced", true),
+      // A link outlives its session while something it awaits is still out, and says nothing of the next one.
+      signedOut: () => this.#session === made && this.#endSession("signed-out", true),
+      otherPerson: () => this.#session === made && this.#endSession("replaced", true),
       reload: () => this.#reload(),
       schemaMismatch: (objectSchema, deviceSchema) => {
         // An object with more migrations than this code knows: this code is older, so the app asks to reload.
@@ -781,7 +785,8 @@ export class SyncHub<Caller> {
   /**
    * Asks the session's tabs for a token, newest first: the next one too when
    * a tab fails or is slow (frozen in the background), so a few frozen tabs
-   * don't hold up every read and write. The first answer is taken.
+   * don't hold up every read and write. The first answer is taken. Null means
+   * signed out and nothing else: once the session is another, the ask rejects.
    */
   async #askToken(forceRefresh: boolean): Promise<string | null> {
     const session = this.#session;
@@ -814,7 +819,7 @@ export class SyncHub<Caller> {
       };
       askNext();
     });
-    if (this.#session !== session) return null;
+    if (this.#session !== session) throw new Error("The session changed");
     return this.#checkToken(session, token);
   }
 
@@ -842,7 +847,7 @@ export class SyncHub<Caller> {
     const facts = this.#app.tokenFacts(token);
     if (facts.person !== null && facts.person !== session.person) {
       this.#endSession("replaced", true);
-      return null;
+      throw new Error("The session changed");
     }
     if (facts.viewAs && session.mode === "saved") this.#switchMode("memory");
     const caller = this.#app.callerOf(token, session.person);

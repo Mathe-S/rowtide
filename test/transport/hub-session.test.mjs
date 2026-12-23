@@ -92,6 +92,63 @@ describe("a tab whose session ended, with the object still open", () => {
       });
 });
 
+describe("a token asked for before the session changed", () => {
+  /** The tab answers no token ask until `answer()`. */
+  function slowTokens(tab) {
+    const asks = [];
+    const handle = tab.port.onmessage;
+    tab.port.onmessage = (event) => (event.data.t === "token?" ? void asks.push(event) : handle(event));
+    const answer = () => {
+      tab.port.onmessage = handle;
+      for (const event of asks.splice(0)) handle(event);
+    };
+    return { asks, answer };
+  }
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  for (const [answer, token] of [
+    ["the earlier person's", () => tokenFor(PERSON)],
+    ["the new person's", () => tokenFor(OTHER)],
+    ["null", () => null],
+  ])
+    it(`says nothing of the person signed in since, when the answer is ${answer}`, async () => {
+      const ada = f.tab(PERSON, { token });
+      f.hold(ada);
+      const slow = slowTokens(ada);
+      ada.open();
+      await until(() => expect(slow.asks).toHaveLength(1));
+      const ben = f.tab(OTHER);
+      f.hold(ben);
+      ben.open();
+      await until(() => expect(ada.state()?.ended).toBe("replaced"));
+      slow.answer();
+      await f.current(ben);
+      await pause();
+      expect(ben.state()?.ended).toBeNull();
+      expect(ben.messages.filter((message) => message.t === "problem")).toEqual([]);
+    });
+
+  it("leaves a person's saved replica and its waiting write alone when a view of them starts", async () => {
+    const { ada: before } = await adaWithWaitingWrite();
+    expect(before.writes()).toMatchObject({ pending: 1 });
+    f.hub.close();
+    f.disk.files.release();
+    f.restart();
+    const ada = f.tab();
+    f.hold(ada);
+    const slow = slowTokens(ada);
+    ada.open();
+    await until(() => expect(slow.asks).toHaveLength(1));
+    const view = f.tab(PERSON, { viewAs: true });
+    view.open();
+    await until(() => expect(view.state()).toMatchObject({ saved: false }));
+    slow.answer();
+    await pause();
+    expect(view.state()?.ended).toBeNull();
+    expect(f.disk.disk.size).toBe(1);
+  });
+});
+
 describe("a view-as session", () => {
   it("stays in memory when a tab without the view joins it, so nothing is saved until the session ends", async () => {
     const view = f.tab(PERSON, { viewAs: true });

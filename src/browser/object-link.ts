@@ -1531,6 +1531,7 @@ export class ObjectLink<Caller> {
     const url = this.#host.snapshotUrl(path);
     if (!url) throw new Error("The object named a snapshot outside this origin");
     const token = await this.#host.token({});
+    if (this.#closed || this.#stopped) return;
     if (!token) return this.#host.signedOut();
     let outcome: SnapshotOutcome;
     this.#downloading = true;
@@ -1944,7 +1945,7 @@ export class ObjectLink<Caller> {
 
   /** A holder call failed: open the replica again if it closed, else count it, empty the replica after three, and sync again later. */
   async #failed(holder: Holder, id: number, error: unknown) {
-    if (this.#host.holder() !== holder || isHolderGone(error)) return;
+    if (this.#closed || this.#host.holder() !== holder || isHolderGone(error)) return;
     if (error instanceof Error && error.name === "ReplicaGoneError") {
       // Closed under the link (a wipe elsewhere): open it again.
       this.#replica = null;

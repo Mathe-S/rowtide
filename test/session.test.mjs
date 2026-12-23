@@ -59,6 +59,20 @@ describe("a token source", () => {
     expect(await source.get({ force: true })).toBeNull();
     expect(await source.get()).toBeNull();
   });
+
+  it("told to forget, drops the ask that is out: the next one asks anew, and the late answer isn't kept", async () => {
+    const answers = [];
+    const source = new TokenSource(() => new Promise((resolve) => answers.push(resolve)), { now: () => Date.now(), expiryOf });
+    const before = source.get();
+    source.forget();
+    const after = source.get();
+    expect(answers).toHaveLength(2);
+    answers[1](issue("ben's", Date.now() + 3_600_000));
+    expect(await after).toBe("ben's");
+    answers[0](issue("ada's", Date.now() + 3_600_000));
+    expect(await before).toBe("ada's");
+    expect(await source.get()).toBe("ben's");
+  });
 });
 
 describe("a token refresh", () => {
