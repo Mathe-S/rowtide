@@ -27,8 +27,9 @@ export type ReplicaPhase =
   | "current"
   /**
    * The socket dropped, or the object asked to try later: reads continue
-   * from the replica, offline or for `BEHIND_READS_MS` online, then it reads
-   * as `stalled`.
+   * from the replica, offline and while the server can't be reached
+   * (`HubApp.reachable`), or for `BEHIND_READS_MS`, then it reads as
+   * `stalled`.
    */
   | "retrying"
   /**

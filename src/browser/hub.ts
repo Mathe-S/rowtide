@@ -100,6 +100,14 @@ export type HubApp<Caller> = {
    * When left out, `snapshotUrl` of `/live/<kind>/<name>/catch-up`.
    */
   catchUpUrl?(object: ReplicaObject, origin: string): string | null;
+  /**
+   * Whether the server answers at all, asked when an object's socket has been
+   * down for five seconds though the device says it is online. When it does,
+   * reads and new writes go to the server (`stalled`). When it doesn't, the
+   * replica goes on as if offline: it answers, and writes wait in it. Left
+   * out, a device that says it is online is believed.
+   */
+  reachable?(object: ReplicaObject, origin: string, fetcher: typeof fetch | undefined): Promise<boolean>;
   tokenClock: TokenClock;
   /** The person a token names and whether it is a read-only view, read without verifying: they choose local state only. */
   tokenFacts(token: string): { person: string | null; viewAs: boolean };
@@ -726,6 +734,7 @@ export class SyncHub<Caller> {
       stallMs: this.#deps.stallMs,
       behindMs: this.#deps.behindMs,
       online: this.#deps.online,
+      reachable: this.#app.reachable && ((spec) => this.#app.reachable!({ kind: spec.kind, name: spec.name }, this.#deps.origin, this.#deps.fetch)),
       tell,
       hasTab: (id) => [...this.#tabs].some((tab) => tab.alive && tab.id === id),
       notify: (message) => {

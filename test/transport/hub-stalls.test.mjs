@@ -163,10 +163,12 @@ describe("a replica that can't apply what the object sends", () => {
 
 describe("a replica that can't reach its object", () => {
   /** A hub whose sockets fail to open while `refusing` (a refused upgrade, a token the object won't take). */
-  function refusingHub(online = () => true) {
-    const state = { refusing: false };
+  function refusingHub(online = () => true, reachable) {
+    const state = { refusing: false, count: 0 };
     f.restart({
+      ...(reachable ? { app: { reachable } } : {}),
       openSocket: async (url, protocols, handlers) => {
+        state.count++;
         if (state.refusing) throw new Error("refused");
         return f.server.openSocket(url, protocols, handlers);
       },
@@ -212,6 +214,36 @@ describe("a replica that can't reach its object", () => {
     // Back online with the socket still refused: the object answers.
     online = true;
     await untilRetried(() => expect(on.status()?.phase).toBe("stalled"));
+  });
+
+  it("keeps answering while the server is down, though the device says it is online", async () => {
+    fakeClock();
+    let up = false;
+    const reachable = vi.fn(async () => up);
+    const opened = refusingHub(() => true, reachable);
+    const on = await f.ready();
+
+    opened.refusing = true;
+    f.server.openSockets(f.board)[0].connection.close(1006, "gone");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reachable).toHaveBeenCalledWith({ kind: "board", name: "home" }, expect.any(String), undefined);
+    expect(on.status()?.phase).not.toBe("stalled");
+    expect(await on.query("cards.mine")).toMatchObject({ local: true, version: 1 });
+
+    // Back: the replica stays until a socket had its chance, since the object lacks what waits here.
+    const tried = opened.count;
+    up = true;
+    await vi.advanceTimersByTimeAsync(60);
+    expect(opened.count).toBeGreaterThan(tried);
+    expect(on.status()?.phase).not.toBe("stalled");
+    // It answers, but takes no socket: reads go there.
+    await untilRetried(() => expect(on.status()?.phase).toBe("stalled"));
+    // It went again: the replica is all there is.
+    up = false;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(on.status()?.phase).not.toBe("stalled");
+    expect(on.changes().at(-1)).toEqual({ t: "changed", object: "board/home", tables: [], version: null });
+    expect(await on.query("cards.mine")).toMatchObject({ local: true, version: 1 });
   });
 });
 

@@ -119,9 +119,13 @@ export const HOLDER_STALL_MS = 5_000;
  * the device is online, reads as `stalled` too: it can't hear the object's
  * commits, and a socket that keeps failing to open (or hangs while opening)
  * would otherwise leave every screen on the replica's old rows until a reload.
- * Offline, the replica keeps answering: that is what it is for.
+ * Offline, the replica keeps answering: that is what it is for. So it does
+ * while the server can't be reached either, where the host can tell
+ * (`HubApp.reachable`): `navigator.onLine` says only that there is a network.
  */
 export const BEHIND_READS_MS = 5_000;
+/** How often a replica that reads as `stalled` for that looks whether the server is still there. */
+const BEHIND_LOOK_MS = 30_000;
 
 /** The phases in which the replica hears nothing from the object. */
 const BEHIND_PHASES: ReadonlySet<ReplicaPhase> = new Set(["connecting", "retrying"]);
@@ -205,6 +209,8 @@ export type LinkHost = {
   quiet?(): void;
   /** Whether the device is online; `navigator.onLine` when left out. */
   online?: () => boolean;
+  /** Whether the server answers at all (`HubApp.reachable`). */
+  reachable?(spec: DeviceObjectSpec): Promise<boolean>;
   random?: () => number;
 };
 
@@ -264,6 +270,8 @@ export class ObjectLink<Caller> {
   /** The replica has heard nothing from the object for `BEHIND_READS_MS` while online (`status` then reads `stalled`). */
   #behind = false;
   #behindTimer: ReturnType<typeof setTimeout> | null = null;
+  /** At the last look the device was offline or the server gone. */
+  #away = false;
   /** The last message failed to apply (a full disk, a broken file) and none has applied since: the replica is missing rows (`status` then reads `stalled`). */
   #broken = false;
   /** Instant writes the holder is running, let go as `unavailable` when it stalls. */
@@ -1855,7 +1863,7 @@ export class ObjectLink<Caller> {
     if (!this.#handedOff) this.#host.notify({ t: "status", object: this.key, status: this.#status });
   }
 
-  /** Tabs hear the replica is `stalled`, and that anything may have changed: what waits for the holder, or what the object wrote unheard. */
+  /** Tabs hear the replica is `stalled`, or no longer, and that anything may have changed: what waits for the holder, or what the object wrote unheard. */
   #handOff() {
     this.#host.notify({ t: "status", object: this.key, status: this.status });
     this.#host.notify({ t: "changed", object: this.key, tables: [], version: null });
@@ -1864,26 +1872,40 @@ export class ObjectLink<Caller> {
   /**
    * After the phase moved: in a phase that hears nothing from the object
    * (`BEHIND_PHASES`), the replica hands its reads to the object once
-   * `BEHIND_READS_MS` pass online; any other phase takes them back. The
-   * caller tells the tabs the new status.
+   * `BEHIND_READS_MS` pass online with the server there; any other phase
+   * takes them back, and so does a server that goes. The caller tells the
+   * tabs the new status.
    */
   #watchBehind() {
     if (!BEHIND_PHASES.has(this.#status.phase)) {
       if (this.#behindTimer) clearTimeout(this.#behindTimer);
       this.#behindTimer = null;
-      this.#behind = false;
+      this.#behind = this.#away = false;
       return;
     }
-    if (this.#behind || this.#behindTimer || this.#closed || this.#stopped) return;
-    this.#behindTimer = setTimeout(() => {
-      this.#behindTimer = null;
-      if (this.#behind || this.#closed || this.#stopped || !BEHIND_PHASES.has(this.#status.phase)) return;
-      // Offline the replica is all there is: look again later.
-      if (!(this.#host.online ?? deviceOnline)()) return this.#watchBehind();
-      const wasHandedOff = this.#handedOff;
-      this.#behind = true;
-      if (!wasHandedOff) this.#handOff();
-    }, this.#host.behindMs ?? BEHIND_READS_MS);
+    if (this.#behindTimer || this.#closed || this.#stopped) return;
+    const timer = setTimeout(() => void this.#lookBehind(timer), this.#behind ? BEHIND_LOOK_MS : (this.#host.behindMs ?? BEHIND_READS_MS));
+    this.#behindTimer = timer;
+  }
+
+  /** The time is up: whether the object can be asked in the replica's place. Offline, or with no server there, the replica is all there is. */
+  async #lookBehind(timer: ReturnType<typeof setTimeout>) {
+    const { online = deviceOnline, reachable } = this.#host;
+    const there = online() && (!reachable || (await reachable(this.spec).catch(() => false)));
+    // The phase moved while it was asked, or the link closed.
+    if (this.#behindTimer !== timer) return;
+    this.#behindTimer = null;
+    const back = there && this.#away;
+    this.#away = !there;
+    // Just back: a socket first, since the object's answers would lack the writes that wait here.
+    if (back) {
+      this.wake();
+      return this.#watchBehind();
+    }
+    const wasHandedOff = this.#handedOff;
+    this.#behind = there;
+    if (this.#handedOff !== wasHandedOff) this.#handOff();
+    this.#watchBehind();
   }
 
   // ---- Plumbing ---------------------------------------------------------------
