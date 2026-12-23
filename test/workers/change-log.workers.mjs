@@ -17,6 +17,12 @@ import { inObject, OTHER, READER, seedCards, serving, testObject } from "./suppo
 const rules = { tables: new Map([["things", { name: "things", key: ["id"], scope: { column: "owner" } }]]) };
 /** What the host's triggers do to the row that was written. */
 const HOST = {
+  "does nothing, as there is none": [],
+  "only writes elsewhere": ["CREATE TRIGGER host_a AFTER UPDATE ON things BEGIN INSERT INTO other (thing) VALUES (NEW.id); END"],
+  "marks the row through another table": [
+    "CREATE TRIGGER host_a AFTER UPDATE OF owner ON things BEGIN INSERT INTO other (thing) VALUES (NEW.id); END",
+    "CREATE TRIGGER host_b AFTER INSERT ON [Other] BEGIN UPDATE `THINGS` SET n = 1 WHERE id = NEW.thing; END",
+  ],
   "marks the row": ["CREATE TRIGGER host_a AFTER UPDATE ON things WHEN NEW.n IS OLD.n BEGIN UPDATE things SET n = coalesce(OLD.n, 0) + 1 WHERE id = NEW.id; END"],
   "marks a new row": ["CREATE TRIGGER host_a AFTER INSERT ON things BEGIN UPDATE things SET n = 1 WHERE id = NEW.id; END"],
   "marks it twice, by two triggers": [
@@ -42,7 +48,7 @@ describe.each(["before", "after"])("a host's trigger made %s the log's", (order)
   it.each(Object.keys(HOST))("that %s", (what) =>
     inObject(`log-${order}-${what}`, ({ storage }) => {
       const { sql } = storage;
-      sql.exec("CREATE TABLE things (id INTEGER PRIMARY KEY, owner TEXT, n INTEGER)");
+      sql.exec("CREATE TABLE things (id INTEGER PRIMARY KEY, owner TEXT, n INTEGER); CREATE TABLE other (thing INTEGER)");
       if (order === "after") reconcileTriggers(storage, rules);
       for (const trigger of HOST[what]) sql.exec(trigger);
       reconcileTriggers(storage, rules);
@@ -87,6 +93,32 @@ describe.each(["before", "after"])("a host's trigger made %s the log's", (order)
   );
 });
 
+it("has the longer triggers only where a write can set off another of the same table", () =>
+  inObject("log-nested", async ({ storage }) => {
+    const { sql } = storage;
+    // The runtime's own table, which refuses to be looked at.
+    await storage.setAlarm(Date.now() + 3_600_000);
+    const names = ["alone", "tree", "ring", "looped", "watched"];
+    sql.exec(`CREATE TABLE alone (id TEXT PRIMARY KEY, tree TEXT REFERENCES tree (id) ON DELETE CASCADE);
+      CREATE TABLE tree (id TEXT PRIMARY KEY, up TEXT REFERENCES Tree (id) ON DELETE SET NULL, side TEXT REFERENCES tree (id));
+      CREATE TABLE ring (id TEXT PRIMARY KEY, up TEXT REFERENCES looped (id) ON UPDATE CASCADE);
+      CREATE TABLE looped (id TEXT PRIMARY KEY);
+      CREATE TABLE watched (id TEXT PRIMARY KEY, up TEXT REFERENCES watched (id));
+      CREATE TRIGGER host_a AFTER DELETE ON ring BEGIN DELETE FROM looped WHERE id = OLD.up; END`);
+    const all = { tables: new Map(names.map((name) => [name, { name, key: ["id"] }])) };
+    const longer = () => sql.exec("SELECT DISTINCT tbl_name AS name FROM sqlite_master WHERE name LIKE '\\_log\\_%' ESCAPE '\\' AND sql LIKE '%LEFT JOIN%' ORDER BY rowid").toArray().map(({ name }) => name);
+    expect(reconcileTriggers(storage, all).created).toHaveLength(15);
+    expect(longer().sort()).toEqual(["looped", "ring", "tree"]);
+    // A later migration adds a trigger, and another takes it away.
+    sql.exec("CREATE TRIGGER host_b AFTER UPDATE ON watched BEGIN UPDATE watched SET up = NULL WHERE id = NEW.up; END");
+    expect(reconcileTriggers(storage, all).created).toHaveLength(3);
+    expect(longer()).toContain("watched");
+    sql.exec("DROP TRIGGER host_b");
+    expect(reconcileTriggers(storage, all).created).toHaveLength(3);
+    expect(reconcileTriggers(storage, all).created).toEqual([]);
+    expect(longer()).not.toContain("watched");
+  }));
+
 it("costs one row written for each row a statement writes, and reads no others", () =>
   inObject("log-cost", ({ storage }) => {
     const { sql } = storage;
@@ -119,12 +151,16 @@ it("takes over from the release before, and leaves a log that one reads", () =>
     expect(reconcileTriggers(storage, rules).created).toHaveLength(3);
     expect(reconcileTriggers(storage, rules).created).toEqual([]);
     for (const trigger of HOST["marks the row"]) sql.exec(trigger);
+    expect(reconcileTriggers(storage, rules).created).toHaveLength(3);
+    // The one made last goes first.
+    sql.exec("DROP TRIGGER host_a");
+    for (const trigger of HOST["marks the row"]) sql.exec(trigger);
     const at = commit("UPDATE things SET owner = 'bob'", "UPDATE things SET owner = 'cat'");
     // The second write was logged inside out.
     expect(sql.exec("SELECT typeof(at) AS at FROM _changes WHERE version = ?", at).one()).toEqual({ at: "real" });
     for (const read of [changedScopes, previous.changedScopes]) expect(read(sql, at - 1, at).get("things").get("1")).toEqual(new Set(["ann", "cat"]));
 
-    // A rollback.
+    // A rollback: that release has the shorter triggers on every table.
     expect(previous.reconcileTriggers(storage, rules).created).toHaveLength(3);
     expect(Object.fromEntries(previous.changedRows(sql, 0))).toEqual(Object.fromEntries(changedRows(sql, 0)));
     commit("DELETE FROM things");

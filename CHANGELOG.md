@@ -10,6 +10,11 @@ such change is listed here with what to do about it.
   then fetched again. It is now left as it was, and tried again later.
 - **A snapshot asked for by one person could speak to the next.** When it came after
   another person signed in, their tabs heard the version of the earlier person's replica.
+- **An object starts faster.** 0.3.0-beta.0 gave every ruled table long change-log
+  triggers, which an object reads as it starts: 3 ms for 80 tables on a laptop. Now
+  only a table has them whose writes can set off another write of it, through a trigger
+  or a foreign key that acts. `triggerStatements` takes `{ nested: false }` for the
+  short ones.
 - The guides say to ship 0.2.0-beta.7 before 0.3: its pages keep the writes that wait
   in a replica of 0.3 ([why](docs/migrating-to-0.3.md#order-of-the-deploy)).
 
