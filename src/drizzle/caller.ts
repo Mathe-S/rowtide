@@ -2,9 +2,9 @@ import type { SyncIdentity } from "../core/index.js";
 
 /**
  * The person a request acts as, as the host's `verify` returns them.
- * `userId` and `identity` are the same for most hosts; one with several
- * sign-in methods for a person may keep them apart. `exp` is when the token
- * runs out, in seconds since the epoch, as in a JWT.
+ * Both `userId` and `identity` must stay the same for a person, whichever way
+ * they signed in; one ID does for both. `exp` is when the token runs out, in
+ * seconds since the epoch, as in a JWT.
  */
 export type Caller = SyncIdentity & { exp: number };
 
