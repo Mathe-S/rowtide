@@ -124,9 +124,20 @@ describe("a table sent in parts", () => {
     expect(await explained(EDITOR, "cards", "a", { more: inParts, scopes: [scope("card", "c")] })).toMatchObject({ sees: false, stoppedBy: "part" });
   });
 
+  it("holds nothing in a part whose arguments the object refuses", async () => {
+    const strict = { scopes: { owner: { args: (who) => who === READER, tables: inParts.scopes.owner.tables }, card: { args: () => JSON.parse("{"), tables: inParts.scopes.card.tables } } };
+    for (const scopes of [[scope("owner", OTHER)], [scope("card", "c")]])
+      expect(await explained(EDITOR, "cards", "c", { more: strict, scopes })).toMatchObject({ sees: false, stoppedBy: "part", scopes: { asked: [{ has: false }] } });
+  });
+
   it("gives no one more than their role has", async () => {
     expect(await explained(READER, "cards", "c", { more: inParts, scopes: [scope("card", "c")] })).toMatchObject({ sees: false, stoppedBy: "scoped" });
   });
+});
+
+it("names a generated column, which is sent like any other", async () => {
+  await object.inObject(({ storage: { sql } }) => sql.exec("ALTER TABLE cards DROP COLUMN hint; ALTER TABLE cards ADD COLUMN hint TEXT GENERATED ALWAYS AS (upper(body)) VIRTUAL"));
+  expect((await explained(EDITOR, "cards", "a")).columns).toContainEqual({ name: "hint", sent: "masked" });
 });
 
 it("agrees with what is sent, for every row and person", async () => {
