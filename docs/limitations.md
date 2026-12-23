@@ -44,7 +44,8 @@ not kept:
   `unavailable` and are dropped, unless the server is of an older release than
   the page and the replica is saved;
 - when the replica is deleted: sign-out, another person signing in, access
-  lost, or the browser evicting its files;
+  lost, the browser evicting its files, or a file that is damaged or that the
+  disk failed to read three times in a row;
 - when a page of an older version of Rowtide opens the replica: it rebuilds
   it without them.
 

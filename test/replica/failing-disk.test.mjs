@@ -34,13 +34,14 @@ async function visit(input = {}) {
   return (await storeOf()).openCopy({ ...OPEN, ...input });
 }
 
-/** A visit that left two waiting writes. */
-async function leftBehind() {
+/** A visit that left two waiting writes. `old`: in a file from before `clock_offset`, which opening upgrades. */
+async function leftBehind({ old = false } = {}) {
   const copy = await visit();
   copy.applySnapshot(snapshot(3));
   const writes = new CopyWrites(copy);
   writes.write(runner, write("w1"));
   writes.write(runner, write("w2"));
+  if (old) copy.db.exec("ALTER TABLE _pending DROP COLUMN clock_offset");
   leave();
 }
 
@@ -92,11 +93,75 @@ describe("a copy that opens as the disk fails", () => {
   }
 
   for (const [what, times] of [["once", 1], ["from then on", Infinity]]) {
+    it(`keeps the writes that wait in a file of an earlier build, when it fails ${what}`, async () => {
+      await leftBehind({ old: true });
+      expect(await eachWrite({}, times)).toBeGreaterThan(1);
+    });
+
     it(`keeps the writes that wait in a file of another schema, when it fails ${what}`, async () => {
       await leftBehind();
       expect(await eachWrite({ schemaVersion: "v2" }, times)).toBeGreaterThan(3);
     });
   }
+});
+
+describe("a copy that can't be opened for now", () => {
+  it("is kept however often there is no room to upgrade it, or for another file", async () => {
+    await leftBehind({ old: true });
+    const { open } = files;
+    const full = (db) => {
+      const exec = db.exec.bind(db);
+      db.exec = (...args) => {
+        if (/^\s*(CREATE|ALTER|DROP)/.test(String(args[0]?.sql ?? args[0]))) throw new sqlite3.SQLite3Error(sqlite3.capi.SQLITE_FULL, "database or disk is full");
+        return exec(...args);
+      };
+      return db;
+    };
+    for (const failed of [async (path) => full(await open(path)), () => Promise.reject(new DOMException("No more room", "QuotaExceededError"))]) {
+      await storeOf();
+      files.open = failed;
+      for (let turn = 0; turn < 5; turn++) await expect(store.openCopy(OPEN)).rejects.toThrow(/full|room/);
+      files.open = open;
+      leave();
+    }
+    expect(waiting(await visit())).toEqual(["w1", "w2"]);
+  });
+
+  it("is built again with its writes when it turns out damaged as it is upgraded", async () => {
+    await leftBehind({ old: true });
+    const { open } = files;
+    files.open = async (path) => {
+      const db = await open(path);
+      const exec = db.exec.bind(db);
+      db.exec = (...args) => {
+        if (/ALTER TABLE _pending/.test(String(args[0]?.sql ?? args[0]))) throw new sqlite3.SQLite3Error(sqlite3.capi.SQLITE_CORRUPT, "database disk image is malformed");
+        return exec(...args);
+      };
+      return db;
+    };
+    const copy = await visit();
+    expect([copy.version, waiting(copy)]).toEqual([null, ["w1", "w2"]]);
+  });
+});
+
+describe("a worker killed at any write to the disk", () => {
+  it("leaves the writes that waited, before and after an upgrade, a new schema and a snapshot", async () => {
+    await leftBehind({ old: true });
+    const cuts = [];
+    disk.state.hook = () => void cuts.push(disk.copy());
+    const copy = await visit({ schemaVersion: "v2" });
+    const writes = new CopyWrites(copy);
+    writes.replace(runner, [], { adopt: true });
+    writes.applySnapshot(runner, { ...snapshot(4), schema: "v2:member" });
+    disk.state.hook = null;
+    leave();
+    expect(cuts.length).toBeGreaterThan(10);
+    for (const [at, cut] of cuts.entries()) {
+      disk.state.files = cut;
+      expect([at, waiting(await visit({ schemaVersion: "v2" }))]).toEqual([at, ["w1", "w2"]]);
+      leave();
+    }
+  });
 });
 
 describe("a copy in use", () => {

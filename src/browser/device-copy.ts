@@ -157,11 +157,16 @@ export class CopyMigrationError extends Error {
  * (`undo-log.ts`), then the header. Migrations run only on an empty
  * database: a copy built by other code is replaced, never migrated.
  *
+ * `carry` puts in the writes that waited in a file it takes the place of.
+ *
  * A statement marked `OBJECT_ONLY` writes to a table only objects have (a
  * job in `_jobs`, say) and is left out here.
  */
-export function createCopy(db: Database, header: NewCopyHeader, migrations: CopyMigrations) {
-  transaction(db, () => buildCopy(db, header, migrations));
+export function createCopy(db: Database, header: NewCopyHeader, migrations: CopyMigrations, carry?: () => void) {
+  transaction(db, () => {
+    buildCopy(db, header, migrations);
+    carry?.();
+  });
 }
 
 type NewCopyHeader = Omit<CopyHeader, "label" | "version" | "usedAt">;

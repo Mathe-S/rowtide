@@ -286,8 +286,9 @@ A confirmed write leaves no record: the person sees its rows.
   waiting writes of the objects the tab has open.
 - **Losing access.** When the server answers `forbidden`, the replica is
   deleted with its waiting writes and its late outcomes.
-- **A file the browser evicted or that can't be read.** The replica is built
-  again from a snapshot, without them.
+- **A file the browser evicted, that is damaged, or that the disk failed to
+  read three times in a row.** The replica is built again from a snapshot,
+  without them. A full disk or a write that fails deletes nothing.
 - **`unusedMs` without use** deletes the replica (30 days in the examples).
 - **An older build.** A page running 0.1 treats a 0.2 replica as unreadable
   and rebuilds it, without its saved writes. This happens while pages of
