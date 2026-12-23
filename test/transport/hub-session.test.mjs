@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { IDLE_CLOSE_MS, copyPath } from "../../src/browser/index.ts";
+import { IDLE_CLOSE_MS, openStoreRetrying, CopyHolder, CopyStore, copyPath } from "../../src/browser/index.ts";
 import { CLOSE_TOKEN_EXPIRED, LOCATION, runner } from "../support/transport/app.mjs";
 import { fakeClock, hubFixture } from "../support/transport/fixture.mjs";
-import { BOARD, FakeLocks, OTHER, PERSON, testHolder, tokenFor, until } from "../support/transport/test-hub.mjs";
+import { BOARD, FakeLocks, HOUR, OTHER, PERSON, testHolder, tokenFor, until } from "../support/transport/test-hub.mjs";
 
 // A session that ends or changes with writes still waiting: nothing one
 // person wrote on the device reaches the object, a file or a message under
@@ -239,6 +239,42 @@ describe("a wipe still owed to a person", () => {
     await until(() => expect(f.disk.disk.size).toBe(0));
     expect(view.messages).toContainEqual({ t: "wiped", persons: [PERSON] });
     expect((await view.inspect()).tables.cards).toBe(2);
+  });
+});
+
+describe("a sign-out with a holder whose copies are in memory", () => {
+  /** A visit whose holder can't save, over what an earlier visit left, and the hub's answer to its sign-out. */
+  async function signOutWith(openStore) {
+    await f.ready();
+    f.hub.close();
+    f.disk.files.release();
+    f.restart();
+    expect(f.disk.disk.size).toBe(1);
+    const ada = f.tab();
+    f.hold(ada, new CopyHolder({ openStore, fetch: f.server.fetch, loadRunner: async () => runner }));
+    ada.open();
+    await f.current(ada);
+    expect(ada.state()).toMatchObject({ holder: true, saved: false });
+    ada.send({ t: "sign-out", id: 9, person: PERSON });
+    await until(() => expect(ada.messages.some((message) => message.t === "signed-out")).toBe(true));
+    return ada;
+  }
+  const config = () => ({ location: LOCATION, loadSqlite: async () => f.sqlite3, unusedMs: HOUR });
+  const answered = (tab) => tab.messages.filter((message) => message.t === "signed-out" || message.t === "wiped");
+
+  it("stays owed when the files were busy, and the next holder that has them does it", async () => {
+    const ada = await signOutWith((mode) =>
+      openStoreRetrying(mode, async (options) => (options.mode === "saved" ? Promise.reject(new Error("busy")) : CopyStore.open({ ...options, sqlite3: f.sqlite3 }, config())), [1]),
+    );
+    expect(answered(ada)).toEqual([{ t: "signed-out", id: 9, wiped: false }]);
+    f.hold(ada);
+    await until(() => expect(answered(ada)).toContainEqual({ t: "wiped", persons: [PERSON] }));
+    expect(f.disk.disk.size).toBe(0);
+  });
+
+  it("is done where the browser has no private file system: nothing was saved", async () => {
+    const ada = await signOutWith((mode) => CopyStore.open({ mode, sqlite3: f.sqlite3 }, config()));
+    expect(answered(ada)).toContainEqual({ t: "signed-out", id: 9, wiped: true });
   });
 });
 

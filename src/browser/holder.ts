@@ -225,17 +225,21 @@ export class CopyHolder<Caller> {
     return result.local ? { ...result, version } : result;
   }
 
-  /** Deletes one person's copy of one object in the given stores (the object answered `forbidden`). */
+  /** Deletes one person's copy of one object in the given stores (the object answered `forbidden`). Rejects while the saved files are out of reach. */
   async wipeCopy({ person, object, modes }: WipeCopyArgs): Promise<boolean> {
     let wiped = false;
-    for (const store of await this.#storesToWipe(modes)) wiped = (await store.wipeCopy(person, object)) || wiped;
+    const stores = await this.#storesToWipe(modes);
+    for (const store of stores) wiped = (await store.wipeCopy(person, object)) || wiped;
+    this.#reached(stores, modes);
     return wiped;
   }
 
-  /** Deletes every copy of one person in the given stores (sign-out). */
+  /** Deletes every copy of one person in the given stores (sign-out). Rejects while the saved files are out of reach: the wipe is still owed. */
   async wipePerson({ person, modes }: WipePersonArgs): Promise<number> {
     let wiped = 0;
-    for (const store of await this.#storesToWipe(modes)) wiped += await store.wipePerson(person);
+    const stores = await this.#storesToWipe(modes);
+    for (const store of stores) wiped += await store.wipePerson(person);
+    this.#reached(stores, modes);
     return wiped;
   }
 
@@ -318,6 +322,11 @@ export class CopyHolder<Caller> {
     const memory = this.#stores.get("memory");
     if (memory && modes.includes("memory")) stores.push(await memory);
     return stores;
+  }
+
+  /** Throws when a wipe of saved copies went to memory because the files stayed busy (`openStoreRetrying`). With a `fallback` there is no file system to save in, and nothing was. */
+  #reached([saved]: readonly CopyStore[], modes: readonly CopyMode[]) {
+    if (modes.includes("saved") && saved && !saved.saved && saved.fallback === null) throw new Error("The saved copies couldn't be opened");
   }
 
   #copy(id: number): DeviceCopy {

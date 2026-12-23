@@ -502,14 +502,20 @@ export class SyncHub<Caller> {
    * Runs the wipe list on a holder. The current session's person is left
    * out: a record from before they signed in again, whose copies are theirs.
    * A view of them is no sign-in: their saved copies go, and its own stay.
+   * A wipe that fails (the files are busy) stays owed, and doesn't hold up the others.
    */
   async #wipeWith(holder: Holder) {
-    const persons = [...this.#wipes];
-    for (const person of persons) {
+    const persons: string[] = [];
+    for (const person of [...this.#wipes]) {
       const session = this.#session?.person === person ? this.#session : null;
       const modes: CopyMode[] = session ? ["saved"] : ["saved", "memory"];
-      if (!session?.saved) await holder.call("wipePerson", { person, modes });
+      try {
+        if (!session?.saved) await holder.call("wipePerson", { person, modes });
+      } catch {
+        continue;
+      }
       this.#wipes.delete(person);
+      persons.push(person);
     }
     if (persons.length) for (const tab of this.#tabs) this.#post(tab, { t: "wiped", persons });
   }

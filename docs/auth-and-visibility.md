@@ -367,7 +367,9 @@ finished keeps their replicas, and the record of it goes.
 The hub also deletes the person's replicas when your token source returns
 null, and when a tab or token for another person appears. With no holder at
 that moment it does so when one attaches, but only while that hub lives, so
-call `signOut()` as well. When sync starts for a different person than the
+call `signOut()` as well. A holder that couldn't open the files, because
+another worker still had them, doesn't count: the wipe stays owed until one
+can. When sync starts for a different person than the
 last one on this device, `notePerson` records the last one as owed a wipe,
 even if no hub saw the change.
 
