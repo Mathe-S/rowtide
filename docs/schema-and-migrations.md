@@ -154,7 +154,8 @@ connection. Without it SQLite runs no delete trigger for the row that
 it. Triggers of your own run by the same setting: one that writes the table
 it watches now runs itself, and without a `WHEN` that ends it every such
 write fails ("too many levels of trigger recursion"). An `updated_at`
-trigger needs `WHEN NEW.updated_at IS OLD.updated_at`, say.
+trigger needs `WHEN NEW.updated_at IS OLD.updated_at`, say. It makes no
+difference to the log whether your triggers run before Rowtide's or after.
 
 ## Changing a rule
 

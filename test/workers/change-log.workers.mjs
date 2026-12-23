@@ -1,0 +1,136 @@
+import { raiseVersion, reconcileTriggers } from "@rowtide/sync/cloudflare";
+import { all, notSent, own } from "@rowtide/sync/core";
+import { eq, inArray } from "drizzle-orm";
+import { beforeEach, describe, expect, it } from "vitest";
+import { defineSync, visibility } from "../../examples/shared/define";
+import { cardComments, cards, cardsSchema, cardTags, roleOf } from "./definitions.mjs";
+import { inObject, OTHER, READER, seedCards, serving, testObject } from "./support.mjs";
+
+/**
+ * The change log beside triggers of the host's, which SQLite may run before
+ * its own or after: each entry says whose the row was before the commit, and
+ * whose it is after it.
+ */
+
+const rules = { tables: new Map([["things", { name: "things", key: ["id"], scope: { column: "owner" } }]]) };
+/** What the host's triggers do to the row that was written. */
+const HOST = {
+  "marks the row": ["CREATE TRIGGER host_a AFTER UPDATE ON things WHEN NEW.n IS OLD.n BEGIN UPDATE things SET n = coalesce(OLD.n, 0) + 1 WHERE id = NEW.id; END"],
+  "marks a new row": ["CREATE TRIGGER host_a AFTER INSERT ON things BEGIN UPDATE things SET n = 1 WHERE id = NEW.id; END"],
+  "marks it twice, by two triggers": [
+    "CREATE TRIGGER host_a AFTER UPDATE OF owner ON things BEGIN UPDATE things SET n = 1 WHERE id = NEW.id; END",
+    "CREATE TRIGGER host_b AFTER UPDATE OF owner ON things BEGIN UPDATE things SET n = 2 WHERE id = NEW.id; UPDATE things SET n = 3 WHERE id = NEW.id; END",
+  ],
+  "gives it to someone else": ["CREATE TRIGGER host_a AFTER UPDATE OF owner ON things WHEN NEW.owner = 'bob' BEGIN UPDATE things SET owner = 'cat' WHERE id = NEW.id; END"],
+  "gives a new one on, and back": [
+    "CREATE TRIGGER host_a AFTER INSERT ON things WHEN NEW.owner = 'ann' BEGIN UPDATE things SET owner = 'bob' WHERE id = NEW.id; UPDATE things SET owner = 'cat' WHERE id = NEW.id; END",
+    "CREATE TRIGGER host_b AFTER UPDATE OF owner ON things WHEN OLD.owner = 'cat' AND NEW.owner = 'ann' BEGIN UPDATE things SET owner = NULL WHERE id = NEW.id; END",
+  ],
+  "gives it back, and that one on": [
+    "CREATE TRIGGER host_a AFTER UPDATE OF owner ON things WHEN NEW.owner = 'bob' BEGIN UPDATE things SET owner = 'ann' WHERE id = NEW.id; END",
+    "CREATE TRIGGER host_b AFTER UPDATE OF owner ON things WHEN OLD.owner = 'bob' AND NEW.owner = 'ann' BEGIN UPDATE things SET owner = 'cat' WHERE id = NEW.id; END",
+  ],
+  "marks it before it is written": ["CREATE TRIGGER host_a BEFORE UPDATE OF owner ON things BEGIN UPDATE things SET n = 1 WHERE id = NEW.id; END"],
+  "deletes it": ["CREATE TRIGGER host_a AFTER UPDATE ON things WHEN NEW.owner = 'cat' BEGIN DELETE FROM things WHERE id = NEW.id; END"],
+  "puts it back": ["CREATE TRIGGER host_a AFTER DELETE ON things WHEN OLD.owner = 'ann' BEGIN INSERT INTO things (id, owner) VALUES (OLD.id, 'bob'); END"],
+};
+const random = (seed) => () => ((seed = Math.imul(seed ^ (seed >>> 15), 2246822507) + 0x6d2b79f5) >>> 0) / 4294967296;
+
+describe.each(["before", "after"])("a host's trigger made %s the log's", (order) => {
+  it.each(Object.keys(HOST))("that %s", (what) =>
+    inObject(`log-${order}-${what}`, ({ storage }) => {
+      const { sql } = storage;
+      sql.exec("CREATE TABLE things (id INTEGER PRIMARY KEY, owner TEXT, n INTEGER)");
+      if (order === "after") reconcileTriggers(storage, rules);
+      for (const trigger of HOST[what]) sql.exec(trigger);
+      reconcileTriggers(storage, rules);
+      const owners = () => new Map(sql.exec("SELECT id, owner FROM things").toArray().map((row) => [String(row.id), row.owner ?? ""]));
+      const next = random(what.length * 31 + 7);
+      const pick = (list) => list[Math.floor(next() * list.length)];
+      const statement = () => {
+        const id = pick([1, 2, 3]);
+        const owner = pick(["'ann'", "'bob'", "'cat'", "NULL"]);
+        return pick([
+          `INSERT OR REPLACE INTO things (id, owner) VALUES (${id}, ${owner})`,
+          `INSERT INTO things (id, owner) VALUES (${id}, ${owner}) ON CONFLICT DO UPDATE SET owner = excluded.owner`,
+          `UPDATE things SET owner = ${owner} WHERE id = ${id}`,
+          `UPDATE things SET n = 9 WHERE id = ${id}`,
+          `UPDATE OR REPLACE things SET id = ${pick([1, 2, 3])}, owner = ${owner} WHERE id = ${id}`,
+          `DELETE FROM things WHERE id = ${id}`,
+        ]);
+      };
+      for (let commit = 0; commit < 500; commit++) {
+        const before = owners();
+        const statements = Array.from({ length: 1 + Math.floor(next() * 4) }, statement);
+        let version;
+        try {
+          version = storage.transactionSync(() => {
+            const at = raiseVersion(sql, Date.now());
+            for (const text of statements) sql.exec(text);
+            return at;
+          });
+        } catch (error) {
+          // The host's own trigger took the key back before the row that replaces it.
+          if (/UNIQUE/.test(error.message)) continue;
+          throw error;
+        }
+        const after = owners();
+        const logged = sql.exec("SELECT row_id, deleted, scope, old_scope FROM _changes WHERE version = ?", version).toArray();
+        const said = logged.map(({ row_id, deleted, scope, old_scope }) => [row_id, old_scope ?? scope ?? "", deleted ? null : (scope ?? "")]);
+        expect(said, statements.join("; ")).toEqual(logged.map(({ row_id }) => [row_id, before.get(row_id) ?? "", after.get(row_id) ?? null]));
+        // Nor is a row that changed hands left out.
+        for (const id of ["1", "2", "3"]) if (before.get(id) !== after.get(id)) expect(logged.map(({ row_id }) => row_id), statements.join("; ")).toContain(id);
+      }
+    }),
+  );
+});
+
+it("costs one row written for each row a statement writes, and reads no others", () =>
+  inObject("log-cost", ({ storage }) => {
+    const { sql } = storage;
+    sql.exec("CREATE TABLE things (id INTEGER PRIMARY KEY, owner TEXT, n INTEGER)");
+    reconcileTriggers(storage, rules);
+    raiseVersion(sql, Date.now());
+    const written = (text) => sql.exec(text).rowsWritten;
+    expect(written("INSERT INTO things (id, owner) VALUES (1, 'ann')")).toBe(2);
+    raiseVersion(sql, Date.now());
+    expect(written("UPDATE things SET owner = 'bob'")).toBe(2);
+    sql.exec("WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 1000) INSERT INTO things (id, owner) SELECT i, 'ann' FROM n");
+    raiseVersion(sql, Date.now());
+    expect(sql.exec("UPDATE things SET owner = 'cat' WHERE id = 500").rowsRead).toBeLessThan(10);
+    expect(written("DELETE FROM things WHERE id = 1")).toBe(2);
+  }));
+
+describe("a row given to someone else", () => {
+  const object = testObject("given-away");
+  beforeEach(async () => {
+    object.next();
+    await seedCards(object);
+  });
+  const rulesOf = (dependsOn) =>
+    defineSync(cardsSchema, {
+      roles: ["editor", "reader"],
+      roleOf,
+      tables: {
+        members: notSent("test"),
+        notes: notSent("test"),
+        cards: visibility(cards, { roles: { reader: { rows: all, scoped: true } }, scope: { column: cards.owner, is: "identity" } }),
+        cardTags: visibility(cardTags, { roles: { reader: { rows: (caller, db) => inArray(cardTags.cardId, db.select({ id: cards.id }).from(cards).where(eq(cards.owner, caller.identity))) } }, dependsOn }),
+        cardComments: visibility(cardComments, { roles: {} }),
+      },
+    });
+  /** What the first reader hears of their card a and its tag when it goes to the other. */
+  const given = async () => {
+    const { sent } = await serving(object)(rulesOf([own(cards)]), [READER], ({ commit }) => commit("cards", "UPDATE cards SET owner = ? WHERE id = 'a'", OTHER));
+    return { cards: sent[0].flatMap(({ tables = [] }) => tables).filter(({ table }) => table === "cards").flatMap(({ remove }) => remove), tags: sent[0].find(({ t }) => t === "visible")?.rows };
+  };
+
+  it("leaves them, with what an own() dependency brought, though an updated_at trigger of a later migration runs first", async () => {
+    await object.inObject(({ storage }) => {
+      reconcileTriggers(storage, rulesOf([]));
+      storage.sql.exec("ALTER TABLE cards ADD COLUMN updated_at INTEGER");
+      storage.sql.exec("CREATE TRIGGER touched AFTER UPDATE ON cards WHEN NEW.updated_at IS OLD.updated_at BEGIN UPDATE cards SET updated_at = coalesce(OLD.updated_at, 0) + 1 WHERE id = NEW.id; END");
+    });
+    expect(await given()).toEqual({ cards: ["a"], tags: [] });
+  });
+});
