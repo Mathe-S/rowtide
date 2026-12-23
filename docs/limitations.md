@@ -58,7 +58,7 @@ same person is open. It can be lost without a word:
 - when the hub had just answered that the replica can't take the write, and the
   tab closed before it sent it another way.
 
-Four gaps in what a person is told:
+Five gaps in what a person is told:
 
 - A refusal counts as told once it was sent to the tab that made the write. If
   that tab closes or crashes in the moment before it reads it, no other tab
@@ -69,6 +69,9 @@ Four gaps in what a person is told:
   write again, and it may run.
 - When access ended, the replica goes, and what became of its waiting writes is
   in memory only: closing the browser before anyone has seen it loses it.
+- A refusal leaves no receipt. A write that was sent on a socket, then again on
+  the next one and refused there, may still run when the first copy arrives late
+  and is allowed by then. The person was told that it didn't run.
 - A write that goes out while no tab holds the replica (in the moment one
   tab hands over to another) isn't saved as sent. If the browser dies before
   the next tab has the replica open and the write then can't be sent again, it
@@ -136,13 +139,13 @@ does not authenticate callers or authorize writes. Your server verifies every
 token and checks every write, including instant writes that already ran in a
 replica. See [auth and visibility](./auth-and-visibility.md#who-does-what).
 
-## Transactions stop at one object
-
-Each object is one Durable Object, and each write is one of its
 Limits on sockets per person and on requests per address are yours too. Rowtide
 limits what one socket may ask for, and a part it doesn't hold is sent each time it
 asks ([what you must do](./auth-and-visibility.md#who-does-what)).
 
+## Transactions stop at one object
+
+Each object is one Durable Object, and each write is one of its
 transactions. No transaction spans two objects. On the server the engine never
 opens a write's transaction: the host does, and records the write's receipt
 inside it. The kit's object is such a host.
