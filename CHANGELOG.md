@@ -8,6 +8,8 @@ such change is listed here with what to do about it.
 
 - **A disk that failed as a waiting write was undone emptied the replica,** which was
   then fetched again. It is now left as it was, and tried again later.
+- **A snapshot asked for by one person could speak to the next.** When it came after
+  another person signed in, their tabs heard the version of the earlier person's replica.
 - The guides say to ship 0.2.0-beta.7 before 0.3: its pages keep the writes that wait
   in a replica of 0.3 ([why](docs/migrating-to-0.3.md#order-of-the-deploy)).
 

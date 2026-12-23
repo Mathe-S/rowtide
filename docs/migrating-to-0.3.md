@@ -16,6 +16,8 @@ writes that wait in it.
 **Going back.** A page of 0.2 can't use a replica that 0.3 has opened. It builds
 it again from a snapshot. 0.2.0-beta.7 puts the instant writes that waited into
 the new one; 0.2.0-beta.6 and earlier lose them.
+If the object was wiped while a write waited, 0.3 refuses that write and 0.2 runs it
+in the emptied object: its protocol doesn't say which rows a write was made over.
 
 **A tab of 0.2 left open beside one of 0.3 does the same.** It stops updating when
 the 0.3 tab opens. When that one closes, the old tab takes the replicas and builds

@@ -1571,6 +1571,8 @@ export class ObjectLink<Caller> {
     } finally {
       this.#downloading = false;
     }
+    // Another person may have signed in while it downloaded, and their tabs would be told of it.
+    if (this.#closed || this.#stopped) return;
     switch (outcome.status) {
       case "applied":
         this.#counters.snapshots++;

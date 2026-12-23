@@ -149,6 +149,31 @@ describe("a token asked for before the session changed", () => {
   });
 });
 
+describe("a snapshot asked for before another person signed in", () => {
+  for (const [how, answer] of [
+    ["is refused", () => Response.json({ error: { code: "forbidden" } }, { status: 403 })],
+    ["comes", () => Response.json(f.board.snapshot(PERSON))],
+  ])
+    it(`says nothing of the new person's replica when it ${how}`, async () => {
+      let give;
+      f.server.snapshotAnswers.push(new Promise((resolve) => (give = resolve)));
+      const ada = f.tab();
+      const holder = f.hold(ada);
+      const wipeReplica = vi.spyOn(holder, "wipeReplica");
+      ada.open();
+      await until(() => expect(f.server.fetches).toBe(1));
+      const ben = f.tab(OTHER);
+      ben.open();
+      await until(() => expect(ada.state()?.ended).toBe("replaced"));
+      const statuses = () => ben.messages.filter((message) => message.t === "status").map((message) => message.status);
+      give(answer());
+      await f.current(ben);
+      expect(statuses().map(({ phase }) => phase)).not.toContain("forbidden");
+      expect(statuses().filter(({ phase, version }) => phase === "catching-up" && version !== null)).toHaveLength(1);
+      expect(wipeReplica).not.toHaveBeenCalled();
+    });
+});
+
 describe("a view-as session", () => {
   it("stays in memory when a tab without the view joins it, so nothing is saved until the session ends", async () => {
     const view = f.tab(PERSON, { viewAs: true });
