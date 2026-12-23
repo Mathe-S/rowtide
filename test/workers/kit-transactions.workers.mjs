@@ -126,6 +126,28 @@ describe("a promise in a transaction", () => {
   });
 });
 
+describe("the tables a write names", () => {
+  /** Ada's open replica, and which tables a write of hers says it changed. */
+  const changedBy = (kind, method, first = "add") =>
+    within(syncObject(kind, { verify }), async ({ object, connect, say, ask }) => {
+      expect((await ask("ada", first, { id: "a" })).ok).toBe(true);
+      const ws = connect("ada");
+      await say(ws, syncAs(kind, JSON.parse((await object.snapshot(await tokenFor("ada"), "x")).body).version));
+      ws.sent.length = 0;
+      expect((await ask("ada", method, { id: "a" })).ok).toBe(true);
+      return ws.sent.flatMap(({ changed }) => changed ?? []);
+    });
+
+  it("have those a cascade reached, with a change log or without", async () => {
+    expect(await changedBy(definition(), "drop")).toEqual(["lines", "lists"]);
+    expect(await changedBy(definition({ visibility: { lists: { member: all }, lines: { member: all }, members: { member: all } } }), "drop")).toEqual(["lines", "lists"]);
+  });
+
+  it("have no other", async () => {
+    expect(await changedBy(definition(), "join")).toEqual(["members"]);
+  });
+});
+
 describe("a roleOf that writes", () => {
   it("is refused, and says where the write belongs", async () => {
     const { heard, report } = reports();

@@ -17,6 +17,7 @@ import {
   snapshotStream,
   SocketSync,
   syncState,
+  tablesReachingRules,
   writeOfAnotherLife,
   writeTooOld,
   type RowExplanation,
@@ -132,6 +133,8 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   #derivingRole = false;
   /** Something async was called in a transaction: what is left of it still runs, and must not write. */
   #straying = false;
+  /** By table without a change log, the tables whose writes can write it by a foreign key; null until a write needs it. */
+  #cascades: Map<string, ReadonlySet<string>> | null = null;
   #name: string;
   /** What the developer forgot: a migration, or another `rulesRevision`. */
   #problem: string | null = null;
@@ -452,11 +455,30 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       this.#tracked = tracked;
       try {
         const value = write(version);
-        return { version, value, tables: this.#tables.filter((table) => tracked.written.has(table)).sort() };
+        return { version, value, tables: this.#writtenIn(version, tracked.written) };
       } finally {
         this.#tracked = null;
       }
     });
+  }
+
+  /** The tables a transaction wrote: those its statements name, and those written by a foreign key or a trigger, which the log has or a cascade says. */
+  #writtenIn(version: number, named: ReadonlySet<string>): string[] {
+    const { sql } = this.ctx.storage;
+    const logged = this.#definition.sync.tables;
+    const unnamed = this.#tables.filter((table) => logged.has(table) && !named.has(table));
+    const found = sql.exec<{ name: string }>(
+      "SELECT value AS name FROM json_each(?) WHERE EXISTS (SELECT 1 FROM _changes WHERE version = ? AND tbl = value)",
+      JSON.stringify(unnamed),
+      version,
+    );
+    const written = new Set([...named, ...found.toArray().map(({ name }) => name)]);
+    if (!this.#cascades) {
+      const lower = (names: Iterable<string>) => new Set([...names].map((name) => name.toLowerCase()));
+      this.#cascades = new Map(this.#tables.filter((table) => !logged.has(table)).map((table) => [table, lower(tablesReachingRules(sql, [table]))]));
+    }
+    for (const [table, reaching] of this.#cascades) if ([...written].some((name) => reaching.has(name.toLowerCase()))) written.add(table);
+    return this.#tables.filter((table) => written.has(table)).sort();
   }
 
   /** After the commit, and before the writer hears of it: every synced socket gets what its role may see. */

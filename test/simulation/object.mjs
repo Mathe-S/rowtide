@@ -250,7 +250,10 @@ export class SimObject {
       if (!this.#owned.has(owner)) this.#owned.set(owner, new Set());
       this.#owned.get(owner).add(id);
     }
-    this.sync.afterCommit(new Map(written.map((table) => [table, { table }])), version, written.sort());
+    // Those a foreign key wrote too, which no statement names.
+    const logged = this.storage.sql.exec("SELECT DISTINCT tbl FROM _changes WHERE version = ?", version).toArray().map(({ tbl }) => tbl);
+    const changed = [...new Set([...written, ...logged])].sort();
+    this.sync.afterCommit(new Map(changed.map((table) => [table, { table }])), version, changed);
   }
 
   // ---- What happens to objects ---------------------------------------------------
