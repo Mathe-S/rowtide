@@ -174,7 +174,7 @@ with `_`: no rule may name them.
 | Table | Columns | What |
 | --- | --- | --- |
 | `_sync_version` | `id`, `v`, `at`, `pruned` | One row: the version, when it rose, and the version through which the log is pruned. It starts at the time in milliseconds. |
-| `_changes` | `version`, `tbl`, `row_id`, `deleted`, `at`, `scope`, `old_scope` | The change log, written by triggers: one entry per row and version, with whose the row is and was. |
+| `_changes` | `version`, `tbl`, `row_id`, `deleted`, `at`, `scope`, `old_scope` | The change log, written by triggers: one entry per row and version, with whose the row is and was. Half a millisecond on `at` is a note of the triggers' own. |
 | `_mutations` | `caller`, `id`, `value`, `at`, `version` | Receipts of writes that ran. |
 | `_sync_meta` | `key`, `value` | `life`: a random name made with the tables. New in 0.3; made at the next start of an object that has none. |
 
