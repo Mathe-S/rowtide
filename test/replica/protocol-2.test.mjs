@@ -201,6 +201,13 @@ describe("a snapshot in pages", () => {
     expect([ids(), next.ids]).toEqual([["a", "w1"], ["w1"]]);
   });
 
+  it("leaves no rows for the role of a whole one that comes after it was cut off", () => {
+    replica.beginSnapshot({ ...start, schema: "v1:owner" });
+    replica.addPage({ table: "audit", columns: ["id", "note"], ids: ["1"], rows: [[1, "for owners"]] });
+    replica.applySnapshot(snapshot(6));
+    expect([ids(), replica.db.selectValue("SELECT count(*) FROM audit")]).toEqual([["a", "b"], 0]);
+  });
+
   it("isn't begun for another schema, and takes no page or end on its own", () => {
     replica.applySnapshot(snapshot(3));
     expect(() => replica.addPage(page())).toThrow(/didn't start/);

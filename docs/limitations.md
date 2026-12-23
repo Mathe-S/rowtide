@@ -104,6 +104,7 @@ says how each works there.
   on the server.
 - A CHECK over a column the role isn't sent can keep an instant write from
   running on the device. It runs on the server then.
+- Virtual tables, such as FTS5's, aren't kept.
 
 ## Local retention
 

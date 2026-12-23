@@ -66,10 +66,10 @@ function filler(column: Column): string {
   }
 }
 
-/** The tables a replica holds rows in: everything but SQLite's own and the platform's (`_replica`, `_undo`, `_pending` and the rest). */
+/** The tables a replica holds rows in: everything but SQLite's own, the platform's (`_replica`, `_undo`, `_pending` and the rest), and virtual tables with those they keep their data in, which no rule can name. */
 export function userTables(db: Database): string[] {
   return db.selectValues(
-    "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_%' ESCAPE '\\' ORDER BY name",
+    "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_%' ESCAPE '\\' ORDER BY name",
   ) as string[];
 }
 
@@ -133,6 +133,12 @@ function uniqueColumns(db: Database, table: string, key: readonly string[], gene
 /** Rows to write: column names, then each row's values in that order. */
 export type IncomingRows = SyncRows;
 
+/** Every row of a table, gone: also of one without a key, which no message names. Returns whether there were any. */
+export function clearTable(db: Database, table: string): boolean {
+  db.exec(`DELETE FROM ${quote(table)}`);
+  return db.changes() > 0;
+}
+
 /** Writes one message's rows into one table; `finish()` releases its statements. */
 export class TableWriter {
   readonly #sqlite3: Pick<Sqlite3Static, "capi">;
@@ -144,12 +150,6 @@ export class TableWriter {
     this.#sqlite3 = sqlite3;
     this.#db = db;
     this.#shape = shape;
-  }
-
-  /** Every row, gone. Returns whether there were any. */
-  clear(): boolean {
-    this.#db.exec(`DELETE FROM ${quote(this.#shape.name)}`);
-    return this.#db.changes() > 0;
   }
 
   /**

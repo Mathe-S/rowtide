@@ -158,3 +158,27 @@ describe("a generated column", () => {
     for (const table of ["notes", "tags"]) expect(replica.db.selectValues(`SELECT id FROM ${table} ORDER BY id`)).toEqual(["a", "b"]);
   });
 });
+
+describe("a virtual table", () => {
+  it("is left alone by a snapshot, one for another role and a replica emptied", async () => {
+    const notes = (...ids) => [rows("notes", ["id"], ...ids.map((id) => [id]))];
+    await opened(["CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL)", "CREATE VIRTUAL TABLE words USING fts5(word)", "INSERT INTO words VALUES ('tea')"], notes("a"));
+    const found = () => replica.db.selectValues("SELECT word FROM words WHERE words MATCH 'tea'");
+    expect([held("notes"), found()]).toEqual([[["a"]], ["tea"]]);
+    writes.applySnapshot(runner, { schema: "v1:owner", version: 2, tables: notes("b") });
+    expect([held("notes"), found()]).toEqual([[["b"]], ["tea"]]);
+    replica.reset();
+    expect([held("notes"), found()]).toEqual([[], ["tea"]]);
+  });
+});
+
+describe("a table without a key", () => {
+  it("doesn't stop a snapshot, whole or in pages", async () => {
+    const start = { t: "start", schema: "v1:member", version: 5, life: "x" };
+    await opened(["CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL)", "CREATE TABLE uses (day TEXT)", "INSERT INTO uses VALUES ('monday')"], [rows("notes", ["id"], ["a"])]);
+    writes.beginSnapshot(start);
+    replica.addPage(rows("notes", ["id"], ["b"]));
+    writes.endSnapshot(runner, { version: 5 });
+    expect([held("notes"), held("uses")]).toEqual([[["b"]], []]);
+  });
+});

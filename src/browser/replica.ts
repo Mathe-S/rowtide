@@ -20,7 +20,7 @@ import {
   type UnfollowedMessage,
   type VisibleMessage,
 } from "../core/index.js";
-import { quote, readShape, TableWriter, userTables, type TableShape } from "./replica-tables.js";
+import { clearTable, quote, readShape, TableWriter, userTables, type TableShape } from "./replica-tables.js";
 import { RowChanges } from "./row-changes.js";
 import { addWriteColumns, installSavedWrites, SavedWrites } from "./saved-writes.js";
 import { outsideTransaction, savepoint, transaction, type SqliteCalls } from "./transactions.js";
@@ -525,7 +525,7 @@ export class Replica {
   /**
    * A snapshot fetched over HTTP after the object's `snapshot` message: every
    * listed table's rows are replaced, and the label and version saved. A
-   * label for another role first empties every table; one for another
+   * label other than the replica's first empties every table; one for another
    * schema empties the replica and isn't applied.
    */
   applySnapshot(snapshot: ReplicaSnapshot): SnapshotResult {
@@ -538,15 +538,14 @@ export class Replica {
     // Before it was emptied it may have shown rows of any table, also of one that has none now.
     const changed = new Set(this.#label === null ? userTables(this.db) : []);
     this.#write(() => {
-      if (this.#label !== null && this.#label !== snapshot.schema) {
-        for (const table of userTables(this.db)) {
-          if (new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear()) changed.add(table);
-        }
+      // Without a label it may hold pages of a snapshot for another role that was cut off.
+      if (this.#label !== snapshot.schema) {
+        for (const table of userTables(this.db)) if (clearTable(this.db, table)) changed.add(table);
       }
       for (const incoming of snapshot.tables) {
         const writer = new TableWriter(this.#sqlite3, this.db, this.#shape(incoming.table));
         try {
-          if (writer.clear()) changed.add(incoming.table);
+          if (clearTable(this.db, incoming.table)) changed.add(incoming.table);
           if (writer.upsert(incoming)) changed.add(incoming.table);
         } finally {
           writer.finish();
@@ -797,7 +796,7 @@ export class Replica {
     this.rowChanges.emptied();
     this.#write(() => {
       this.undo.clear();
-      for (const table of userTables(this.db)) new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear();
+      for (const table of userTables(this.db)) clearTable(this.db, table);
       this.#saveHeader(null, null, { life: null, wholeAt: null });
       this.db.exec("DELETE FROM _scopes");
     });
