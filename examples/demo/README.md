@@ -47,14 +47,16 @@ pnpm dev:demo
 | Requests and messages to a board         | 2,000  | `MAX_ASKED`                    |
 | Cards and connections of a board         | 40, 20 | `MAX_CARDS`, `MAX_CONNECTIONS` |
 
-A change writes at most 8 rows, and a refused one at most 2
-([the test](../../test/workers/demo.workers.mjs)). A board that uses all of
-it writes about 7,000 rows, so 300 of them write 2.1 million a day and 64
-million a month. At Cloudflare's $1 for a million rows written (December
-2026; the first 50 million a month are in the paid plan) that is $64 if
-every limit is reached every day and nothing of the plan is left. One
-address can take all of a day's boards in an hour. Then nobody else can
-start one until midnight, UTC, and the cost stays the same.
+A change writes at most 8 rows, and a refused one at most 2 ([the
+test](../../test/workers/demo.workers.mjs)). Counting a request or a message
+writes one more, each time: a board forgets what it only remembers when it
+sleeps, after ten quiet seconds. A board that uses all of it, 500 changes and
+1,500 refused ones, writes about 9,000 rows, so 300 of them write 2.7 million
+a day and 81 million a month. At Cloudflare's $1 for a million rows written
+(December 2026; the first 50 million a month are in the paid plan) that is $81
+if every limit is reached every day and nothing of the plan is left. One
+address can take all of a day's boards in an hour. Then nobody else can start
+one until midnight, UTC, and the cost stays the same.
 
 ## What it keeps
 
