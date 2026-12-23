@@ -123,6 +123,8 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   readonly #tables: string[];
   readonly #schemaVersion: string;
   #tracked: Tracked | null = null;
+  /** While `roleOf` runs. */
+  #derivingRole = false;
   /** Something async was called in a transaction: what is left of it still runs, and must not write. */
   #straying = false;
   #name: string;
@@ -192,12 +194,18 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   }
 
   #withRole(caller: Caller) {
-    return syncCallerFor(this.#definition.sync, { db: this.#db, caller, objectName: this.#name });
+    this.#derivingRole = true;
+    try {
+      return syncCallerFor(this.#definition.sync, { db: this.#db, caller, objectName: this.#name });
+    } finally {
+      this.#derivingRole = false;
+    }
   }
 
   /** Stops a statement that writes where no device would hear of it. */
   #mayWrite(written: readonly string[]) {
     if (!written.length) return;
+    if (this.#derivingRole) throw new Error(`roleOf writes ${written.join(", ")}, but it only reads: it runs whenever rows are sent. Add a person in a mutation for \`anyone\``);
     if (this.#straying && !this.#tracked) throw new Error(`${written.join(", ")} written after the transaction was over: what runs in one can't be async`);
   }
 

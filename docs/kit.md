@@ -73,7 +73,8 @@ detail, and reaches you through [`report`](#the-durable-object).
 
 `roleOf` finds the caller's role in the object's own rows. Null means no
 access: their replica is deleted, and they may call nothing except a method for
-`anyone`.
+`anyone`. It only reads: one that writes throws, as no device would hear of the rows.
+Add a person in a method for `anyone`, like `claim`.
 
 <!-- excerpt: examples/excerpts/worker/kit-object.ts#roles -->
 ```ts

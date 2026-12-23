@@ -125,3 +125,21 @@ describe("a promise in a transaction", () => {
     });
   });
 });
+
+describe("a roleOf that writes", () => {
+  it("is refused, and says where the write belongs", async () => {
+    const { heard, report } = reports();
+    const kind = definition({
+      roleOf({ db, caller }) {
+        db.insert(members).values({ userId: caller.userId }).onConflictDoNothing().run();
+        return "member";
+      },
+    });
+    await within(syncObject(kind, { verify, report }), async ({ object, state, ask }) => {
+      expect(await object.snapshot(await tokenFor("bob"), "x")).toEqual({ ok: false, error: { code: "internal" } });
+      expect((await ask("bob", "add", { id: "a" })).ok).toBe(false);
+      expect(state.storage.sql.exec("SELECT user_id FROM members").toArray()).toEqual([]);
+      expect(heard[0]).toContain("roleOf writes members, but it only reads");
+    });
+  });
+});
