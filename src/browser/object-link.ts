@@ -1418,7 +1418,8 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     const replica = this.#replica;
     if (!holder || !replica || replica.generation !== holder.generation || this.#stopped || this.#closed) {
-      // No replica: deltas are dropped (the next holder syncs again).
+      // No replica: deltas are dropped (the next holder syncs again), and the tabs, which read from the object, hear of them.
+      if (!this.#handedOff && !this.#stopped && !this.#closed) for (const item of items) if (item.t === "delta") this.#noticeAlone(item);
       // An answer settles when there is no holder; one that is opening the replica confirms it there.
       // A refusal is held until a replica can record it: told now, the write would still be in the file, and go out again should this hub end first.
       // Only where replicas are in memory is it told at once, to a tab that waits, and the next opening leaves the write out.
@@ -1710,7 +1711,8 @@ export class ObjectLink<Caller> {
    * Tells the tabs of a commit the replica doesn't show yet, without a version,
    * so reads that went to the object ask again. While stalled, as they come:
    * the replica applies them once the holder answers. And for one the replica
-   * can't take, whose rows the next catch-up brings.
+   * can't take, or that came while no tab here holds it, whose rows the next
+   * catch-up brings.
    */
   #noticeAlone(delta: Extract<LinkServerMessage, { t: "delta" }>) {
     if (Array.isArray(delta.changed)) {
