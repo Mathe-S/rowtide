@@ -54,8 +54,11 @@ export class TokenSource {
     if (!force && newerThan === undefined && kept && kept.expiresAt !== null && kept.expiresAt - now() > this.#reuseWhileLeftMs)
       return Promise.resolve(kept.token);
     const fresh = force || newerThan !== undefined || !this.#clockSet;
-    this.#inFlight ??= this.#ask(fresh)
+    if (this.#inFlight) return this.#inFlight;
+    const asked: Promise<string | null> = this.#ask(fresh)
       .then((token) => {
+        // Forgotten meanwhile: only those who asked before hear it.
+        if (this.#inFlight !== asked) return token;
         if (token && fresh) {
           this.#clock.fresh?.(token, now());
           this.#clockSet = true;
@@ -64,13 +67,16 @@ export class TokenSource {
         return token;
       })
       .finally(() => {
-        this.#inFlight = null;
+        if (this.#inFlight === asked) this.#inFlight = null;
       });
-    return this.#inFlight;
+    this.#inFlight = asked;
+    return asked;
   }
 
+  /** Keeps no token, nor the answer to an ask still out: the next `get` asks anew. */
   forget() {
     this.#kept = null;
+    this.#inFlight = null;
   }
 }
 
