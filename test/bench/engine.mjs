@@ -84,6 +84,8 @@ function server(rows, { changed = 0, sockets = [], definition: its = definition 
     kind: "cards",
     objectName: () => "home",
     callerOf: ({ identity, role = "editor" }) => ({ identity, userId: identity, role }),
+    // One socket opens the object over and over here.
+    limits: { wholeAnswers: { burst: Infinity, everyMs: 1 } },
     isExpired: () => false,
     closeExpired: () => undefined,
     wireError: () => ({ code: "internal" }),
