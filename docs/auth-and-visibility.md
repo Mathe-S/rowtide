@@ -96,6 +96,10 @@ What you must do:
   Visibility rules filter only replicas, not your own routes.
 - Pass the verified identity as `caller` to `readReceipt` and
   `recordReceipt`.
+- Limit how many sockets one person opens, and how many requests an address
+  sends. Rowtide limits only what one socket may ask for: `sync` gets 20
+  answers in a row, then one every two seconds. A new socket starts over, and
+  the snapshot, catch-up and call routes have no limit. The kit has none either.
 - Return null from `HubApp.snapshotUrl` for any path a token must not go to.
   Use `sameOriginUrl`.
 - Carry the token in WebSocket subprotocols (`LinkWire.protocols`), never in

@@ -179,10 +179,22 @@ all of this holds:
   receipts with it ([more](./recovery.md#an-object-that-started-over)). The
   device sends the life as `life` in `mut`. A write without one passes.
 
+- **An ID has 1 to 200 characters** (`MAX_MUTATION_ID_LENGTH`).
+  `recordReceipt` refuses any other with `invalid_args`, and the write rolls
+  back with it. The kit refuses it before the method runs.
+
 Receipts are per caller. Pass the verified identity, so another person's
 write under the same ID is their own. Confirmed writes use the same receipts
 when the host sends a mutation ID with them, as the kit does. The kit sends such
 a write once more, under the same ID, when the answer is lost.
+
+The arguments need a check of their own: text cut in the middle of an emoji holds
+half a character, of which the object and a replica each store something else. A
+row with it in its key then never reaches a device. The kit replaces such halves
+with `\ufffd` in every string of the described arguments, on both sides. Without the
+kit, do the same in the code both sides run, with `toWellFormed()` on every
+string before the method sees it. A method that cuts text itself, with or without
+the kit, must do so on what it cut.
 
 A device learns that a write was committed in one of two ways:
 
@@ -208,10 +220,16 @@ A device learns that a write was committed in one of two ways:
 | `outcome` | What it says | In the replica |
 | --- | --- | --- |
 | `confirmed` | The server ran it: a delta's `applied` listed it, or the server answered it and the replica reached that version, or stopped first. | Its rows stay. |
-| `refused`, with `error` | It didn't run and won't. The server's error, or one of Rowtide's: `forbidden`, `unauthenticated` or `unavailable` for a write that was never sent, `cancelled`, `too_old_schema`, `too_large`. | Undone. |
+| `refused`, with `error` | The server refused it, or it was never sent. It didn't run, and nothing sends it again ([one exception](./limitations.md#waiting-writes)). The server's error, or one of Rowtide's: `forbidden`, `unauthenticated` or `unavailable` for a write that was never sent, `cancelled`, `too_old_schema`, `too_large`. | Undone. |
 | `expired` | It didn't run and won't: it was too old to send. | Undone. |
 | `kept` | Not over yet: this page stops, the write stays on the device, and a later page sends it. | Saved in the file. |
 | `unknown`, sometimes with `error` | It was sent, no answer came, and none can any more. It ran once or not at all. | Gone with the replica. |
+
+A refusal leaves no receipt. When a write went out on a socket that dropped, and
+again on the next one, the first copy can arrive after the second was refused. It
+is checked like any other, so it runs if it is allowed by then, say because the
+person got their role back in between. That takes a message delayed for longer than
+a reconnect.
 
 A refusal is told once the replica has recorded it. In the moment when one tab
 hands the replicas over to another, it waits for the next one; if the browser

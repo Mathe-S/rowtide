@@ -10,8 +10,12 @@ describe("requests", () => {
     expect(MAX_SYNC_ROW_IDS).toBe(5000);
     expect(parseSyncClientMessage({ ...sync, extra: "ignored" })).toEqual(sync);
     expect(parseSyncClientMessage({ ...rows, ids: [...rows.ids, "b"], extra: 3 })).toEqual(rows);
-    const id = "x".repeat(1000);
-    expect(parseSyncClientMessage({ ...rows, ids: Array(5000).fill(id) }).ids).toEqual([id]);
+    expect(parseSyncClientMessage({ ...rows, ids: Array(5000).fill("b") }).ids).toEqual(["b"]);
+  });
+
+  it("may ask for any row an object lists, however long its ID, of a table of any name", () => {
+    const any = { t: "rows", table: "order-items", ids: ["x".repeat(100_000), ""] };
+    expect(parseSyncClientMessage(any)).toEqual(any);
   });
 
   it.each([0, 1, 3, Number.MAX_SAFE_INTEGER])("leaves protocol %i for negotiation by the server", (protocol) => {
@@ -25,9 +29,9 @@ describe("requests", () => {
     [{ ...sync, schema: "v".repeat(201) }, "bad schema"],
     [{ ...sync, version: undefined }, "bad version"],
     [{ ...sync, version: Number.MAX_SAFE_INTEGER + 1 }, "bad version"],
-    [{ ...rows, table: "_changes" }, "bad table"],
+    [{ ...rows, table: 7 }, "bad table"],
     [{ ...rows, ids: Array(5001).fill("a") }, "bad ids"],
-    [{ ...rows, ids: ["x".repeat(1001)] }, "bad ids"],
+    [{ ...rows, ids: ["a", 7] }, "bad ids"],
     [{ t: "mut" }, "not a sync message"],
     [{ ...sync, protocol: 2 }, "bad sync number"],
     [{ ...sync, n: -1 }, "bad sync number"],

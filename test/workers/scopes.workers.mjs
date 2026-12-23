@@ -112,6 +112,14 @@ describe("following a part", () => {
     expect(JSON.stringify(sent[0])).not.toContain("theirs");
   });
 
+  it("sends a part the socket already has only as often as a whole catch-up", async () => {
+    const { sent } = await served(rules, [EDITOR], ({ receive, sockets: [ws] }) => {
+      for (let at = 0; at < 5; at++) receive(ws, follow("owner", READER));
+    }, { limits: { wholeAnswers: { burst: 3, everyMs: 60_000 } } });
+    // One for the sync before, none for the first time, and two more. Refused, the socket is no longer synced: the device asks again.
+    expect(sent[0].map(({ t, error }) => error?.code ?? t)).toEqual(["followed", "followed", "followed", "unavailable"]);
+  });
+
   it("refuses a scope it doesn't have, arguments that aren't its own, and a check that fails", async () => {
     const { sent } = await served(rules, [EDITOR], ({ receive, sockets: [ws] }) => {
       receive(ws, follow("month", "2026-12"));

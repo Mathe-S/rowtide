@@ -67,8 +67,22 @@ export const optional = <T>(field: Field<T>): Field<T | undefined> => ({
   check: (value, name) => (value === undefined || value === null ? undefined : field.check(value, name)),
 });
 
+/**
+ * Text cut in the middle of an emoji holds half a character, which is no text
+ * to SQLite: the object and a replica would each store something else, and a
+ * row with it in its key couldn't be found by its ID. Both get the
+ * replacement character instead.
+ */
+function wellFormed(value: Json): Json {
+  if (typeof value === "string") return value.replace(/[\ud800-\udfff]/gu, "\ufffd");
+  if (Array.isArray(value)) return value.map(wellFormed);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(Object.entries(value).map(([name, held]) => [wellFormed(name) as string, wellFormed(held)]));
+}
+
 /** Checks a call's arguments against their description, or refuses with `invalid_args`. An argument the description doesn't name is dropped. */
-export function parseArgs(input: ArgsInput, args: Json): unknown {
+export function parseArgs(input: ArgsInput, given: Json): unknown {
+  const args = wellFormed(given);
   if ("~standard" in input && typeof input["~standard"] === "object") {
     const result = (input as StandardSchema<unknown>)["~standard"].validate(args);
     if (result instanceof Promise) throw new Error("A method's arguments must be checked without waiting: use a schema with no async part");

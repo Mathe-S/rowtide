@@ -14,7 +14,7 @@ import {
 import { all, CATCH_UP_WINDOW_MS, notSent, SyncRefusal, tablesDependingOn } from "@rowtide/sync/core";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { defineSync, drizzleSql, syncCallerFor, visibility } from "../../src/drizzle/index.ts";
 import { cardsSchema, cardsSync } from "./definitions.mjs";
@@ -80,8 +80,26 @@ describe("visibility rules", () => {
         expect([asked("cards", ["n7", "n8", "N9", "gone"]), read < 40]).toEqual([["n7", "n8"], true]);
         expect([asked("card_comments", ["107", "0107", "x"]), read < 40]).toEqual([["107"], true]);
         expect([asked("card_tags", ['["n8","t7"]', '["n8","t8"]']), read < 40]).toEqual([['["n8","t7"]'], true]);
-        // What the key can't tell is still answered, by reading them all.
-        expect(asked("card_tags", ['["n8","t7"]', '["n8",null]', "not json"])).toEqual(['["n8","t7"]']);
+        // IDs no row can have: none is read for them, and the others are found as fast.
+        const impossible = ["not json", "7", "{}", '["n8"]', '["n8","t7","x"]', '["n8",null]', "[null,null]", '["n8",7]', "[1.5,2.5]", '["n8",["t7"]]', "[true,false]"];
+        expect([asked("card_tags", ['["n8","t7"]', ...impossible]), read < 40]).toEqual([['["n8","t7"]'], true]);
+        expect([asked("card_tags", impossible), read < 5]).toEqual([[], true]);
+      });
+    });
+
+    it("finds rows whose keys hold nulls, fractions and large numbers", async () => {
+      await object.inObject((state) => {
+        const { sql } = state.storage;
+        sql.exec("CREATE TABLE marks (place TEXT, at REAL, PRIMARY KEY (place, at))");
+        for (const [place, at] of [["a", 1], ["a", 0.1], ["a", 0.30000000000000004], ["a", null], [null, 2], ["b", 1e300], ["b", 2 ** 53]]) sql.exec("INSERT INTO marks VALUES (?, ?)", place, at);
+        const marks = sqliteTable("marks", { place: text("place"), at: real("at") }, (table) => [primaryKey({ columns: [table.place, table.at] })]);
+        const rules = defineSync({ marks }, { roles: ["reader"], roleOf: () => "reader", tables: { marks: visibility(marks, { roles: { reader: { rows: all } } }) } });
+        const source = { db: drizzle(state.storage, { schema: { marks } }), sql, rules, build: drizzleSql };
+        const read = (ids) => visibleRows(source, { identity: "x", userId: "x", role: "reader" }, "marks", { ids }).ids;
+        const every = read(undefined);
+        expect(every).toHaveLength(7);
+        expect(read(every)).toEqual(every);
+        for (const id of every) expect(read([id])).toEqual([id]);
       });
     });
 

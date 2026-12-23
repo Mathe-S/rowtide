@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { APPLIED_WINDOW_MS, RECEIPT_KEEP_MS, ranges, readReceipt, recordReceipt, split, writeTooOld } from "../src/cloudflare/index.ts";
-import { appliedReceipts } from "../src/cloudflare/receipts.ts";
+import { appliedReceipts, receiptsBetween } from "../src/cloudflare/receipts.ts";
+import { MAX_MUTATION_ID_LENGTH } from "../src/core/index.ts";
 
 // A Durable Object's `sql.exec` over an in-memory database.
 function storage() {
@@ -45,6 +46,12 @@ describe("mutation receipts", () => {
     expect(readReceipt(sql, "ada", "m1")).toEqual({ value: 1 });
   });
 
+  it("refuses an ID no device could ask about", () => {
+    const sql = storage();
+    for (const id of ["", "x".repeat(MAX_MUTATION_ID_LENGTH + 1)]) expect(() => recordReceipt(sql, "ada", id, 1, 1, NOW, DAY)).toThrow("invalid_args");
+    recordReceipt(sql, "ada", "x".repeat(MAX_MUTATION_ID_LENGTH), 1, 1, NOW, DAY);
+  });
+
   it("drops receipts past their keep time as new ones are recorded", () => {
     const sql = storage();
     recordReceipt(sql, "ada", "old", 1, 1, NOW - 2 * DAY, DAY);
@@ -65,6 +72,9 @@ describe("mutation receipts", () => {
     recordReceipt(sql, "ada", "long-ago", 1, 5, NOW - APPLIED_WINDOW_MS - 1, DAY);
     expect(appliedReceipts(sql, "ada", 2, 5, NOW)).toEqual(["first", "second"]);
     expect(appliedReceipts(sql, "bo", 2, 5, NOW)).toEqual(["theirs"]);
+    // Everyone's at once for the sockets of a commit, one person's for their device.
+    expect([...receiptsBetween(sql, 2, 5, NOW)]).toEqual([["ada", ["first", "second"]], ["bo", ["theirs"]]]);
+    expect([...receiptsBetween(sql, 2, 5, NOW, "bo")]).toEqual([["bo", ["theirs"]]]);
     // Past the window it is no longer named, and still answers a retry.
     expect(readReceipt(sql, "ada", "long-ago")).toEqual({ value: 1 });
   });

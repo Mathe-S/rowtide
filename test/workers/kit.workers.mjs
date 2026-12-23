@@ -41,6 +41,17 @@ describe("the methods", () => {
     expect(await runInDurableObject(objectOf(name, "kit"), (_instance, state) => state.storage.sql.exec("SELECT secret FROM items").one())).toEqual({ secret: null });
   });
 
+  it("write a row that devices get, though its key was cut in the middle of an emoji", async () => {
+    const name = fresh();
+    const owner = await openSocket(name, OWNER, "kit");
+    owner.send({ t: "sync", protocol: 1, schema: label("owner", kitDefinition), version: await versionOf(name, "kit") });
+    await drain(owner);
+    value(await ask(name, OWNER, "add", { id: "cat \ud83d", title: "x" }));
+    const [delta] = await drain(owner);
+    expect(delta.tables).toEqual([{ table: "items", upsert: { columns: ["id", "title", "secret"], ids: ["cat \ufffd"], rows: [["cat \ufffd", "x", null]] }, remove: [] }]);
+    owner.close();
+  });
+
   it("aren't found under a name every object has", async () => {
     for (const method of ["toString", "constructor", "__proto__", "nothing"]) expect((await ask(fresh(), OWNER, method)).error.code).toBe("unknown_method");
   });

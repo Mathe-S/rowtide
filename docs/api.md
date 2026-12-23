@@ -28,7 +28,7 @@ Rules, scopes, the schema version and the replica's side of methods. For both en
 
 **Kept:**
 `all`, `CATCH_UP_WINDOW_MS`, `Clock`, `compileVisibility`,
-`createReplicaRunner`, `Json`, `MAX_SCOPE_SIZE`, `MAX_SCOPES`,
+`createReplicaRunner`, `Json`, `MAX_MUTATION_ID_LENGTH`, `MAX_SCOPE_SIZE`, `MAX_SCOPES`,
 `MAX_SYNC_ROW_IDS`, `MigrateWrite`, `NotLocalReason`, `NotSent`, `notSent`,
 `on`, `OnDependency`, `own`, `OwnDependency`, `parseSyncClientMessage`,
 `ReplicaInboxItem`, `ReplicaMethods`, `ReplicaMigrations`, `ReplicaObject`,

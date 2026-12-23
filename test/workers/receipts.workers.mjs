@@ -67,6 +67,16 @@ describe("a write that fails", () => {
     expect(await cards()).toHaveLength(1);
   });
 
+  it("refuses an ID longer than a device may ask about, before anything runs", async () => {
+    const reader = await object.synced(READER, "reader");
+    const id = "w-".padEnd(201, "x");
+    reader.send({ t: "mut", id, method: "cards.add", args: { id: "a", body: "x" }, now: Date.now() });
+    expect((await reader.next("error", id)).error).toEqual({ code: "invalid_args" });
+    for (const other of [id, ""]) expect(await object.call(EDITOR, "cards.add", { id: "a", body: "x" }, other)).toEqual({ ok: false, error: { code: "invalid_args" } });
+    expect(await cards()).toEqual([]);
+    expect(await receipts()).toEqual([]);
+  });
+
   it("refuses before any write when the caller may not call the method", async () => {
     const before = await object.version();
     expect(await object.call("stranger", "cards.add", { id: "x", body: "dog" }, "w-refused")).toMatchObject({ ok: false, error: { code: "forbidden" } });

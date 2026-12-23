@@ -96,8 +96,16 @@ export const MAX_DELTA_SIZE = 256 * 1024;
 export const MAX_CATCH_UP_ROWS = 5_000;
 /** Changed parents (`on()`) beyond which a table is listed whole: `MAX_DELTA_ROWS`, or this share of a message's size. */
 const PARENTS_SHARE = 1 / 4;
+/** Whole answers a socket gets one after the other: far more than a device asks for, which waits longer after each that failed. */
+const WHOLE_ANSWERS = { burst: 20, everyMs: 2_000 };
 
-export type SyncLimits = { deltaRows: number; deltaSize: number; catchUpRows: number };
+/**
+ * `wholeAnswers`: how many answers that may read all a person sees (a `sync`,
+ * a `follow` of a part the socket has) one socket gets at once, `burst`, and
+ * then one more `everyMs` milliseconds. Past them it hears `unavailable`,
+ * with no row read, and its device tries again later.
+ */
+export type SyncLimits = { deltaRows: number; deltaSize: number; catchUpRows: number; wholeAnswers: { burst: number; everyMs: number } };
 
 /**
  * A synced socket's state, in its attachment: the version sent up to, the
@@ -215,8 +223,9 @@ type Pass = {
   changes: Map<string, Map<string, ChangedRows>>;
   scopes: Map<string, Map<string, Map<string, Set<string>>>>;
   counts: Map<number, LogCount[]>;
-  /** By span, the mutations each caller hears are in it. */
+  /** By span, the mutations each caller hears are in it: of everyone, or in a pass for one device of its person (`only`) alone. */
   receipts: Map<string, Map<string, string[]>>;
+  only?: string;
   /** For the roles that see whole tables, by the scopes held of those sent in parts: a table's changes, a delta's parts and a table's list, each read once. */
   shared: { changes: Map<string, SyncTableChanges | null>; parts: Map<string, SyncTableChanges[][]>; lists: Map<string, List> };
 };
@@ -230,7 +239,7 @@ type Parents = { named: Set<string>; hidden: boolean; hiddenOwn: boolean };
 type Among = { column: string; ids: readonly string[]; of: string };
 type LogCount = { version: number; n: number };
 
-const newPass = (): Pass => ({ callers: new Map(), changes: new Map(), scopes: new Map(), counts: new Map(), receipts: new Map(), shared: { changes: new Map(), parts: new Map(), lists: new Map() } });
+const newPass = (only?: string): Pass => ({ only, callers: new Map(), changes: new Map(), scopes: new Map(), counts: new Map(), receipts: new Map(), shared: { changes: new Map(), parts: new Map(), lists: new Map() } });
 
 export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   readonly #host: SocketSyncHost<Sql, D, C>;
@@ -247,11 +256,13 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   #own: Set<string> | null = null;
   /** Tables some rule depends on with `on()`. */
   #parents: Set<string> | null = null;
+  /** By socket ID, the whole answers it has left (`SyncLimits.wholeAnswers`) and when that was counted. An object that slept starts over: its sockets were quiet. */
+  readonly #left = new Map<string, { answers: number; at: number }>();
 
   constructor(host: SocketSyncHost<Sql, D, C>) {
     this.#host = host;
     this.#source = host.source;
-    this.#limits = { deltaRows: MAX_DELTA_ROWS, deltaSize: MAX_DELTA_SIZE, catchUpRows: MAX_CATCH_UP_ROWS, ...host.limits };
+    this.#limits = { deltaRows: MAX_DELTA_ROWS, deltaSize: MAX_DELTA_SIZE, catchUpRows: MAX_CATCH_UP_ROWS, wholeAnswers: WHOLE_ANSWERS, ...host.limits };
   }
 
   /** A device's `sync`, `rows`, `check`, `outcome`, `follow` or `unfollow`. */
@@ -360,6 +371,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   /** A closed socket. */
   forget(socketId: string) {
     this.#synced?.delete(socketId);
+    this.#left.delete(socketId);
   }
 
   /** After a wipe: every socket is closed and the version starts again. */
@@ -407,6 +419,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     if (message.protocol < MIN_SYNC_PROTOCOL) return peer.send({ t: "reload" });
     // A device newer than this object, during a deploy: it tries again later.
     if (message.protocol > SYNC_PROTOCOL) return peer.send({ t: "error", error: { code: "unavailable" } });
+    this.#spend(peer, attachment);
     const caller = this.#callerOf(attachment.caller);
     if (!caller) return this.#replace(peer, attachment, null);
     const { version } = syncState(this.#source.sql);
@@ -420,7 +433,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     }
     peer.scopes = scopesOf([...new Set((message.scopes ?? []).map(scopeKey))]);
     const tell = message.protocol >= 2 && typeof message.life !== "string" ? { life } : {};
-    this.#catchUp(peer, caller, message.version, new Set(this.#unloggedDependencies().keys()), newPass(), true, tell);
+    this.#catchUp(peer, caller, message.version, new Set(this.#unloggedDependencies().keys()), newPass(caller.identity), true, tell);
     if (peer.socket && (this.#host.checks ?? 0) > (this.#host.random ?? Math.random)()) this.#offerCheck(peer);
   }
 
@@ -438,8 +451,10 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const key = scopeKey({ scope, args });
     const before = peer.scopes;
     const others = before.keys.filter((held) => held !== key);
+    // Its rows go again, since the device asks for what it hasn't got: an answer without them would have it hold a part that lacks them.
+    if (others.length < before.keys.length) this.#spend(peer, attachment);
     if (others.length >= MAX_SCOPES) return refuse("too_large");
-    this.#catchUp(peer, caller, attachment.sync!.v, new Set(), newPass(), false);
+    this.#catchUp(peer, caller, attachment.sync!.v, new Set(), newPass(caller.identity), false);
     if (!this.#holdScopes(peer, scopesOf([...others, key]))) {
       peer.scopes = before;
       return refuse("too_large");
@@ -457,7 +472,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     if (!caller) return;
     const gone = new Set(refs.map(scopeKey));
     const dropped = peer.scopes.keys.filter((key) => gone.has(key)).map(scopeOf);
-    this.#catchUp(peer, caller, attachment.sync!.v, new Set(), newPass(), false);
+    this.#catchUp(peer, caller, attachment.sync!.v, new Set(), newPass(caller.identity), false);
     const left = scopesOf(peer.scopes.keys.filter((key) => !gone.has(key)));
     this.#holdScopes(peer, left);
     this.#sendUnit(peer, { t: "unfollowed", scopes: [...refs] }, this.#partTables(dropped, caller.role), (table) => ({
@@ -465,6 +480,17 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       upsert: { columns: [], ids: [], rows: [] },
       remove: idsOnlyIn(this.#source, caller, table, dropped, left.refs),
     }));
+  }
+
+  /** Counts a whole answer to a socket, or refuses it when it had too many. A request over HTTP is the host's to limit. */
+  #spend(peer: Peer<C>, { socketId }: SyncAttachment<C>) {
+    if (!peer.socket) return;
+    const { burst, everyMs } = this.#limits.wholeAnswers;
+    const now = Date.now();
+    const { answers, at } = this.#left.get(socketId) ?? { answers: burst, at: now };
+    const left = Math.min(burst, answers + Math.max(0, now - at) / everyMs);
+    this.#left.set(socketId, { answers: left < 1 ? left : left - 1, at: now });
+    if (left < 1) throw new SyncRefusal("unavailable");
   }
 
   /** The caller of a message only a synced socket sends, as their replica was built, or null when it was answered or needs no answer. */
@@ -529,7 +555,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     peer.store({ ...attachment, sync } satisfies SyncAttachment<C>);
     const caller = this.#callerOf(attachment.caller);
     if (!caller || caller.role !== sync.role) return this.#replace(peer, attachment, caller);
-    this.#catchUp(peer, caller, sync.v, new Set(), newPass(), false);
+    this.#catchUp(peer, caller, sync.v, new Set(), newPass(caller.identity), false);
     const { version } = syncState(this.#source.sql);
     const tables = [...heldTables(this.#source.rules, caller.role)].map((table) => {
       const { columns, ids, rows } = this.#read(caller, table, peer.scopes.refs);
@@ -544,7 +570,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const caller = this.#syncedCaller(peer, attachment);
     if (!caller) return;
     // Anything committed since this socket's last delta goes first, so the rows below match the device's version.
-    this.#catchUp(peer, caller, attachment.sync!.v, new Set(), newPass(), false);
+    this.#catchUp(peer, caller, attachment.sync!.v, new Set(), newPass(caller.identity), false);
     let found;
     try {
       found = this.#read(caller, message.table, peer.scopes.refs, message.ids);
@@ -684,7 +710,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       if (change) tables.push(change), told.set(table, change);
     }
     let receipts = pass.receipts.get(`${from}:${to}`);
-    if (!receipts) pass.receipts.set(`${from}:${to}`, (receipts = receiptsBetween(this.#source.sql, from, to, Date.now())));
+    if (!receipts) pass.receipts.set(`${from}:${to}`, (receipts = receiptsBetween(this.#source.sql, from, to, Date.now(), pass.only)));
     const applied = receipts.get(caller.identity) ?? [];
     const parts = (shared && pass.shared.parts.get(span)) || this.#split(tables);
     if (shared) pass.shared.parts.set(span, parts);
