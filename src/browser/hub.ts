@@ -233,6 +233,15 @@ export class SyncHub<Caller> {
 
   // ---- Tabs -------------------------------------------------------------------
 
+  /**
+   * Whether the tab belongs to the session: it speaks this build's messages, its
+   * page isn't over, and its person is the session's. No other tab is told what
+   * an object holds, or can read, write or clear there.
+   */
+  #ofSession(tab: Tab): boolean {
+    return tab.id !== null && !tab.ended && this.#session !== null && tab.person === this.#session.person;
+  }
+
   #onTab(tab: Tab, message: TabMessage, event: MessageEvent) {
     switch (message.t) {
       case "hello":
@@ -263,7 +272,7 @@ export class SyncHub<Caller> {
       case "call": {
         const link = this.#links.get(objectKeyOf(message.object));
         // A call posted before the session became another person's would run as them.
-        if (!link || tab.person !== this.#session?.person) return this.#post(tab, { t: "answer", id: message.id, error: "The object isn't open" });
+        if (!link || !this.#ofSession(tab)) return this.#post(tab, { t: "answer", id: message.id, error: "The object isn't open" });
         const work =
           message.op === "query"
             ? this.#caller().then((caller) => link.query(message.method, message.args, caller))
@@ -277,13 +286,15 @@ export class SyncHub<Caller> {
       }
       case "resend": {
         const link = this.#links.get(objectKeyOf(message.object));
-        if (link && tab.person === this.#session?.person) void this.#runWrite(() => this.#caller().then((caller) => link.resend(message.write, caller, tab.id)));
+        if (link && this.#ofSession(tab)) void this.#runWrite(() => this.#caller().then((caller) => link.resend(message.write, caller, tab.id)));
         return;
       }
       case "forget":
-        return this.#links.get(objectKeyOf(message.object))?.forgetUnanswered(message.ids);
+        if (this.#ofSession(tab)) this.#links.get(objectKeyOf(message.object))?.forgetUnanswered(message.ids);
+        return;
       case "late-clear":
-        return this.#links.get(objectKeyOf(message.object))?.clearLate(message.ids);
+        if (this.#ofSession(tab)) this.#links.get(objectKeyOf(message.object))?.clearLate(message.ids);
+        return;
       case "sign-out":
         return void this.#signOut(message.person).then((wiped) => this.#post(tab, { t: "signed-out", id: message.id, wiped }));
       case "live-open":
@@ -316,7 +327,7 @@ export class SyncHub<Caller> {
           },
         });
       case "wake":
-        if (!tab.ended) for (const key of tab.objects.keys()) this.#links.get(key)?.wake();
+        if (this.#ofSession(tab)) for (const key of tab.objects.keys()) this.#links.get(key)?.wake();
         return;
       case "bye":
         return this.#tabGone(tab);
@@ -354,10 +365,10 @@ export class SyncHub<Caller> {
     const key = objectKeyOf(spec);
     if (!tab.objects.has(key)) {
       tab.objects.set(key, spec);
-      if (this.#session && tab.person === this.#session.person && !tab.ended) this.#link(spec).want(tab.id!);
+      if (this.#ofSession(tab)) this.#link(spec).want(tab.id!);
     }
-    const link = this.#links.get(key);
-    const status: CopyStatus = link?.status ?? { phase: tab.ended === "reload" ? "reload" : "signed-out", version: null };
+    const link = this.#ofSession(tab) ? this.#links.get(key) : undefined;
+    const status: CopyStatus = link?.status ?? { phase: tab.id === null ? "waiting" : tab.ended === "reload" ? "reload" : "signed-out", version: null };
     this.#post(tab, { t: "status", object: key, status });
     if (link && (link.pending.size || link.lost)) this.#post(tab, { t: "writes", object: key, pending: link.pending.size, lost: link.lost });
     if (link?.late.length) this.#post(tab, { t: "late", object: key, outcomes: [...link.late] });
@@ -377,9 +388,8 @@ export class SyncHub<Caller> {
    * and the tab opens its own socket.
    */
   #liveOpen(tab: Tab, channel: number, key: string) {
-    const session = this.#session;
     const link = this.#links.get(key);
-    if (!tab.id || tab.ended || !session || tab.person !== session.person || !tab.objects.has(key) || !link || link.stopped) {
+    if (!tab.id || !this.#ofSession(tab) || !tab.objects.has(key) || !link || link.stopped) {
       return this.#post(tab, { t: "live-closed", channel, code: 1000, reason: "not carried" });
     }
     tab.live.set(channel, key);
@@ -685,7 +695,7 @@ export class SyncHub<Caller> {
       tell,
       hasTab: (id) => [...this.#tabs].some((tab) => tab.alive && tab.id === id),
       notify: (message) => {
-        for (const tab of this.#tabs) if (tab.objects.has(key) && !tab.ended) this.#post(tab, message);
+        for (const tab of this.#tabs) if (tab.objects.has(key) && this.#ofSession(tab)) this.#post(tab, message);
         if (message.t === "writes") this.#yieldWhenIdle();
       },
       wipeCopy: async (spec) => {
