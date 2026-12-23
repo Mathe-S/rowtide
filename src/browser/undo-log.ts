@@ -150,7 +150,9 @@ export class UndoLog {
       try {
         this.#db.exec({ sql: this.#undoSql(table, op), bind: op === "i" ? [pk] : [pk, old] });
         changed = this.#db.changes();
-      } catch {
+      } catch (error) {
+        // No memory, a failed disk or a full one: that says nothing about the row.
+        if ([7, 10, 13].includes(((error as { resultCode?: number }).resultCode ?? 0) & 0xff)) throw error;
         // A reinserted row that clashes with one there now.
         changed = 0;
       }

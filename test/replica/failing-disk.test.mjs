@@ -187,6 +187,33 @@ describe("a replica in use", () => {
     }
     expect(failed).toBeGreaterThan(10);
   }, 60_000);
+
+  it("takes a rebase too large for memory back whole, wherever the disk fails in it", async () => {
+    const replica = await visit();
+    const writes = new now.ReplicaWrites(replica);
+    writes.applySnapshot(runner, snapshot(3));
+    for (const id of ["w1", "w2"]) writes.write(runner, write(id, "items.add", { title: "tea ".repeat(20_000) }));
+    // SQLite writes to the disk before it commits: as writes are undone, and as they run again.
+    replica.db.exec("PRAGMA cache_size = 1");
+    const rebase = () => writes.drain(runner, [delta(3, 4, [["c", "bob", "jam", 0, 4]])]);
+    let after = 0;
+    for (let reached = failing(after); ; reached = failing(++after)) {
+      let error = null;
+      try {
+        rebase();
+      } catch (thrown) {
+        error = thrown;
+      }
+      const failed = reached();
+      disk.state.hook = null;
+      if (!failed) break;
+      // The runner keeps what a write threw to itself.
+      expect(`${after} ${error}`).toMatch(/SQLITE_IOERR|SQLite ended the transaction/);
+      expect([replica.version, writes.ids, waiting(replica), rows(replica).map(([id]) => id)]).toEqual([3, ["w1", "w2"], ["w1", "w2"], ["a", "b", "w1", "w2"]]);
+    }
+    expect(after).toBeGreaterThan(20);
+    expect([replica.version, rows(replica).map(([id]) => id)]).toEqual([4, ["a", "b", "c", "w1", "w2"]]);
+  });
 });
 
 describe("a worker killed at any write to the disk", () => {
