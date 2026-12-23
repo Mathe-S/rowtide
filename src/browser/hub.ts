@@ -347,8 +347,9 @@ export class SyncHub<Caller> {
     for (const person of message.wipes) this.#wipes.add(person);
     const mode: CopyMode = message.viewAs ? "memory" : "saved";
     const session = this.#session;
-    if (this.#reloading) tab.ended = "reload";
-    else if (!session) this.#startSession(message.person, mode);
+    // A page loaded since: the objects say again whether its code will do.
+    this.#reloading = false;
+    if (!session) this.#startSession(message.person, mode);
     else if (session.person !== message.person) {
       // The newest tab speaks for the browser's cookie: the earlier person signed out or switched.
       this.#endSession("replaced", true);
