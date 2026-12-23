@@ -100,12 +100,13 @@ caller's role now, and answers a different one with a snapshot.
 No migration ever runs over an existing replica. When a replica opens,
 the store reads its header. If the person, object or schema version
 differs from the one being opened, the replica is built again. The
-same goes for a file that can't be read or has a replica format this build
-can't upgrade. When only the schema version differs, the writes saved in it
-are put into the new replica
+same goes for a file that is damaged, that the disk failed to read three times
+in a row, or that has a replica format this build can't upgrade. When only the
+schema version differs, the writes saved in it are put into the new replica
 ([below](#writes-that-wait-across-a-deploy)), and the change happens in the same
 file and in one transaction: until it is whole, the old replica and its writes are
-there.
+there. A full disk, or a write to it that fails, deletes nothing: the replica
+stays as it was, and is opened again later.
 
 1. The device code's migrations run in order on an empty database, in one
    transaction. A statement containing `-- objects only` (`OBJECT_ONLY`) is

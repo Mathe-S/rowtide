@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as now from "../../src/browser/index.ts";
 import { savepoint, transaction } from "../../src/browser/transactions.ts";
 import { failingDisk } from "../support/failing-disk.mjs";
+import { browser as before } from "../support/previous.mjs";
 import { ANN, delta, loadSqlite, migrations, NOW, runner, snapshot } from "../support/todo-list.mjs";
 
 // What a disk that fails under SQLite, or a worker killed at any moment, leaves of a replica and of the writes that wait in it.
@@ -35,6 +36,16 @@ async function visit(build = now, input = {}) {
   return (await storeOf(build)).openReplica({ ...OPEN, ...input });
 }
 
+/** A visit that left two waiting writes. */
+async function leftBehind(build = now) {
+  const replica = await visit(build);
+  replica.applySnapshot(snapshot(3));
+  const writes = new build.ReplicaWrites(replica);
+  writes.write(runner, write("w1"));
+  writes.write(runner, write("w2"));
+  leave();
+}
+
 /** The `after`th write to the disk fails, and `times` in all. Returns whether it came to that. */
 function failing(after, times = 1) {
   let count = 0;
@@ -61,6 +72,57 @@ describe("a transaction the disk fails in", () => {
     }
     expect(db.selectValues("SELECT x FROM t")).toEqual([3]);
     db.close();
+  });
+});
+
+describe("a replica that opens as the disk fails", () => {
+  /** For each write to the disk that opening makes: what the next visit finds when it and the `times - 1` after it failed. */
+  async function eachWrite(input, times) {
+    const saved = disk.copy();
+    for (let after = 0; ; after++) {
+      disk.state.files = new Map([...saved].map(([path, bytes]) => [path, bytes.slice()]));
+      await storeOf();
+      const reached = failing(after, times);
+      await store.openReplica({ ...OPEN, ...input }).catch(() => null);
+      const failed = reached();
+      disk.state.hook = null;
+      expect([after, waiting(await visit(now, input))]).toEqual([after, ["w1", "w2"]]);
+      leave();
+      if (!failed) return after;
+    }
+  }
+
+  for (const [what, times] of [["once", 1], ["from then on", Infinity]]) {
+    it(`keeps the writes that wait in a file of the release before, when it fails ${what}`, async () => {
+      await leftBehind(before);
+      expect(await eachWrite({}, times)).toBeGreaterThan(3);
+    });
+
+    it(`keeps the writes that wait in a file of another schema, when it fails ${what}`, async () => {
+      await leftBehind();
+      expect(await eachWrite({ schemaVersion: "v2" }, times)).toBeGreaterThan(3);
+    });
+  }
+
+  it("is kept however often it can't be upgraded, or the disk gives no more files", async () => {
+    await leftBehind(before);
+    const { open } = files;
+    const full = (db) => {
+      const exec = db.exec.bind(db);
+      db.exec = (...args) => {
+        if (/^\s*(CREATE|ALTER|DROP)/.test(String(args[0]?.sql ?? args[0]))) throw new sqlite3.SQLite3Error(sqlite3.capi.SQLITE_FULL, "database or disk is full");
+        return exec(...args);
+      };
+      return db;
+    };
+    for (const failed of [async (path) => full(await open(path)), () => Promise.reject(new DOMException("No more room", "QuotaExceededError"))]) {
+      await storeOf();
+      files.open = failed;
+      for (let turn = 0; turn < 5; turn++) await expect(store.openReplica(OPEN)).rejects.toThrow(/full|room/);
+      files.open = open;
+      leave();
+    }
+    expect(waiting(await visit())).toEqual(["w1", "w2"]);
   });
 });
 
@@ -125,4 +187,24 @@ describe("a replica in use", () => {
     }
     expect(failed).toBeGreaterThan(10);
   }, 60_000);
+});
+
+describe("a worker killed at any write to the disk", () => {
+  it("leaves the writes that waited, before and after an upgrade, a new schema and a snapshot", async () => {
+    await leftBehind(before);
+    const cuts = [];
+    disk.state.hook = () => void cuts.push(disk.copy());
+    const replica = await visit(now, { schemaVersion: "v2" });
+    const writes = new now.ReplicaWrites(replica);
+    writes.replace(runner, [], { adopt: true });
+    writes.applySnapshot(runner, { ...snapshot(4), schema: "v2:member" });
+    disk.state.hook = null;
+    leave();
+    expect(cuts.length).toBeGreaterThan(10);
+    for (const [at, cut] of cuts.entries()) {
+      disk.state.files = cut;
+      expect([at, waiting(await visit(now, { schemaVersion: "v2" }))]).toEqual([at, ["w1", "w2"]]);
+      leave();
+    }
+  });
 });

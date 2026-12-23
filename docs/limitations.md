@@ -44,7 +44,8 @@ not kept:
 - when they don't fit a new schema and `migrateWrite` says so: they are
   refused with `too_old_schema`;
 - when the replica is deleted: sign-out, another person signing in, access
-  lost, or the browser evicting its files;
+  lost, the browser evicting its files, or a file that is damaged or that the
+  disk failed to read three times in a row;
 - when a page of an older version of Rowtide opens the replica, as after a
   rollback from 0.3 to 0.2: it rebuilds it without them;
 - when the object was wiped while they waited: they are refused with

@@ -23,16 +23,16 @@ beforeEach(async () => {
 afterEach(() => store?.close());
 
 /** The next visit, with one build's code. */
-async function visit(build, schemaVersion = "v1") {
+async function visit(build, schemaVersion = "v1", its = migrations) {
   store?.close();
   store = await build.ReplicaStore.open({ mode: "saved", files: disk.files, sqlite3 }, CONFIG);
   let created;
-  const replica = await store.openReplica({ ...OPEN, schemaVersion, afterOpen: (_, opened) => (created = opened.created) });
+  const replica = await store.openReplica({ ...OPEN, schemaVersion, migrations: its, afterOpen: (_, opened) => (created = opened.created) });
   return { replica, writes: new build.ReplicaWrites(replica), created: () => created };
 }
 
-async function leftBehind() {
-  const { replica, writes } = await visit(before);
+async function leftBehind(its = migrations) {
+  const { replica, writes } = await visit(before, "v1", its);
   replica.applySnapshot(snapshot(3));
   writes.write(runner, write("w1", "tea"));
   writes.write(runner, { ...write("w2", "salt"), clockOffset: 40 });
@@ -102,6 +102,26 @@ describe("a replica the release before left", () => {
     await expect(visit(now)).rejects.toThrow("disk I/O error");
     const { replica } = await visit(now);
     expect([titles(replica), replica.savedWrites.all().length]).toEqual([["milk", "eggs", "tea", "salt"], 2]);
+  });
+
+  it("is upgraded though the migrations left a view of a table that is gone", async () => {
+    const withView = {
+      journal: { entries: [...migrations.journal.entries, { idx: 1, tag: "0001_view" }] },
+      migrations: { ...migrations.migrations, m0001: "CREATE VIEW open_jobs AS SELECT * FROM _jobs" },
+    };
+    await leftBehind(withView);
+    const { replica, created } = await visit(now, "v1", withView);
+    expect([created(), titles(replica), replica.savedWrites.all().length]).toEqual([false, ["milk", "eggs", "tea", "salt"], 2]);
+  });
+
+  it("is built again with its writes when SQLite can't upgrade it", async () => {
+    await leftBehind();
+    const { replica: held } = await visit(before);
+    held.db.exec("CREATE TABLE _scopes (another TEXT)");
+    const { replica, writes, created } = await visit(now);
+    expect([created(), replica.version, titles(replica)]).toEqual([true, null, []]);
+    const { writes: taken, ended } = writes.replace(runner, [], { adopt: true });
+    expect([taken.map(({ id, schemaVersion }) => [id, schemaVersion]), ended.length]).toEqual([[["w1", "v1"], ["w2", "v1"]], 1]);
   });
 
   it("is built again by that release after a rollback, without the writes that waited", async () => {

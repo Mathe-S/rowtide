@@ -152,21 +152,19 @@ export function labelSchemaVersion(label: string): string {
 /** Brings a replica of an earlier layout up to this one, in one transaction; other layouts are left as they are. */
 export function upgradeReplica(sqlite3: SqliteCalls, db: Database) {
   const format = Number(db.selectValue("PRAGMA user_version"));
-  const addCaller = () => {
-    db.exec("ALTER TABLE _replica ADD COLUMN caller TEXT");
-    db.exec("ALTER TABLE _replica ADD COLUMN caller_at INTEGER");
-  };
   if (format === REPLICA_FORMAT && !db.selectValue("SELECT 1 FROM pragma_table_info('_replica') WHERE name = 'caller'"))
     return transaction(sqlite3, db, () => {
       db.exec("ALTER TABLE _pending ADD COLUMN sent INTEGER");
-      addCaller();
+      db.exec("ALTER TABLE _replica ADD COLUMN caller TEXT");
+      db.exec("ALTER TABLE _replica ADD COLUMN caller_at INTEGER");
     });
   if (!UPGRADABLE_FORMATS.includes(format)) return;
   transaction(sqlite3, db, () => {
-    db.exec("ALTER TABLE _copy RENAME TO _replica");
-    db.exec("ALTER TABLE _replica ADD COLUMN life TEXT");
-    db.exec("ALTER TABLE _replica ADD COLUMN whole_at INTEGER");
-    addCaller();
+    // Not renamed: SQLite then checks every view of the host's, and one of a table that is gone would stop it.
+    const kept = "id, person, object, schema_version, label, version, created_at, used_at";
+    db.exec(HEADER_TABLE);
+    db.exec(`INSERT INTO _replica (${kept}) SELECT ${kept} FROM _copy`);
+    db.exec("DROP TABLE _copy");
     db.exec(SCOPES_TABLE);
     installSavedWrites(db);
     // The writes waiting in it ran over tables of its schema version.
@@ -228,11 +226,16 @@ export class ReplicaMigrationError extends Error {
  * (`undo-log.ts`), then the header. Migrations run only here: a replica built
  * by other code is built again, never migrated.
  *
+ * `carry` puts in the writes that waited in a file it takes the place of.
+ *
  * A statement marked `OBJECT_ONLY` writes to a table only objects have (a
  * job in `_jobs`, say) and is left out here.
  */
-export function createReplica(sqlite3: SqliteCalls, db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations) {
-  transaction(sqlite3, db, () => buildReplica(db, header, migrations));
+export function createReplica(sqlite3: SqliteCalls, db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations, carry: () => void) {
+  transaction(sqlite3, db, () => {
+    buildReplica(db, header, migrations);
+    carry();
+  });
 }
 
 type NewReplicaHeader = Omit<ReplicaHeader, "label" | "version" | "life" | "wholeAt" | "usedAt">;
