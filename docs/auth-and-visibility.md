@@ -433,7 +433,9 @@ asks the hub's holder to delete the files. Without an answer from a holder it
 removes the pool's folder itself, which deletes everyone's replicas. It
 resolves `"holder"`, `"folder"` or `"later"`; with `"later"`, the next hub
 that gets a holder finishes the wipe from the record. Without `localStorage`
-there is no record, so nothing finishes it.
+there is no record, so nothing finishes it. Tabs of
+[another build](./recovery.md#two-builds-open-at-once) are told, and their
+session ends as well.
 
 The hub also deletes the person's replicas when your token source returns
 null, and when a tab or token for another person appears. With no holder at

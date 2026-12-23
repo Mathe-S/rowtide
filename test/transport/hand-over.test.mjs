@@ -696,6 +696,20 @@ describe("tabs of two builds", () => {
     await close();
   });
 
+  it("ends the person's session in both builds when they sign out in the one without the replicas", async () => {
+    const { build, open, close } = scene();
+    const a = open(build(), 1_000);
+    await ready(a);
+    const b = open(build(), 2_000);
+    await ready(b);
+    await waiting(a);
+    await a.sync.signOut();
+    await until(() => expect(b.sync.state).toMatchObject({ status: "ended", ended: "signed-out" }));
+    expect((await b.replica.query("cards.mine", {})).local).toBe(false);
+    await until(() => expect(f.disk.disk.size).toBe(0));
+    await close();
+  });
+
   it("returns the replicas when the newer build's tab closes", async () => {
     const { build, open, close } = scene();
     const a = open(build(), 1_000);

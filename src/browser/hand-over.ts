@@ -18,8 +18,13 @@ import { Backoff } from "./backoff.js";
  *   again itself, and no tab lets go for an earlier page, so two builds
  *   don't take the replicas from each other in turn.
  *
+ * - **Signing out.** The build that has the replicas may not be the one the
+ *   person signs out in, so a sign-out is told over the channel too: a tab of
+ *   another hub passes it on to its hub.
+ *
  * Tabs of other builds read these messages: a field can be added, but none
- * renamed or given another meaning. A build without this module never
+ * renamed or given another meaning, and a tab ignores a message it doesn't
+ * know. A build without this module never
  * answers, and the asking tab reads from the object until those tabs close.
  */
 
@@ -31,6 +36,9 @@ type Ask = {
   openedAt: number;
 };
 
+/** The person signed out in a tab of `hub`. */
+type SignedOut = { t: "sign-out"; hub: string | null; person: string };
+
 export type HandOverOptions = {
   /** The same in every build, as the holder lock it is named after. */
   channel: string;
@@ -40,6 +48,8 @@ export type HandOverOptions = {
   hub(): string | null;
   /** A later page of another build is there and should have the replicas. */
   onAsked(): void;
+  /** This person signed out in a tab of another hub. */
+  onSignOut(person: string): void;
 };
 
 /** The channel for a holder lock: derived, so builds that share the lock share it too. */
@@ -48,6 +58,11 @@ export const handOverChannel = (holderLock: string) => `${holderLock}:hand-over`
 const isAsk = (data: unknown): data is Ask => {
   const ask = data as Partial<Ask> | null;
   return typeof ask === "object" && ask !== null && ask.t === "hand-over" && typeof ask.hub === "string" && typeof ask.openedAt === "number";
+};
+
+const isSignOut = (data: unknown): data is SignedOut => {
+  const told = data as Partial<SignedOut> | null;
+  return typeof told === "object" && told !== null && told.t === "sign-out" && typeof told.person === "string";
 };
 
 export class HandOver {
@@ -86,6 +101,11 @@ export class HandOver {
     if (this.#announcing) this.announce();
   }
 
+  /** The person signs out here: the hubs of other builds end their sessions too. */
+  signOut(person: string) {
+    this.#channel?.postMessage({ t: "sign-out", hub: this.#options.hub(), person } satisfies SignedOut);
+  }
+
   close() {
     this.waiting = false;
     this.#announcing = false;
@@ -111,6 +131,10 @@ export class HandOver {
 
   #heard(data: unknown) {
     const hub = this.#options.hub();
+    if (isSignOut(data)) {
+      if (!hub || data.hub !== hub) this.#options.onSignOut(data.person);
+      return;
+    }
     if (!isAsk(data) || !hub || data.hub === hub || data.openedAt <= this.#options.openedAt) return;
     this.#passed = true;
     if (this.#timer) clearTimeout(this.#timer);

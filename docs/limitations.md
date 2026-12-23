@@ -100,6 +100,10 @@ methods must be right then, or refuse
 - `DeviceSync.signOut()` deletes the person's replicas. A sign-out that
   can't finish at once is finished by the next hub with a holder. Another
   person signing in on the device deletes them too.
+- While a tab of a build before 0.3.0-alpha.1 has the replicas, a sign-out in
+  a newer build's tab doesn't reach it: it shows them until it is closed or
+  its token source returns null. The same goes for a sign-out from a page
+  where sync doesn't run.
 - Browsers may evict the private file system's data, and WebKit refuses it
   in a private window. Rowtide then builds the replica again from a snapshot,
   or keeps it in memory and reports `saved: false` with a `fallback` reason.

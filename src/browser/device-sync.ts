@@ -581,6 +581,7 @@ class TabSync implements DeviceSync {
 
   async signOut(): Promise<"holder" | "folder" | "later"> {
     this.#signedOut = true;
+    this.#handOver?.signOut(this.#options.person);
     const result = await this.#app.signOuts.signOutReplicas(this.#options.person, this.#port);
     await this.stop();
     return result;
@@ -723,6 +724,8 @@ class TabSync implements DeviceSync {
       openedAt: this.#options.openedAt ?? performance.timeOrigin,
       hub: () => this.#hubLock,
       onAsked: () => this.#letGo(),
+      // The hub's answer to it goes to no one: the tab that signs out asks its own.
+      onSignOut: (person) => void this.#send({ t: "sign-out", id: 0, person }),
     });
     this.#handOver.announce();
     this.#watchHandOver();
