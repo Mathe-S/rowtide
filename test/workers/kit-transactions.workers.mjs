@@ -14,15 +14,16 @@ let made = 0;
 const lists = sqliteTable("lists", { id: textColumn("id").primaryKey() });
 const lines = sqliteTable("lines", { id: textColumn("id").primaryKey(), listId: textColumn("list_id") });
 const members = sqliteTable("members", { userId: textColumn("user_id").primaryKey() });
+const MIGRATIONS = [
+  { tag: "0", sql: "CREATE TABLE lists (id TEXT PRIMARY KEY NOT NULL)" },
+  { tag: "1", sql: "CREATE TABLE lines (id TEXT PRIMARY KEY NOT NULL, list_id TEXT REFERENCES lists(id) ON DELETE CASCADE)" },
+  { tag: "2", sql: "CREATE TABLE members (user_id TEXT PRIMARY KEY NOT NULL)" },
+];
 const definition = (more = {}) =>
   defineObject({
     kind: "plain",
     schema: { lists, lines, members },
-    migrations: [
-      { tag: "0", sql: "CREATE TABLE lists (id TEXT PRIMARY KEY NOT NULL)" },
-      { tag: "1", sql: "CREATE TABLE lines (id TEXT PRIMARY KEY NOT NULL, list_id TEXT REFERENCES lists(id) ON DELETE CASCADE)" },
-      { tag: "2", sql: "CREATE TABLE members (user_id TEXT PRIMARY KEY NOT NULL)" },
-    ],
+    migrations: MIGRATIONS,
     roles: ["member"],
     roleOf: () => "member",
     visibility: { lists: { member: all }, lines: notSent("counted by the server"), members: { member: all } },
@@ -141,6 +142,11 @@ describe("the tables a write names", () => {
   it("have those a cascade reached, with a change log or without", async () => {
     expect(await changedBy(definition(), "drop")).toEqual(["lines", "lists"]);
     expect(await changedBy(definition({ visibility: { lists: { member: all }, lines: { member: all }, members: { member: all } } }), "drop")).toEqual(["lines", "lists"]);
+  });
+
+  it("have one that a trigger wrote, though it has no change log", async () => {
+    const trigger = { tag: "3", sql: "CREATE TRIGGER counted AFTER INSERT ON members BEGIN INSERT INTO lines (id) VALUES (NEW.user_id); END" };
+    expect(await changedBy(definition({ migrations: [...MIGRATIONS, trigger] }), "join")).toEqual(["lines", "members"]);
   });
 
   it("have no other", async () => {

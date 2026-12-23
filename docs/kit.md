@@ -643,8 +643,7 @@ stopped, also when the person is given access afterwards. Call
 - **The kit reads each statement's text** to learn which tables it touches, raw SQL
   included. It can't see through a view or a trigger: name the tables themselves.
   A write names the tables its foreign keys reached (`ON DELETE CASCADE` and the like)
-  too. One that a trigger of yours wrote is named only when it is in the change log,
-  so not when it is `notSent`.
+  too, and those that a trigger of yours writes.
 - **A method, `guard` and `write` can't be async.** They run in a transaction, which
   doesn't wait.
 - **A migration can't rebuild a table that others point at** with `ON DELETE CASCADE`,

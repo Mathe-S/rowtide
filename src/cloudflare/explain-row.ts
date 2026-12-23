@@ -1,4 +1,4 @@
-import { all, type Json, type ScopeRef, type SyncCaller } from "../core/index.js";
+import { all, isScope, type Json, type ScopeRef, type SyncCaller } from "../core/index.js";
 import { syncState } from "./change-log.js";
 import { asks, meets, visibleRows, type SyncSource } from "./visible-rows.js";
 
@@ -77,6 +77,9 @@ export function explainRow<Sql, Db extends AnyDb<Sql>>(
   const columns: RowExplanation["columns"] = [];
   const asked: { scope: string; args: Json; has: boolean }[] = [];
 
+  // A part the object doesn't give holds no row, as when a device asks for it.
+  const parts = scopes?.filter((ref) => isScope(rules.scopes, ref));
+
   const why = rules.notSent?.get(table);
   const run = (): boolean => {
     if (!check("sent", rule !== undefined, "", why === undefined ? `${table} has no visibility rule` : `${table} is never sent: ${why}`) || !rule) return false;
@@ -84,7 +87,7 @@ export function explainRow<Sql, Db extends AnyDb<Sql>>(
     const role = rule.roles.get(caller.role);
     if (!check("entry", role !== undefined, `The rule for ${table} has an entry for ${caller.role}`, `The rule for ${table} has no entry for ${caller.role}`) || !role) return false;
     const sent = new Set(role.columns);
-    for (const { name } of storage.exec<{ name: string }>("SELECT name FROM pragma_table_info(?)", table).toArray())
+    for (const { name } of storage.exec<{ name: string }>("SELECT name FROM pragma_table_xinfo(?)", table).toArray())
       columns.push({ name, sent: !sent.has(name) ? "no" : role.masked.has(name) ? "masked" : "value" });
     const admits = asks(build, rule, caller, db)!;
     if (!check("exists", meets(source, rule, id), "The row is there", `${table} has no row ${id}`)) return false;
@@ -95,7 +98,7 @@ export function explainRow<Sql, Db extends AnyDb<Sql>>(
     if (admits.history !== null && !check("history", meets(source, rule, id, admits.history), "It isn't history", "It is history, which stays on the server")) return false;
     if (!rule.parts || !scopes) return true;
     for (const { scope, args } of scopes) {
-      const part = rules.scopes?.get(scope)?.args(args) ? rule.parts.get(scope)?.(args, db) : undefined;
+      const part = isScope(rules.scopes, { scope, args }) ? rule.parts.get(scope)?.(args, db) : undefined;
       asked.push({ scope, args, has: part !== undefined && meets(source, rule, id, part) });
     }
     const having = asked.filter(({ has }) => has).map(({ scope }) => scope);
@@ -104,7 +107,7 @@ export function explainRow<Sql, Db extends AnyDb<Sql>>(
   run();
 
   // What is sent decides; the checks say why.
-  const sees = rule !== undefined && visibleRows(source, caller, table, { ids: [id], parts: scopes ?? "every" }).ids.length > 0;
+  const sees = rule !== undefined && visibleRows(source, caller, table, { ids: [id], parts: parts ?? "every" }).ids.length > 0;
   const stoppedBy = checks.find(({ passed }) => !passed)?.check ?? null;
   if (sees !== (stoppedBy === null)) throw new Error(`The checks of ${table} say otherwise than what is sent`);
   const masked = columns.filter(({ sent }) => sent === "masked").map(({ name }) => name);

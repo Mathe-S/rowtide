@@ -67,7 +67,7 @@ Each carries the `n` of the socket's last `sync`.
 | --- | --- | --- |
 | `snapshot` | `path`, `schema` | Fetch a snapshot at `path`, then `sync` again. |
 | `delta` | `from`, `to`, `tables`, `applied`, `changed?`, `life?` | Per table, rows to upsert as they are now and IDs to remove. `applied`: the person's own writes in the range. `changed`: what the commit wrote, for the host's own queries. |
-| `visible` | `version`, `table`, `rows`, `part?`, `among?` | The IDs of the rows the person may hold, each with the version of its last write. |
+| `visible` | `version`, `table`, `rows`, `part?`, `among?` | The IDs of the rows the person may hold, each with the version of its last write, or one past the list's own for a row to fetch again whatever the device holds. |
 | `outcome` | `id`, `ran` | Whether there is a receipt for that write of the person's. |
 | `followed` | `scope`, `args`, and `version`, `tables`, `part?` or `refused` | The answer to `follow`: the rows of the part, as a delta has them, or why not (`invalid_args`, `too_large`). |
 | `unfollowed` | `scopes`, `version`, `tables`, `part?` | The answer to `unfollow`: under `remove`, the rows no other part of the device has. |
@@ -179,7 +179,7 @@ with `_`: no rule may name them.
 | Table | Columns | What |
 | --- | --- | --- |
 | `_sync_version` | `id`, `v`, `at`, `pruned` | One row: the version, when it rose, and the version through which the log is pruned. It starts at the time in milliseconds. |
-| `_changes` | `version`, `tbl`, `row_id`, `deleted`, `at`, `scope`, `old_scope` | The change log, written by triggers: one entry per row and version, with whose the row is and was. |
+| `_changes` | `version`, `tbl`, `row_id`, `deleted`, `at`, `scope`, `old_scope` | The change log, written by triggers: one entry per row and version, with whose the row is and was. Half a millisecond on `at` is a note of the triggers' own. |
 | `_mutations` | `caller`, `id`, `value`, `at`, `version` | Receipts of writes that ran. |
 | `_sync_meta` | `key`, `value` | `life`: a random name made with the tables. New in 0.3; made at the next start of an object that has none. |
 

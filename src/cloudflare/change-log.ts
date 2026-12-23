@@ -61,8 +61,8 @@ export const triggerName = (table: string, operation: Operation) => `${TRIGGER_P
 
 /**
  * The three triggers of one ruled table. An update that changes the key also
- * logs the old key as deleted. A row written twice in one version costs one
- * entry; its last write decides `deleted`.
+ * logs the old key as deleted. A row written many times in one version costs one
+ * entry; what is there at the end decides `deleted`.
  *
  * With a `scope` column, each entry also holds the row's scope at the end of
  * the version (`scope`; a deleted row's last) and, when it differs, at the
@@ -70,30 +70,56 @@ export const triggerName = (table: string, operation: Operation) => `${TRIGGER_P
  * people who could have held the row before and after. Same-scope writes
  * write nothing more; a moved row costs no extra entry. Without a scope
  * column both stay NULL.
+ *
+ * A trigger of the host's that writes the row again may run before these, as
+ * SQLite runs triggers in no order it promises (today the one made last goes
+ * first). The write inside is then logged ahead of the one that set it off.
+ * So an entry's end is read from the row itself, and its start moves back
+ * when a write turns out to be the earlier one:
+ *
+ * - The row isn't as the entry says: this write came after it. The start stays.
+ * - It is: this write is logged late. If it led to where the entry starts, the
+ *   entry starts where this write did.
+ * - The first write logged inside another one doesn't begin where an entry
+ *   from before both ends. The one around it, logged late, is no start then:
+ *   half a millisecond on `at` says so, which nothing else reads.
  */
 export function triggerStatements(table: string, key: readonly string[], scope: string | null = null): Map<string, string> {
-  const scopeOf = (prefix: "NEW." | "OLD.") => (scope ? `CAST(${prefix}${quote(scope)} AS TEXT)` : "NULL");
+  type Row = "NEW." | "OLD.";
+  const scopeOf = (row: Row) => (scope ? `CAST(${row}${quote(scope)} AS TEXT)` : "NULL");
   const sameKey = `${rowIdSql(key, "OLD.")} IS ${rowIdSql(key, "NEW.")}`;
-  // On a second write in the version, the start scope stays the first write's.
-  const merge = `ON CONFLICT DO UPDATE SET deleted = excluded.deleted,
-      old_scope = CASE WHEN coalesce(old_scope, scope) IS excluded.scope THEN NULL ELSE coalesce(old_scope, scope) END,
-      scope = excluded.scope
-    WHERE deleted <> excluded.deleted OR scope IS NOT excluded.scope;`;
-  const log = (prefix: "NEW." | "OLD.", deleted: 0 | 1, oldScope: string, when = "") =>
-    `INSERT INTO _changes (version, tbl, row_id, deleted, at, scope, old_scope) SELECT v, ${literal(table)}, ${rowIdSql(key, prefix)}, ${deleted}, at, ${scopeOf(prefix)}, ${oldScope} FROM _sync_version WHERE id = 1${when}
-    ${merge}`;
-  const created = scope ? "''" : "NULL";
-  const movedFrom = scope
-    ? `CASE WHEN NOT (${sameKey}) THEN '' WHEN ${scopeOf("OLD.")} IS NOT ${scopeOf("NEW.")} THEN coalesce(${scopeOf("OLD.")}, '') END`
-    : "NULL";
+  /** `was`, `is`: whose the row was before this write and is after, `''` for no one's. */
+  const merge = (was: string, is: string) => {
+    if (!scope) return "ON CONFLICT DO UPDATE SET deleted = excluded.deleted WHERE deleted <> excluded.deleted;";
+    const later = "(deleted <> excluded.deleted OR (excluded.deleted = 0 AND scope IS NOT excluded.scope))";
+    const start = "coalesce(old_scope, scope, '')";
+    const open = "typeof(at) = 'integer'";
+    const earlier = `(${open} AND NOT ${later} AND ${is} = ${start} AND ${was} <> ${is})`;
+    const inside = `(${open} AND NOT ${earlier} AND (${later} OR ${was} <> ${is}) AND ${was} <> CASE WHEN deleted THEN '' ELSE coalesce(scope, '') END)`;
+    const begins = `CASE WHEN ${earlier} THEN ${was} ELSE ${start} END`;
+    return `ON CONFLICT DO UPDATE SET deleted = excluded.deleted, scope = excluded.scope,
+      old_scope = CASE WHEN ${begins} IS excluded.scope THEN NULL ELSE ${begins} END,
+      at = CASE WHEN ${inside} THEN at + 0.5 ELSE at END
+    WHERE ${later} OR ${earlier} OR ${inside};`;
+  };
+  const log = (row: Row, was: string, is: string, when = "") => {
+    const there = `(SELECT 1 AS here, ${scope ? `CAST(${quote(scope)} AS TEXT)` : "NULL"} AS scope FROM ${quote(table)} WHERE ${key.map((column) => `${quote(column)} IS ${row}${quote(column)}`).join(" AND ")} LIMIT 1)`;
+    const now = `CASE WHEN there.here THEN there.scope ELSE ${scopeOf(row)} END`;
+    return `INSERT INTO _changes (version, tbl, row_id, deleted, at, scope, old_scope)
+    SELECT v, ${literal(table)}, ${rowIdSql(key, row)}, there.here IS NULL, at, ${scope ? now : "NULL"}, ${scope ? `CASE WHEN ${was} IS ${now} THEN NULL ELSE ${was} END` : "NULL"}
+    FROM _sync_version LEFT JOIN ${there} AS there ON true WHERE id = 1${when}
+    ${merge(was, is)}`;
+  };
+  const no = "''";
+  const [old, now] = [`coalesce(${scopeOf("OLD.")}, '')`, `coalesce(${scopeOf("NEW.")}, '')`];
   const on = (operation: string) => `AFTER ${operation.toUpperCase()} ON ${quote(table)}`;
   return new Map([
-    [triggerName(table, "insert"), `CREATE TRIGGER ${quote(triggerName(table, "insert"))} ${on("insert")} BEGIN\n  ${log("NEW.", 0, created)}\nEND`],
+    [triggerName(table, "insert"), `CREATE TRIGGER ${quote(triggerName(table, "insert"))} ${on("insert")} BEGIN\n  ${log("NEW.", no, now)}\nEND`],
     [
       triggerName(table, "update"),
-      `CREATE TRIGGER ${quote(triggerName(table, "update"))} ${on("update")} BEGIN\n  ${log("NEW.", 0, movedFrom)}\n  ${log("OLD.", 1, "NULL", ` AND NOT (${sameKey})`)}\nEND`,
+      `CREATE TRIGGER ${quote(triggerName(table, "update"))} ${on("update")} BEGIN\n  ${log("NEW.", `CASE WHEN ${sameKey} THEN ${old} ELSE '' END`, now)}\n  ${log("OLD.", old, no, ` AND NOT (${sameKey})`)}\nEND`,
     ],
-    [triggerName(table, "delete"), `CREATE TRIGGER ${quote(triggerName(table, "delete"))} ${on("delete")} BEGIN\n  ${log("OLD.", 1, "NULL")}\nEND`],
+    [triggerName(table, "delete"), `CREATE TRIGGER ${quote(triggerName(table, "delete"))} ${on("delete")} BEGIN\n  ${log("OLD.", old, no)}\nEND`],
   ]);
 }
 
@@ -177,11 +203,19 @@ export function changedRows(sql: SqlStorage, fromVersion: number, toVersion = sy
 }
 
 /**
+ * An ID as `changedScopes` holds it. A scope column may compare without case
+ * or trailing spaces (`COLLATE NOCASE`, `RTRIM`), so a row of `Ann` is sent to
+ * `ann` too, who must hear that it left. Every column is taken so: at worst a
+ * person hears the ID of a row of someone whose ID differs only in that.
+ */
+export const personKey = (id: string) => id.replace(/ +$/, "").replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+
+/**
  * Who could have held each row changed after `fromVersion` up to
  * `toVersion`, per table and row: the row's scope at the start of each of
  * its versions, and at the end of each it outlived. A row created and
  * deleted, or moved through someone, within one version names no one for
- * it. Rows of tables without a scope are left out.
+ * it. Rows of tables without a scope are left out. Look someone up by their `personKey`.
  */
 export function changedScopes(sql: SqlStorage, fromVersion: number, toVersion: number): Map<string, Map<string, Set<string>>> {
   const scopes = new Map<string, Map<string, Set<string>>>();
@@ -194,8 +228,8 @@ export function changedScopes(sql: SqlStorage, fromVersion: number, toVersion: n
     const rows = scopes.get(entry.tbl) ?? new Map<string, Set<string>>();
     const people = rows.get(entry.row_id) ?? new Set<string>();
     const start = entry.old_scope ?? entry.scope;
-    if (start) people.add(start);
-    if (entry.deleted === 0 && entry.scope) people.add(entry.scope);
+    if (start) people.add(personKey(start));
+    if (entry.deleted === 0 && entry.scope) people.add(personKey(entry.scope));
     rows.set(entry.row_id, people);
     scopes.set(entry.tbl, rows);
   }
@@ -280,38 +314,51 @@ function reconcileTriggerNames(storage: DurableObjectStorage, rules: LoggedRules
   return { created, dropped };
 }
 
+/** What a trigger's text writes: the names after the words that write, however they are quoted. */
+const TRIGGER_WRITE = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s*("(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|[^\s"'`[(;]+)/gi;
+const COMMENT = /("(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\])|--[^\n]*|\/\*[\s\S]*?\*\//g;
+
+function writtenBy(trigger: string): string[] {
+  const text = trigger.replace(COMMENT, (_all, quoted?: string) => quoted ?? " ");
+  return [...text.matchAll(TRIGGER_WRITE)].map(([, name = ""]) => (/^["'`]/.test(name) ? name.slice(1, -1).replaceAll(name[0]! + name[0]!, name[0]!) : name.startsWith("[") ? name.slice(1, -1) : name));
+}
+
 /**
- * Tables whose writes can write a ruled table: the ruled tables and, through
- * foreign keys with `CASCADE`, `SET NULL` or `SET DEFAULT`, their parents,
- * transitively.
+ * Tables whose writes can write a ruled table: the ruled tables, those that a
+ * trigger on them has write one, and, through foreign keys with `CASCADE`,
+ * `SET NULL` or `SET DEFAULT`, their parents, transitively. Names are as the
+ * database has them, and compared without case, as SQLite does.
  */
 export function tablesReachingRules(sql: SqlStorage, ruled: Iterable<string>): Set<string> {
   const reaching = new Set(ruled);
   if (reaching.size === 0) return reaching;
   // The runtime's own tables (`_cf_KV`, `_cf_METADATA`, made by the alarm and KV APIs) refuse pragmas with SQLITE_AUTH.
   const tables = sql
-    .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'")
+    .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'")
     .toArray()
     .map((row) => row.name);
-  const parentsOf = new Map<string, Set<string>>();
+  /** By a table in lower case, those whose writes write it. */
+  const writersOf = new Map<string, Set<string>>();
+  const known = new Map(tables.map((name) => [name.toLowerCase(), name]));
+  const writes = (writer: string, written: string) => {
+    const writers = writersOf.get(written.toLowerCase()) ?? new Set<string>();
+    writersOf.set(written.toLowerCase(), writers.add(known.get(writer.toLowerCase()) ?? writer));
+  };
   for (const child of tables) {
     const keys = sql
       .exec<{ table: string; on_update: string; on_delete: string }>('SELECT "table", on_update, on_delete FROM pragma_foreign_key_list(?)', child)
       .toArray();
-    const writes = (action: string) => ["CASCADE", "SET NULL", "SET DEFAULT"].includes(action.toUpperCase());
-    for (const key of keys) {
-      if (!writes(key.on_update) && !writes(key.on_delete)) continue;
-      const parents = parentsOf.get(child) ?? new Set<string>();
-      parents.add(key.table);
-      parentsOf.set(child, parents);
-    }
+    const acts = (action: string) => ["CASCADE", "SET NULL", "SET DEFAULT"].includes(action.toUpperCase());
+    for (const key of keys) if (acts(key.on_update) || acts(key.on_delete)) writes(key.table, child);
   }
+  const triggers = sql.exec<{ tbl_name: string; sql: string }>("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, ?) <> ?", TRIGGER_PREFIX.length, TRIGGER_PREFIX);
+  for (const trigger of triggers) for (const table of writtenBy(trigger.sql)) writes(trigger.tbl_name, table);
   const queue = [...reaching];
   while (queue.length) {
-    for (const parent of parentsOf.get(queue.pop()!) ?? []) {
-      if (reaching.has(parent)) continue;
-      reaching.add(parent);
-      queue.push(parent);
+    for (const writer of writersOf.get(queue.pop()!.toLowerCase()) ?? []) {
+      if (reaching.has(writer)) continue;
+      reaching.add(writer);
+      queue.push(writer);
     }
   }
   return reaching;
@@ -326,7 +373,8 @@ const UNREAD_WRITE = /^\s*with\b[\s\S]*\b(?:insert|update|delete|replace)\b/i;
  * could read it, `reaching` the result of `tablesReachingRules`.
  */
 export function writesRuledTable(reaching: ReadonlySet<string>, write: string | null, statement: string): boolean {
-  return write ? reaching.has(write) : UNREAD_WRITE.test(statement);
+  if (!write) return UNREAD_WRITE.test(statement);
+  return reaching.has(write) || [...reaching].some((table) => table.toLowerCase() === write.toLowerCase());
 }
 
 /** When the next prune should run after one bounded run, or null when the log is empty. */

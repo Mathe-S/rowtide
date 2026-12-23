@@ -5,6 +5,7 @@ import {
   pruneChanges,
   raiseVersion,
   reconcileTriggers,
+  snapshotLines,
   syncState,
   tablesReachingRules,
   visibleIds,
@@ -12,12 +13,12 @@ import {
   writesRuledTable,
 } from "@rowtide/sync/cloudflare";
 import { all, CATCH_UP_WINDOW_MS, notSent, SyncRefusal, tablesDependingOn } from "@rowtide/sync/core";
-import { eq } from "drizzle-orm";
+import { eq, sql as statement } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { defineSync, drizzleSql, syncCallerFor, visibility } from "../../src/drizzle/index.ts";
-import { cardsSchema, cardsSync } from "./definitions.mjs";
+import { cardComments, cards, cardsSchema, cardsSync, cardTags, roleOf } from "./definitions.mjs";
 import { call, EDITOR, inObject, objectOf, OTHER, READER, seedCards, testObject } from "./support.mjs";
 
 /**
@@ -162,6 +163,42 @@ describe("visibility rules", () => {
         });
         expect(refused).toBe("invalid_args");
       }
+    });
+  });
+
+  describe("a condition written as SQL with an OR", () => {
+    // Card a is READER's and c OTHER's: each half admits one of them.
+    const either = () => statement`${cards.body} = 'dog' OR ${cards.body} = 'house'`;
+    const rulesOf = (rule, scopes) =>
+      defineSync(cardsSchema, {
+        roles: ["editor", "reader"],
+        roleOf,
+        tables: { members: notSent("test"), notes: notSent("test"), cards: visibility(cards, { scope: { column: cards.owner, is: "identity" }, ...rule }), cardTags: visibility(cardTags, { roles: {} }), cardComments: visibility(cardComments, { roles: {} }) },
+        scopes,
+      });
+    const reading = (rules, read) =>
+      object.inObject((state) => read({ db: drizzle(state.storage, { schema: cardsSchema }), sql: state.storage.sql, rules, build: drizzleSql }, { ...callerOf(READER), role: "reader" }));
+
+    it("leaves a scoped role its own rows, history on the server and a part its rows", async () => {
+      expect(await reading(rulesOf({ roles: { reader: { rows: either, scoped: true } } }), (source, caller) => visibleRows(source, caller, "cards").ids)).toEqual(["a"]);
+      const history = () => statement`${cards.owner} = ${OTHER} OR ${cards.archived} = 1`;
+      expect(await reading(rulesOf({ roles: { reader: { rows: either } }, history }), (source, caller) => visibleRows(source, caller, "cards").ids)).toEqual(["a"]);
+      const scopes = { owner: { args: () => true, tables: { cards: (who) => statement`${cards.owner} = ${who} OR ${cards.owner} = 'nobody'` } } };
+      expect(await reading(rulesOf({ roles: { reader: { rows: either } } }, scopes), (source, caller) => visibleRows(source, caller, "cards", { parts: [{ scope: "owner", args: OTHER }] }).ids)).toEqual(["c"]);
+    });
+
+    it("ends its snapshot, each row once", async () => {
+      const ids = await reading(rulesOf({ roles: { reader: { rows: either } } }), (source, caller) => {
+        source.sql.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 700) INSERT INTO cards (id, owner, body) SELECT 'n' || i, 'x', 'dog' FROM n");
+        const found = [];
+        for (const line of snapshotLines(source, { caller: () => caller, schemaVersion: () => "1.x" })) {
+          if (line.t === "rows") found.push(...line.ids);
+          if (found.length > 2_000) break;
+        }
+        return found;
+      });
+      expect(ids).toHaveLength(702);
+      expect(new Set(ids).size).toBe(702);
     });
   });
 
@@ -399,6 +436,19 @@ describe("the change log", () => {
         tags: ["card_tags", "cards"],
         comments: ["card_comments", "cards"],
         writes: [true, false, true, false],
+      });
+    });
+
+    it("names those whose triggers write one, and parents however a foreign key spells them", async () => {
+      await object.inObject(({ storage: { sql } }) => {
+        sql.exec(`CREATE TABLE "of""all" (id TEXT PRIMARY KEY)`);
+        sql.exec(`CREATE TRIGGER counted AFTER INSERT ON "of""all" BEGIN /* INSERT INTO nothing */ INSERT INTO Notes VALUES ('1', 'update members', 'y'); END`);
+        sql.exec("CREATE TRIGGER noted AFTER INSERT ON notes BEGIN SELECT * FROM members; UPDATE OR IGNORE [Cards] SET body = NEW.body WHERE id = 'a'; END");
+        sql.exec("CREATE TABLE folders (id TEXT PRIMARY KEY); CREATE TABLE files (id TEXT PRIMARY KEY, folder TEXT REFERENCES Folders(id) ON DELETE CASCADE)");
+        expect([...tablesReachingRules(sql, ["cards"])].sort()).toEqual(["cards", "notes", 'of"all']);
+        const files = tablesReachingRules(sql, ["files"]);
+        expect([...files].sort()).toEqual(["files", "folders"]);
+        expect(writesRuledTable(files, "Folders", "DELETE FROM Folders")).toBe(true);
       });
     });
 

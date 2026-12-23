@@ -21,10 +21,10 @@ import {
   type VisibleMessage,
   type WireError,
 } from "../core/index.js";
-import { changedRows, changedScopes, countChangedRows, logReaches, syncState, tablesReachingRules, type ChangedRows } from "./change-log.js";
+import { changedRows, changedScopes, countChangedRows, logReaches, personKey, syncState, tablesReachingRules, type ChangedRows } from "./change-log.js";
 import { readReceipt, receiptsBetween } from "./receipts.js";
 import { objectLife } from "./sync-tables.js";
-import { idsOnlyIn, seesWholeTable, visibleIds, visibleRows, type Parts, type SyncSource, type VisibleIds } from "./visible-rows.js";
+import { idsOnlyIn, masksRead, seesWholeTable, visibleIds, visibleRows, type Parts, type SyncSource, type VisibleIds } from "./visible-rows.js";
 
 /**
  * Replicas over the live socket: `sync` and `rows` from a device, and the
@@ -614,7 +614,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const counts = logReaches(sql, from) ? this.#counts(from, version, pass) : null;
     const long = onSync && counts !== null && counts.reduce((total, count) => total + count.n, 0) > this.#limits.catchUpRows;
     if (!counts || (long && countChangedRows(sql, from, version) > this.#limits.catchUpRows)) {
-      for (const table of held) this.#sendList(peer, caller, table, pass);
+      for (const table of held) this.#sendList(peer, caller, table, pass, { again: this.#masksRead(caller, table) });
       // After the lists: a device that has nothing to ask for learns from it that this was all.
       peer.send({ t: "delta", from: version, to: version, tables: [], applied: [], ...last });
       return this.#keep(peer, { v: version, role: caller.role });
@@ -638,8 +638,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const dependent = new Set(tablesDependingOn(rules, written, mine));
     for (const table of held) {
       const among = !reconcile.has(table) && dependent.has(table) && peer.p >= 2 ? this.#narrowed(caller, table, written, mine, parents) : null;
-      if (among) for (const part of among) this.#sendList(peer, caller, table, pass, part);
-      else if (reconcile.has(table) || dependent.has(table)) this.#sendList(peer, caller, table, pass);
+      if (among) for (const part of among) this.#sendList(peer, caller, table, pass, { among: part, again: this.#masksRead(caller, table, new Set([part.of])) });
+      else if (reconcile.has(table) || dependent.has(table)) this.#sendList(peer, caller, table, pass, { again: this.#masksRead(caller, table, written, mine) });
     }
     this.#keep(peer, { v: version, role: caller.role });
   }
@@ -692,7 +692,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       const gone = [...deleted, ...written.filter((id) => !shown.has(id))];
       let remove: string[] = [];
       if (role.scoped && rule.scope) {
-        const me = caller[rule.scope.is];
+        const me = personKey(caller[rule.scope.is]);
         const scopes = gone.length ? this.#scopes(from, to, pass).get(table) : undefined;
         remove = gone.filter((id) => scopes?.get(id)?.has(me) === true);
       } else if (role.rows === all) {
@@ -743,7 +743,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       if (heard.has(id)) found.named.add(id);
       else {
         found.hidden = true;
-        if (!scope || this.#scopes(from, to, pass).get(table)?.get(id)?.has(caller[scope.is])) found.hiddenOwn = true;
+        if (!scope || this.#scopes(from, to, pass).get(table)?.get(id)?.has(personKey(caller[scope.is]))) found.hiddenOwn = true;
       }
     }
   }
@@ -781,13 +781,20 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     return found;
   }
 
-  /** Sends a table's visible rows by ID and version, all of them or those `among` some parents, in as many messages as they need. */
-  #sendList(peer: Peer<C>, caller: SyncCaller, table: string, pass: Pass, among?: Among) {
+  /** Whether a mask of the caller's role reads a table the rule depends on and that was `written` (by default any may have been; `mine`: as in `tablesDependingOn`): its rows are then sent again. */
+  #masksRead(caller: SyncCaller, table: string, written?: ReadonlySet<string>, mine?: ReadonlySet<string>): boolean {
+    const rule = this.#source.rules.tables.get(table)!;
+    const counts = rule.dependsOn.filter((dependency) => (!written || written.has(dependency)) && (!mine || !rule.ownDependsOn.has(dependency) || mine.has(dependency)));
+    return masksRead(this.#source, rule, caller.role, counts);
+  }
+
+  /** Sends a table's visible rows by ID and version, all of them or those `among` some parents, in as many messages as they need. `again`: the device is to ask for each. */
+  #sendList(peer: Peer<C>, caller: SyncCaller, table: string, pass: Pass, { among, again }: { among?: Among; again: boolean }) {
     const whole = !among && seesWholeTable(this.#source.rules.tables.get(table)!, caller.role);
     const key = `${caller.role}\n${table}\n${peer.scopes.text}`;
     let list: List | undefined = whole ? pass.shared.lists.get(key) : undefined;
     if (!list) {
-      const { version, rows } = visibleIds(this.#source, caller, table, { among, parts: peer.scopes.refs });
+      const { version, rows } = visibleIds(this.#source, caller, table, { among, parts: peer.scopes.refs, again });
       list = { version, rows };
       this.counters.rowsRead += rows.length;
       if (whole) pass.shared.lists.set(key, list);
@@ -822,7 +829,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const scope = this.#source.rules.tables.get(table)?.scope;
     // Not scoped (the compiler refuses that for an own() dependency): every caller's rows may have changed.
     if (!scope) return true;
-    const me = caller[scope.is];
+    const me = personKey(caller[scope.is]);
     for (const people of this.#scopes(from, to, pass).get(table)?.values() ?? []) if (people.has(me)) return true;
     return false;
   }
@@ -994,7 +1001,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
    * Tables rules depend on that have no rule, so no change log: a catch-up
    * can't tell whether they changed and always sends `visible` for their
    * dependents. Each comes with the tables whose writes can write it
-   * (itself, and its parents through cascading foreign keys).
+   * (itself, its parents through cascading foreign keys, and those whose
+   * triggers write it).
    */
   #unloggedDependencies(): Map<string, Set<string>> {
     if (!this.#unlogged) {
@@ -1014,9 +1022,9 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const dependencies = this.#unloggedDependencies();
     const written = new Set<string>();
     if (dependencies.size === 0) return written;
-    const tables = new Set([...writes.values()].map((write) => write.table));
+    const tables = new Set([...writes.values()].map((write) => write.table.toLowerCase()));
     for (const [dependency, reaching] of dependencies) {
-      if ([...reaching].some((table) => tables.has(table))) written.add(dependency);
+      if ([...reaching].some((table) => tables.has(table.toLowerCase()))) written.add(dependency);
     }
     return written;
   }

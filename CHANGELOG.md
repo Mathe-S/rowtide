@@ -142,6 +142,18 @@ to 11.
     stays owed until a holder can open them.
   - The guides now say that a person needs one `identity`, whichever way they signed in
     ([why](docs/auth-and-visibility.md#the-trust-model)).
+  - *Rules.* **A rule written as raw SQL with an `OR` could send other people's rows**, or
+    `history` rows, and a paged snapshot might never end. Conditions are now bracketed.
+    Without this version, put brackets around such a condition yourself.
+  - **A row given to someone else could stay on the first person's device** when a trigger
+    of yours, such as one that sets `updated_at`, wrote the row again.
+  - A mask that reads another table now reaches devices when that table is written, if
+    `dependsOn` names it. The masked rows are fetched again, and `on()` limits which
+    ([what it costs](docs/auth-and-visibility.md#masks-that-read-another-table)).
+  - A removal is named when the scope column ignores case or trailing spaces (`NOCASE`,
+    `RTRIM`).
+  - `tablesReachingRules` follows your triggers, and foreign keys that spell a table in
+    other letters.
   - *The protocol.* A row whose ID is over 1,000 characters or empty, or whose table has
     an unusual name, no longer keeps a device syncing for ever.
   - A device whose `sync` keeps failing waits longer each time, also when part of the

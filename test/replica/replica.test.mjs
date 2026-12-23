@@ -412,6 +412,20 @@ describe("visible", () => {
     expect(rowsOf(replica.db, "cards").map(([id]) => id)).toEqual(["b"]);
   });
 
+  it("asks again for a held row listed at a version past the list's own, and is whole once it came", () => {
+    replica.applyDelta(delta(10, 11, []));
+    const list = visible(11, "cards", [
+      ["a", 12],
+      ["b", 3],
+    ]);
+    expect(applied(replica.applyVisible(list)).rows).toEqual([{ t: "rows", table: "cards", ids: ["a"] }]);
+    expect(replica.savedVersion).toBe(10);
+    applied(replica.applyDelta(delta(11, 11, [upsert("cards", READER_CARD_COLUMNS, [["a", "mia", "hidden", 0]])])));
+    expect(replica.pending).toBe(0);
+    applied(replica.applyDelta(delta(11, 12, [])));
+    expect(replica.savedVersion).toBe(11);
+  });
+
   it("holds the saved version until every asked row has come, across reopening", async () => {
     replica.applyDelta(delta(10, 11, []));
     replica.applyDelta(delta(11, 12, []));
