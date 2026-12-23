@@ -169,12 +169,30 @@ describe("a watched query", () => {
     watchCopy(driven.source, (answer) => seen.push(answer));
     await driven.answer(local(5));
     driven.change("cards");
-    // A new holder reopened the copy at its saved version.
+    // The copy syncs again from its saved version.
     await driven.answer(local(4));
     expect(seen).toEqual([local(5)]);
     driven.status();
     await driven.answer(local(5, "again"));
     expect(seen).toEqual([local(5), local(5, "again")]);
+  });
+
+  it("gives another opening's answer though its version trails, and none that is older in the same one", async () => {
+    const driven = drivenSource();
+    const seen = [];
+    watchCopy(driven.source, (answer) => seen.push(answer.value));
+    await driven.answer(local(5, "shown"));
+    driven.change("cards");
+    // It syncs again from its saved version.
+    await driven.answer(local(4, "older"));
+    expect(seen).toEqual(["shown"]);
+    driven.status();
+    // A new holder says the saved version, of a file with every row that was shown.
+    await driven.answer({ ...local(4, "with a new write"), opening: 1 });
+    expect(seen).toEqual(["shown", "with a new write"]);
+    driven.change("cards");
+    await driven.answer({ ...local(3, "older"), opening: 1 });
+    expect(seen).toHaveLength(2);
   });
 
   it("tries again after not ready on any change or status, and not after the code decided", async () => {

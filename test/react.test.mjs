@@ -223,6 +223,9 @@ describe("the hooks in a tab", () => {
     expect(last()).toEqual(local(["milk"], 5));
     await act(() => handle.watches[0].listener(local(["milk", "tea"], 6)));
     expect(last().value).toEqual(["milk", "tea"]);
+    // Another opening of the replica counts from its saved version.
+    await act(() => handle.watches[0].listener({ ...local(["milk", "tea", "jam"], 5), opening: 1 }));
+    expect(last().value).toEqual(["milk", "tea", "jam"]);
     // The replica stops answering: the caller asks the server.
     await act(() => handle.watches[0].listener({ local: false, reason: "unavailable" }));
     expect(last()).toEqual({ local: false, reason: "unavailable" });

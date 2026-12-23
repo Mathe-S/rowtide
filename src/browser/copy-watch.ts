@@ -8,9 +8,11 @@ import type { CopyAnswer } from "./messages.js";
  *
  * - **Coalesced.** One run at a time; notices during a run make one more
  *   run after it, however many came.
- * - **Never backwards.** A local answer older than one already given (a new
- *   holder reopens a copy at its saved version, which trails what was
- *   shown) is held back; the next notice or status change runs it again.
+ * - **Never backwards.** A local answer older than one already given (a copy
+ *   that syncs again goes back to its saved version) is held back; the next
+ *   notice or status change runs it again. Only within one opening of the
+ *   copy: a new holder says the saved version, which trails, of a file that
+ *   has the rows that were shown.
  * - **Not local.** After `not-ready` or `unavailable`, any notice or status
  *   change runs it again.
  * - **Stalled.** A copy marked stalled runs it again even after a local
@@ -41,8 +43,9 @@ export function watchCopy(source: WatchSource, listener: (answer: CopyAnswer) =>
   let running = false;
   let again = false;
   let last: CopyAnswer | null = null;
-  /** The newest version given, and whether a run was held back for being older. */
+  /** The newest version given of one opening of the copy, and whether a run was held back for being older. */
   let shown = -Infinity;
+  let opening: number | undefined;
   let heldBack = false;
 
   const pump = async () => {
@@ -62,12 +65,12 @@ export function watchCopy(source: WatchSource, listener: (answer: CopyAnswer) =>
           answer = { local: false, reason: "unavailable" };
         }
         if (stopped) return;
-        if (answer.local && answer.version < shown) {
+        if (answer.local && answer.version < shown && answer.opening === opening) {
           heldBack = true;
           continue;
         }
         heldBack = false;
-        if (answer.local) shown = answer.version;
+        if (answer.local) [shown, opening] = [answer.version, answer.opening];
         last = answer;
         listener(answer);
       } while (again && !stopped);

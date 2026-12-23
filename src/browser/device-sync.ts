@@ -262,6 +262,8 @@ class TabSync implements DeviceSync {
   readonly #started = Date.now();
   #port: MessagePort | null = null;
   #hubState: HubState | null = null;
+  /** Rises each time the copies this tab reads close: what answers next has opened them anew (`CopyAnswer.opening`). */
+  #opening = 0;
   #shared = true;
   #holding = false;
   /** Starts or joins the shared worker, again when it died. */
@@ -357,7 +359,10 @@ class TabSync implements DeviceSync {
       watch: (method, args, listener) =>
         watchCopy(
           {
-            run: () => this.#query(held, method, args),
+            run: async () => {
+              const answer = await this.#query(held, method, args);
+              return answer.local && this.#opening ? { ...answer, opening: this.#opening } : answer;
+            },
             onChange: (onTables) => {
               const changed = (change: CopyChange) => onTables(change.tables);
               held.changeListeners.add(changed);
@@ -631,6 +636,7 @@ class TabSync implements DeviceSync {
 
   /** What the old hub was asked gets no answer, and it carried this tab's live channels: callers and clients go on without it. */
   #forgetHub(reason: string) {
+    this.#opening++;
     const calls = [...this.#calls.values()];
     this.#calls.clear();
     for (const call of calls) call.reject(new Error(reason));
@@ -945,6 +951,7 @@ class TabSync implements DeviceSync {
       void this.#hold.stop();
       this.#hold = null;
     }
+    if (this.#state.status === "ready" && status !== "ready") this.#opening++;
     this.#state = next;
     this.#watchHandOver();
     for (const listener of [...this.#stateListeners]) listener(next);

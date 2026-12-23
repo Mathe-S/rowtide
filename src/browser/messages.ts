@@ -57,11 +57,14 @@ export type CopyStatus = {
 /**
  * A query's answer from the person's copy, or why it must go to
  * the object. `version` is the copy's version the answer shows; `tables`
- * are the tables it read, so a change to one of them reruns it.
+ * are the tables it read, so a change to one of them reruns it. `opening`, in
+ * a watched query's answers, counts the times the tab's copies were opened
+ * anew, and is missing before the first: versions compare only within one,
+ * since the version a copy opens at trails the rows in its file.
  */
 export type CopyAnswer =
-  | { local: true; value: Json; tables: string[]; version: number }
-  | { local: true; error: WireError; tables: string[]; version: number }
+  | { local: true; value: Json; tables: string[]; version: number; opening?: number }
+  | { local: true; error: WireError; tables: string[]; version: number; opening?: number }
   | { local: false; reason: NotLocalReason };
 
 /** Why an instant write isn't run in the copy: the tab sends it as a confirmed write instead. */
