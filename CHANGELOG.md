@@ -194,6 +194,9 @@ to 11.
     tables that role isn't sent.
   - Migrations with a virtual table or a table without a key no longer stop a replica when
     the role changes.
+  - A replica that a later release made is built again with the writes that waited in it.
+    A tab left open across a deploy, or a rollback, used to lose them. **0.2 still does**
+    ([what to know](docs/migrating-to-0.3.md#order-of-the-deploy)).
   - After the disk failed one read, a watched query or a feed of tables asks again by
     itself. It used to wait for the next change.
 - **`pendingWrites()` and `cancelWrite(id)`** on `ReplicaHandle`.

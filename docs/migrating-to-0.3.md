@@ -14,6 +14,13 @@ has opened. It builds it again, and the instant writes that waited in it are
 lost. If that matters to you, ship the server first, and the pages once you
 are sure of it.
 
+**A tab of 0.2 left open beside one of 0.3 does the same.** It stops updating when
+the 0.3 tab opens. When that one closes, the old tab takes the replicas and builds
+them again, and the writes that still waited are lost, without a word. Only writes made
+in 0.3 and not sent yet are at risk, so mostly those of someone offline. Ask people
+to reload old tabs. If you stop serving the old build's worker files, an old tab can't
+take the replicas at all: it reads from the server, and nothing is lost.
+
 ## What a host changes
 
 1. The [names](#names), and the transport version of the hub and the tabs.
@@ -27,6 +34,9 @@ are sure of it.
      : JSON.stringify(readSnapshot(source, caller(), schemaVersion));
    ```
 
+   `acceptsPages` is in `/core` and `snapshotStream` in `/cloudflare`. `pages` is what the
+   first one said: when your Worker and your object are apart, hand it to the object
+   with the call. The stream may go over RPC, and is the body of the response.
    `caller` is a function here: it is asked again before each page, so it
    must read the role anew. The type stays `application/json`. If a proxy of
    yours caches or keys by `Accept`, don't let it: `cache-control: no-store`.
@@ -45,6 +55,7 @@ are sure of it.
    | `ok: false` with the server's error | `refused`, with `error` |
    | `ok: false` with `unavailable`, on a reload or a stopped tab | `kept`: it is sent later, so don't call it a failure |
    | `ok: false` with `unavailable` or `forbidden`, otherwise | `refused` when it never went out, `unknown` when it may have run |
+   | `ok: false` for a write too old to send | `expired`: it didn't run, and is undone |
 
    A late outcome is `refused`, `expired` or `unknown`. What was `too-large`
    is `refused` with `too_large` ([all of them](writes.md#how-a-write-ends)).
@@ -65,7 +76,19 @@ are sure of it.
    rules you give `SocketSync`, and pass `scopes` and `needs` to
    `createReplicaRunner`. A page of 0.2 can't read an object with scopes: it
    is asked to reload for the new schema version.
-11. **Optional: [the kit](kit.md)**, four new entries for Drizzle tables. A host with
+11. **Optional: `reachable`**, in what you give `SyncHub`: whether your server answers.
+   Without it, five seconds after your server goes down lists are empty and new writes
+   fail, as in 0.2. With it the replica goes on as if offline
+   ([how](recovery.md)). When it throws, that is a no:
+
+   ```ts
+   reachable: async ({ kind, name }, origin, fetcher = fetch) => {
+     // Any answer of your own server will do, a refusal too.
+     const response = await fetcher(`${origin}/live/${kind}/${name}/snapshot`, { cache: "no-store", signal: AbortSignal.timeout(5_000) });
+     return response.status < 500;
+   },
+   ```
+12. **Optional: [the kit](kit.md)**, four new entries for Drizzle tables. A host with
    its own object needn't move to it.
 
 ### What behaves differently
@@ -86,6 +109,8 @@ You change nothing for these, unless you counted on the old way:
   after your migrations ran.
 - **One socket gets 20 whole answers in a row**, then one every two seconds
   (`SyncLimits.wholeAnswers`).
+- **`watch` and `watchReplica` don't give an equal answer again.** If you took one as a
+  sign that something changed, use `onChange`.
 
 ### From a copy of `examples/shared/`
 
@@ -94,19 +119,36 @@ as a copy of it, you can keep the copy, with the changes above, or replace it:
 
 | The copy | The kit |
 | --- | --- |
-| `define.ts`, `tokens.ts`, `protocol.ts`, `device.ts`, `tracking.ts` | `@rowtide/sync/drizzle`. `defineObject` has shorter forms; `defineSync` and `visibility` are still there. |
+| `define.ts`, `tokens.ts`, `protocol.ts`, `device.ts`, `tracking.ts` | `@rowtide/sync/drizzle`. `defineObject` has shorter forms; `defineSync` and `visibility` are still there. `text` and `flag` now describe an argument and no longer read one: write `args: { id: text(40) }`, and take the checked value as the method's second parameter. |
 | `sync-object.ts`, `worker.ts`, `auth.ts` | `syncObject`, `syncWorker` or `routeSync`, `signedTokens` |
 | `browser/hub.ts`, `holder.ts`, `tab.ts`, `names.ts`, `wire.ts` | `serveSync`, in one worker file |
-| `browser/react.tsx`, `session.ts` | `createClient` and your own `getToken` |
+| `browser/react.tsx` | `createClient` |
+| `browser/session.ts` | nothing: keep it. `getToken` is its `token`, and `person` of `SyncProvider` the `userId` it names |
 | `browser/shell.tsx` | nothing: it was the examples' page |
 
 - Give `createClient` the same `app` you gave `appNames`. The files and locks then
-  have the names they had, and saved replicas stay.
+  have the names they had, and saved replicas stay. The kit takes lowercase letters,
+  digits and dashes, 41 at most. If yours has others, keep the copy, or lose the
+  replicas and the writes that wait in them.
+- A method that someone without a role calls, such as the one that makes the object,
+  needs `anyone: true`. Without it the kit answers `forbidden`, and the compiler can't
+  tell you.
 - Migrations that ran are remembered in the same table, `_migrations`. Keep their
   tags.
 - The socket's subprotocol is another, and `/api/<kind>/<name>/call` is now
   `/live/<kind>/<name>/call`. A page of the old build that is still open can't
-  connect to the new object until it is reloaded, and nothing tells it to.
+  connect to the new object until it is reloaded, and nothing tells it to. It goes on
+  over HTTP if your Worker also takes the old address: rewrite it to the new one and
+  hand the request to `routeSync`.
+- **Don't change the form of your tokens in the same deploy.** The copy's tokens have
+  two parts, and `signedTokens` makes JWTs of three. An open page of the old build
+  can't read a JWT, takes that for signed out, and deletes the person's replicas
+  with the writes that wait in them. So keep your own `issueToken` and
+  `verifyToken` at first. Call the second in `verify`: null for a token that isn't
+  valid, `throw new Refusal("token_expired")` for one that ran out. Give your reader of
+  tokens, which answers `{ userId, identity, exp }`, to both sides as `readToken`: in
+  `hub` of `createClient`, and in the second argument of `serveSync`. Go over to
+  `signedTokens` once no old page is open. It needs a secret of 16 characters or more.
 
 ## Names
 
@@ -158,6 +200,7 @@ the link, and in `/cloudflare` `changedScopes`, `loggedVersions`,
 | `CopyState` | `ReplicaState` | browser |
 | `CopyStatus` | `ReplicaStatus` | browser |
 | `CopyStep` | `ReplicaStep` | browser |
+| `SignOuts.signOutDeviceCopies` | `SignOuts.signOutReplicas` | browser |
 | `CopyStore` | `ReplicaStore` | browser |
 | `CopyStore.openCopy` | `ReplicaStore.openReplica` | browser |
 | `CopyStore.wipeCopy` | `ReplicaStore.wipeReplica` | browser |

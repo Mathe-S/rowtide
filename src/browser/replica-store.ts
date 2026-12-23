@@ -1,6 +1,6 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { replicaPath, memoryFiles, personFolder, savedOrMemoryFiles, type ReplicaFiles, type ReplicaLocation } from "./replica-files.js";
-import { createReplica, rebuildReplica, Replica, objectKey, readHeader, upgradeReplica, type ReplicaHeader, type ReplicaMigrations, type ReplicaObject } from "./replica.js";
+import { createReplica, isLater, rebuildReplica, Replica, objectKey, readHeader, upgradeReplica, type ReplicaHeader, type ReplicaMigrations, type ReplicaObject } from "./replica.js";
 import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
 import { setHostRules } from "./undo-log.js";
 import type { ReplicaWrite } from "../core/index.js";
@@ -190,11 +190,13 @@ export class ReplicaStore {
     let db: Database | null = null;
     let header: ReplicaHeader | null = null;
     let empty = false;
+    let later = false;
     // The writes a replica of this person and object saved: they go into one built in its place. Read before anything is written to the file.
     let carried: { writes: ReplicaWrite<unknown>[]; ended: LateOutcome[] } | null = null;
     try {
       db = await this.#files.open(path);
       header = readHeader(db);
+      later = header !== null && isLater(db);
       empty = !header && Number(db.selectValue("SELECT count(*) FROM sqlite_schema")) === 0;
       if (header && header.person === input.person && header.object === object) carried = { writes: readSavedWrites(db, header.schemaVersion), ended: readEndedWrites(db) };
     } catch (error) {
@@ -207,7 +209,7 @@ export class ReplicaStore {
       }
     }
     this.#unread.delete(path);
-    let usable = carried !== null && header?.schemaVersion === input.schemaVersion;
+    let usable = carried !== null && !later && header?.schemaVersion === input.schemaVersion;
     if (db && usable) {
       try {
         upgradeReplica(this.#sqlite3, db);

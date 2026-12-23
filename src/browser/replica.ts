@@ -106,7 +106,9 @@ export type ScopeResult =
  * `_scopes`, `_undo`, `_undo_state`, the undo triggers, `_pending` and
  * `_pending_ended` (`saved-writes.ts`). A replica of layout 2 or 3 is
  * upgraded in place when it opens (`upgradeReplica`), with the writes that
- * wait in it; one of any other layout is rebuilt.
+ * wait in it. One of a later release (`isLater`), which a tab left open
+ * across a deploy meets, is rebuilt with them. One of any other layout is
+ * rebuilt.
  *
  * 2: `_copy`, `_undo` and `_undo_state`. 3: saved writes. 4: the header is
  * `_replica`, with `life` and `whole_at`; `_scopes`; a saved write says which
@@ -149,6 +151,9 @@ export function labelSchemaVersion(label: string): string {
   return at < 0 ? label : label.slice(0, at);
 }
 
+/** Whether a later release made the file: this one can't use it, and can read its header and the writes that wait in it. */
+export const isLater = (db: Database): boolean => Number(db.selectValue("PRAGMA user_version")) > REPLICA_FORMAT;
+
 /** Brings a replica of an earlier layout up to this one, in one transaction; other layouts are left as they are. */
 export function upgradeReplica(sqlite3: SqliteCalls, db: Database) {
   const format = Number(db.selectValue("PRAGMA user_version"));
@@ -176,7 +181,8 @@ export function upgradeReplica(sqlite3: SqliteCalls, db: Database) {
 /** The replica's header, or null when the database isn't a replica of this layout or of one it upgrades from. */
 export function readHeader(db: Database): ReplicaHeader | null {
   const format = Number(db.selectValue("PRAGMA user_version"));
-  const now = format === REPLICA_FORMAT;
+  // A later layout keeps these columns too (docs/protocol.md).
+  const now = format >= REPLICA_FORMAT;
   if (!now && !UPGRADABLE_FORMATS.includes(format)) return null;
   const row = db.selectObject(
     `SELECT person, object, schema_version, label, version, created_at, used_at, ${now ? "life, whole_at" : "NULL AS life, NULL AS whole_at"} FROM ${now ? "_replica" : "_copy"} WHERE id = 1`,

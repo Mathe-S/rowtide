@@ -209,10 +209,14 @@ migrations make the object's tables; beside them:
 | 2 | 0.1 | upgraded in place |
 | 3 | 0.2 | upgraded in place, with the writes that wait in it |
 | 4 | 0.3 | as it is; `sent`, `caller` and `caller_at` are added to a file of 0.3.0-alpha.0 |
+| later | after 0.3 | built again from a snapshot, with the writes that wait in it |
 | any other | | built again from a snapshot |
 
-An earlier release can't read format 4. After a rollback it builds the
-replica again, and the writes that waited in it are gone.
+0.2 can't read format 4. After a rollback, or in a tab left open across the deploy, it
+builds the replica again, and the writes that waited in it are gone. From 0.3 on
+they aren't: every later format keeps the columns that `_replica`, `_pending` and
+`_pending_ended` have in format 4, by name and meaning, so an older tab can carry them
+over.
 
 `SYNC_REPLICA_FORMAT` is another number: how rows are written into the
 tables. It is part of the schema version, so raising it replaces every

@@ -189,8 +189,8 @@ older one after a rollback.
 3. The asking build's tab takes the lock and opens the replicas from their
    files. A file of an earlier release is upgraded in place, with the writes
    that wait in it. A file of a later release is built again from a snapshot,
-   and the writes that waited in it are gone: that is what a rollback from
-   0.3 to 0.2 costs.
+   with the writes that wait in it. A tab of 0.2 can't read those of 0.3: there
+   they are gone.
 
 Tabs that let go read `waiting`, their queries and instant writes answer
 `not-ready`, and the host uses the server. They don't ask for the replicas

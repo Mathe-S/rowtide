@@ -124,6 +124,20 @@ describe("a replica the release before left", () => {
     expect([taken.map(({ id, schemaVersion }) => [id, schemaVersion]), ended.length]).toEqual([[["w1", "v1"], ["w2", "v1"]], 1]);
   });
 
+  it("made by a later release is built again with the writes that waited, for a tab left open across a deploy", async () => {
+    const { replica: ahead, writes: made } = await visit(now);
+    ahead.applySnapshot(snapshot(3));
+    made.write(runner, write("w1", "tea"));
+    // As a release might: another format, another column, another table.
+    ahead.db.exec(`PRAGMA user_version = ${now.REPLICA_FORMAT + 1}`);
+    ahead.db.exec("ALTER TABLE _pending ADD COLUMN news TEXT; ALTER TABLE _replica RENAME COLUMN whole_at TO whole; ALTER TABLE _replica ADD COLUMN whole_at INTEGER; CREATE TABLE _news (id TEXT)");
+    const { replica, writes, created } = await visit(now);
+    expect([created(), replica.version, titles(replica), Number(replica.db.selectValue("PRAGMA user_version"))]).toEqual([true, null, [], now.REPLICA_FORMAT]);
+    const { writes: taken } = writes.replace(runner, [], { adopt: true });
+    expect(taken.map(({ id }) => id)).toEqual(["w1"]);
+    replica.applySnapshot(snapshot(4));
+  });
+
   it("is built again by that release after a rollback, without the writes that waited", async () => {
     await leftBehind();
     await visit(now);
