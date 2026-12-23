@@ -302,7 +302,8 @@ snapshot.
 So does a page of this version that meets a replica of 0.3, after a rollback
 or in a tab left open across a deploy. A late outcome that 0.3 calls `unknown`
 reads `expired` or `too-large` here, which also mean that the server may have
-run the write.
+run the write. If the object was wiped while a write waited, 0.3 refuses it. This
+version sends it, as it does any write of its own, and it runs in the emptied object.
 
 ## Ordering across a reconnect
 
