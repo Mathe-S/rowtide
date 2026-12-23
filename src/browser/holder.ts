@@ -336,17 +336,21 @@ export class ReplicaHolder<Caller> {
     return { local: true, version, point: rowChanges.point, tables };
   }
 
-  /** Deletes one person's replica of one object in the given stores (the object answered `forbidden`). */
+  /** Deletes one person's replica of one object in the given stores (the object answered `forbidden`). Rejects while the saved files are out of reach. */
   async wipeReplica({ person, object, modes }: WipeReplicaArgs): Promise<boolean> {
     let wiped = false;
-    for (const store of await this.#storesToWipe(modes)) wiped = (await store.wipeReplica(person, object)) || wiped;
+    const stores = await this.#storesToWipe(modes);
+    for (const store of stores) wiped = (await store.wipeReplica(person, object)) || wiped;
+    this.#reached(stores, modes);
     return wiped;
   }
 
-  /** Deletes every replica of one person in the given stores (sign-out). */
+  /** Deletes every replica of one person in the given stores (sign-out). Rejects while the saved files are out of reach: the wipe is still owed. */
   async wipePerson({ person, modes }: WipePersonArgs): Promise<number> {
     let wiped = 0;
-    for (const store of await this.#storesToWipe(modes)) wiped += await store.wipePerson(person);
+    const stores = await this.#storesToWipe(modes);
+    for (const store of stores) wiped += await store.wipePerson(person);
+    this.#reached(stores, modes);
     return wiped;
   }
 
@@ -433,6 +437,11 @@ export class ReplicaHolder<Caller> {
     const memory = this.#stores.get("memory");
     if (memory && modes.includes("memory")) stores.push(await memory);
     return stores;
+  }
+
+  /** Throws when a wipe of saved replicas went to memory because the files stayed busy (`openStoreRetrying`). With a `fallback` there is no file system to save in, and nothing was. */
+  #reached([saved]: readonly ReplicaStore[], modes: readonly ReplicaMode[]) {
+    if (modes.includes("saved") && saved && !saved.saved && saved.fallback === null) throw new Error("The saved replicas couldn't be opened");
   }
 
   #replica(id: number): Replica {
