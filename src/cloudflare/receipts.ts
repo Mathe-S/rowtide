@@ -61,19 +61,26 @@ export function recordReceipt(sql: SqlStorage, caller: string, id: string, value
 const CLOCK_MARGIN_MS = 60_000;
 
 /**
- * Every caller's mutations committed after `from` up to `to`, in commit
- * order, among those recorded in the applied window. The IDs are per
- * caller: another's must not reach a device.
+ * Every caller's mutations committed after `from` up to `to`, or those of
+ * `caller` alone, in commit order, among those recorded in the applied
+ * window. The IDs are per caller: another's must not reach a device.
  */
-export function receiptsBetween(sql: SqlStorage, from: number, to: number, now: number): Map<string, string[]> {
-  // Kept for days and found by time: from the last logged commit the device has, which is one row to look up, instead of the whole window.
+export function receiptsBetween(sql: SqlStorage, from: number, to: number, now: number, caller?: string): Map<string, string[]> {
   const [last] = sql.exec<{ at: number }>("SELECT at FROM _changes WHERE version <= ? ORDER BY version DESC LIMIT 1", from).toArray();
+  const since = now - APPLIED_WINDOW_MS;
+  // Recorded in the order of their commits, so read from the newest back to the first the device has: after a commit, that is one or two.
+  // Those without a version say nothing of that, so also no further back than the time of the last logged commit the device has.
+  const [before] = sql
+    .exec<{ rowid: number }>("SELECT rowid FROM _mutations NOT INDEXED WHERE version <= ? OR at < ? ORDER BY rowid DESC LIMIT 1", from, Math.max(since, last?.at ?? 0) - CLOCK_MARGIN_MS)
+    .toArray();
   const found = new Map<string, string[]>();
   const receipts = sql.exec<{ caller: string; id: string }>(
-    "SELECT caller, id FROM _mutations INDEXED BY _mutations_by_at WHERE at >= ? AND version > ? AND version <= ? ORDER BY version, at, rowid",
-    Math.max(now - APPLIED_WINDOW_MS, last ? last.at - CLOCK_MARGIN_MS : 0),
+    `SELECT caller, id FROM _mutations NOT INDEXED WHERE rowid > ? AND at >= ? AND version > ? AND version <= ?${caller === undefined ? "" : " AND caller = ?"} ORDER BY version, rowid`,
+    before?.rowid ?? 0,
+    since,
     from,
     to,
+    ...(caller === undefined ? [] : [caller]),
   );
   for (const { caller, id } of receipts.toArray()) {
     const ids = found.get(caller);
@@ -85,5 +92,5 @@ export function receiptsBetween(sql: SqlStorage, from: number, to: number, now: 
 
 /** The caller's among `receiptsBetween`. */
 export function appliedReceipts(sql: SqlStorage, caller: string, from: number, to: number, now: number): string[] {
-  return receiptsBetween(sql, from, to, now).get(caller) ?? [];
+  return receiptsBetween(sql, from, to, now, caller).get(caller) ?? [];
 }

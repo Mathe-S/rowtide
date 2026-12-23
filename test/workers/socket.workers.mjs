@@ -422,9 +422,8 @@ describe("a message a socket doesn't take", () => {
       }
       return total;
     };
+    // Many of them of this very minute.
     for (let at = 0; at < 200; at++) await object.mutate("notes.add", { body: "x" });
-    // Those were ten minutes ago, further back than a clock is ever set.
-    await object.inObject((state) => state.storage.sql.exec("UPDATE _mutations SET at = at - 600000"));
     await object.mutate("comments.add", { cardId: "a", body: "x" });
     const one = await readFor(1);
     const five = await readFor(5);
