@@ -202,11 +202,19 @@ export function changedRows(sql: SqlStorage, fromVersion: number, toVersion = sy
 }
 
 /**
+ * An ID as `changedScopes` holds it. A scope column may compare without case
+ * or trailing spaces (`COLLATE NOCASE`, `RTRIM`), so a row of `Ann` is sent to
+ * `ann` too, who must hear that it left. Every column is taken so: at worst a
+ * person hears the ID of a row of someone whose ID differs only in that.
+ */
+export const personKey = (id: string) => id.replace(/ +$/, "").replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+
+/**
  * Who could have held each row changed after `fromVersion` up to
  * `toVersion`, per table and row: the row's scope at the start of each of
  * its versions, and at the end of each it outlived. A row created and
  * deleted, or moved through someone, within one version names no one for
- * it. Rows of tables without a scope are left out.
+ * it. Rows of tables without a scope are left out. Look someone up by their `personKey`.
  */
 export function changedScopes(sql: SqlStorage, fromVersion: number, toVersion: number): Map<string, Map<string, Set<string>>> {
   const scopes = new Map<string, Map<string, Set<string>>>();
@@ -219,8 +227,8 @@ export function changedScopes(sql: SqlStorage, fromVersion: number, toVersion: n
     const rows = scopes.get(entry.tbl) ?? new Map<string, Set<string>>();
     const people = rows.get(entry.row_id) ?? new Set<string>();
     const start = entry.old_scope ?? entry.scope;
-    if (start) people.add(start);
-    if (entry.deleted === 0 && entry.scope) people.add(entry.scope);
+    if (start) people.add(personKey(start));
+    if (entry.deleted === 0 && entry.scope) people.add(personKey(entry.scope));
     rows.set(entry.row_id, people);
     scopes.set(entry.tbl, rows);
   }

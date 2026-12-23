@@ -211,8 +211,9 @@ Rules keep rows and column values from a role. These still reach it:
 - **Some IDs of rows a role can't hold.** A row ID is the primary key, all
   parts of it. When a row changes, a role with `rows: all` can be told the
   ID of a `history` row, and a scoped role the ID of a row in the caller's
-  scope that its `rows` condition leaves out. Keep private data out of
-  primary keys.
+  scope that its `rows` condition leaves out. One whose ID differs from
+  theirs only in case or trailing spaces counts as the caller there, since a
+  scope column may compare without them. Keep private data out of primary keys.
 
 ## How rows reach a replica
 

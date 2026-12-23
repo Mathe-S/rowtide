@@ -14,7 +14,7 @@ import {
   type SyncTableChanges,
   type WireError,
 } from "../core/index.js";
-import { changedRows, changedScopes, countChangedRows, logReaches, syncState, tablesReachingRules, type ChangedRows } from "./change-log.js";
+import { changedRows, changedScopes, countChangedRows, logReaches, personKey, syncState, tablesReachingRules, type ChangedRows } from "./change-log.js";
 import { receiptsBetween } from "./receipts.js";
 import { seesWholeTable, visibleIds, visibleRows, type SyncSource, type VisibleIds } from "./visible-rows.js";
 
@@ -509,7 +509,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       const gone = [...deleted, ...written.filter((id) => !shown.has(id))];
       let remove: string[] = [];
       if (role.scoped && rule.scope) {
-        const me = caller[rule.scope.is];
+        const me = personKey(caller[rule.scope.is]);
         const scopes = gone.length ? this.#scopes(from, to, pass).get(table) : undefined;
         remove = gone.filter((id) => scopes?.get(id)?.has(me) === true);
       } else if (role.rows === all) {
@@ -571,7 +571,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const scope = this.#source.rules.tables.get(table)?.scope;
     // Not scoped (the compiler refuses that for an own() dependency): every caller's rows may have changed.
     if (!scope) return true;
-    const me = caller[scope.is];
+    const me = personKey(caller[scope.is]);
     for (const people of this.#scopes(from, to, pass).get(table)?.values() ?? []) if (people.has(me)) return true;
     return false;
   }

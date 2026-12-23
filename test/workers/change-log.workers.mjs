@@ -133,4 +133,14 @@ describe("a row given to someone else", () => {
     });
     expect(await given()).toEqual({ cards: ["a"], tags: [] });
   });
+
+  it.each([["NOCASE", READER.toUpperCase()], ["RTRIM", `${READER}  `]])("leaves them when the scope column compares by %s", async (collation, owner) => {
+    await object.inObject(({ storage: { sql } }) => {
+      sql.exec("DELETE FROM card_tags; DELETE FROM card_comments; DROP TABLE cards");
+      sql.exec(`CREATE TABLE cards (id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL COLLATE ${collation}, body TEXT NOT NULL, hint TEXT, archived INTEGER DEFAULT 0 NOT NULL)`);
+      sql.exec("INSERT INTO cards (id, owner, body) VALUES ('a', ?, 'dog')", owner);
+      sql.exec("INSERT INTO card_tags VALUES ('a', 'pet')");
+    });
+    expect(await given()).toEqual({ cards: ["a"], tags: [] });
+  });
 });
