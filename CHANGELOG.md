@@ -4,13 +4,13 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
-## 0.3.0-alpha.1 (not released yet)
+## 0.3.0-beta.0
 
 What becomes of a write, whatever happens while it waits, and a kit that writes
 most of the host for you
 ([#18](https://github.com/Mathe-S/rowtide/issues/18)). Under the npm tag
-`next`. **Read [Moving from 0.2 to 0.3](docs/migrating-to-0.3.md)**, points 5
-to 11.
+`next`; 0.3.0-alpha.1 was never published. **Read [Moving from 0.2 to 0.3](docs/migrating-to-0.3.md)**, from
+point 5 on.
 
 - **The kit: four new entries for applications on Drizzle**
   ([the guide](docs/kit.md)). `@rowtide/sync/drizzle` describes an object once, for

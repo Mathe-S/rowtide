@@ -20,7 +20,7 @@ mkdir notes sign-in
 printf 'node_modules\ndist\n.wrangler\n' > .gitignore
 ```
 
-The kit needs 0.3.0-alpha.1 or newer. pnpm may warn that it ignored build
+The kit needs 0.3.0-beta.0 or newer. pnpm may warn that it ignored build
 scripts of some packages; this guide works without them.
 
 So that your editor and `pnpm tsc` check the files, put this in `tsconfig.json`:

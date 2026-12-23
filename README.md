@@ -21,7 +21,7 @@ in any 0.x minor version. Read [the limitations](docs/limitations.md) first.
   visit. Your methods must be right when replayed late
   ([writes](docs/writes.md#days-later)).
 - **One application in production, one maintainer.** The API is what that
-  application needed. The kit for Drizzle is newer: it came in 0.3.0-alpha.1.
+  application needed. The kit for Drizzle is newer: it came in 0.3.0-beta.0.
 - **No history.** The repository starts from the extraction. Why a thing
   is as it is lives in the [guides](#guides), not in the log.
 

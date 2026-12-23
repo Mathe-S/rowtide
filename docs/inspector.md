@@ -2,7 +2,7 @@
 
 `@rowtide/sync/inspector` is a panel at the foot of your page that shows what sync is
 doing in this tab. Press `I` on a board of [the demo](https://demo.rowtide.dev) to
-see it. New in 0.3.0-alpha.1.
+see it. New in 0.3.0-beta.0.
 
 ## Open it
 

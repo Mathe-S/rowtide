@@ -20,7 +20,7 @@ version.
   semantics and no conflict-free data types.
 - **One application runs it in production, and one person maintains it.**
   Its API is what that application needed. [The kit](./kit.md) is newer than that:
-  it came in 0.3.0-alpha.1.
+  it came in 0.3.0-beta.0.
 - **The repository has no history before its first release.** The guides
   say why things are as they are.
 
@@ -123,7 +123,7 @@ says how each works there.
 - `DeviceSync.signOut()` deletes the person's replicas. A sign-out that
   can't finish at once is finished by the next hub with a holder. Another
   person signing in on the device deletes them too.
-- While a tab of a build before 0.3.0-alpha.1 has the replicas, a sign-out in
+- While a tab of a build before 0.3.0-beta.0 has the replicas, a sign-out in
   a newer build's tab doesn't reach it: it shows them until it is closed or
   its token source returns null. The same goes for a sign-out from a page
   where sync doesn't run.
@@ -254,7 +254,7 @@ shared worker from either build.
   once none of their instant writes waits. From then on those tabs read
   `waiting`, and their queries and instant writes answer `not-ready`, until
   the tabs of the other build have closed or a page of their own build is
-  opened. In a tab of a build before 0.3.0-alpha.1 a watched query says
+  opened. In a tab of a build before 0.3.0-beta.0 a watched query says
   nothing then and keeps its last answer. See
   [recovery](./recovery.md#two-builds-open-at-once).
 - **When the other build doesn't let go.** The newer tab reads `waiting` and

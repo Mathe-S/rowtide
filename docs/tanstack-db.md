@@ -5,7 +5,7 @@
 filter, sort and count them in the page, and work out what one changed row
 changes in the answer.
 
-New in 0.3.0-alpha.1, and TanStack DB 1.0 is a release candidate. This entry
+New in 0.3.0-beta.0, and TanStack DB 1.0 is a release candidate. This entry
 is outside what Rowtide 1.0 will promise for as long as its API still moves.
 
 ## When to use it

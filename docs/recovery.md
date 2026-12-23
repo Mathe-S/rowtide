@@ -207,7 +207,7 @@ has opened the replica, which may hold older writes.
 
 A person who signs out in one build is signed out in the other too: its tabs
 hear of it over the same channel, its hub ends the session, and the holder
-deletes the files. A build from before 0.3.0-alpha.1 ignores that message
+deletes the files. A build from before 0.3.0-beta.0 ignores that message
 ([what then](./limitations.md#local-retention)).
 
 ### A holder tab that stops answering

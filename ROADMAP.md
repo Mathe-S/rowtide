@@ -20,7 +20,7 @@ Rowtide is in beta. This is what stands between it and 1.0, in order.
      server decides which rows each one holds;
    - row filters for live queries, and [an adapter for TanStack DB](docs/tanstack-db.md);
    - [a server and browser kit](docs/kit.md) for Drizzle, so a host writes its
-     tables, rules and methods and little else: 0.3.0-alpha.1;
+     tables, rules and methods and little else: 0.3.0-beta.0;
    - [an inspector](docs/inspector.md), and [a public demo](https://demo.rowtide.dev).
 
 ## What 1.0 needs

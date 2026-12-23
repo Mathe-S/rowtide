@@ -1,6 +1,6 @@
 # 0008 · A replica's rows are those of its scopes, at one version
 
-0.3.0-alpha.1.
+0.3.0-beta.0.
 
 **Choice.** An object too large to hold whole names its parts on the server. A
 device follows some of them. What it holds is always what the person may see
