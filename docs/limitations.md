@@ -117,8 +117,13 @@ their `userId` stays, a write whose answer was lost may run twice
 - It is for Drizzle tables, addresses under `/live` and one socket protocol. An
   application that needs another uses [the low-level entries](./kit.md#when-to-use-it).
 - Methods, conditions and migrations are in the browser's code. Only `guard` isn't.
-- A confirmed write whose answer is lost is sent once more. When that answer is lost
-  too, it ends with `unavailable` though it may have run.
+- A confirmed write whose answer is lost, or takes longer than 30 seconds, is sent
+  once more. When that answer is lost too, or it is turned down before the object looked
+  for the first, it ends with `unavailable` though it may have run.
+- A write that the person made right before signing out may end that way too: the page
+  can't tell whether it went out.
+- A call takes 1 MB (`maxCallBytes`), a catch-up 64 KB.
+- Methods, `guard` and `write` can't be async.
 - In a tab that no hub serves, a query is asked again after the page's own writes and
   when the tab is looked at again, not after a change by someone else.
 - A migration that drops a table with cascading references to it is refused while

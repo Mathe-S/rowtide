@@ -72,7 +72,7 @@ describe("a write that fails", () => {
     const id = "w-".padEnd(201, "x");
     reader.send({ t: "mut", id, method: "cards.add", args: { id: "a", body: "x" }, now: Date.now() });
     expect((await reader.next("error", id)).error).toEqual({ code: "invalid_args" });
-    for (const other of [id, ""]) expect(await object.call(EDITOR, "cards.add", { id: "a", body: "x" }, other)).toEqual({ ok: false, error: { code: "invalid_args" } });
+    for (const other of [id, ""]) expect(await object.call(EDITOR, "cards.add", { id: "a", body: "x" }, other)).toEqual({ ok: false, error: { code: "invalid_args" }, ran: false });
     expect(await cards()).toEqual([]);
     expect(await receipts()).toEqual([]);
   });

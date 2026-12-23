@@ -17,6 +17,7 @@ import {
   snapshotStream,
   SocketSync,
   syncState,
+  tablesReachingRules,
   writeOfAnotherLife,
   writeTooOld,
   type RowExplanation,
@@ -51,7 +52,7 @@ import {
 } from "../index.js";
 import { migrate } from "./migrate.js";
 import { rulesProblem } from "./rule-check.js";
-import { answered, isLocal, refused, routeOf } from "./routes.js";
+import { answered, isLocal, MAX_CALL_BYTES, MAX_CATCH_UP_BYTES, refused, routeOf, saysTooLarge, textWithin, TOO_LARGE } from "./routes.js";
 import { schemaProblem } from "./schema-check.js";
 
 /**
@@ -85,22 +86,40 @@ export type SyncObjectOptions<S extends Schema, Env> = {
    * a browser, where the method itself runs too: limits, a list of words, a
    * secret rule. A device that ran the write first undoes it. `args` are
    * the method's, checked: null for one that takes none.
+   *
+   * It can't be async: a transaction doesn't wait. One that answers a promise
+   * fails every write. What it needs from `env`, look up in the Worker (`allow`).
+   * (`void` alone would take an async function too.)
    */
-  guard?(ctx: Omit<MethodContext<S>, "role"> & { role: string | null }, write: { method: string; args: Json }, env: Env): void;
+  guard?(ctx: Omit<MethodContext<S>, "role"> & { role: string | null }, write: { method: string; args: Json }, env: Env): void | undefined;
   /** Hears what failed; no message holds row data. `console.error` when left out. */
   report?(error: unknown, phase: string): void;
   /** Share of catch-ups after which a device is offered a comparison of its replica with the rows here (`SocketSyncHost.checks`). */
   checks?: number;
   limits?: SocketSyncHost<SQL, Db<S>, Caller>["limits"];
+  /** What a call may take, over HTTP and on the socket: 1 MB when left out. Give `syncWorker` the same. All of it is in the object's memory at once. */
+  maxCallBytes?: number;
 };
 
 type Attachment = { socketId: string; caller: Caller; path: string; sync?: SocketSyncState };
 
+/** What a `rows` message may take: 5,000 IDs of 1,000 characters, and what JSON adds to them. */
+const MAX_ROWS_MESSAGE = 8 * 1024 * 1024;
+
+/** The object's name in its storage. Under `name`, where it was, a subclass may keep something of its own. */
+const NAME_KEY = "rowtide:name";
+
 /** A write keeps its device's time when that is at most this long ago. */
 const CLOCK_TRUST_MS = 2 * 60_000;
 
+/** A promise has no place in a transaction. */
+type InOneTurn<T> = T extends PromiseLike<unknown> ? "It runs in a transaction, which can't wait: it can't be async" : unknown;
+
 /** `tables`: those a query read, so that a page asks again only for a change to one of them. */
-export type Answer = { ok: true; value: Json; version: number; tables?: string[] } | { ok: false; error: WireError };
+export type Answer =
+  | { ok: true; value: Json; version: number; tables?: string[] }
+  /** `ran` false, of a mutation: it hasn't run under this ID before either, so one sent again surely didn't. */
+  | { ok: false; error: WireError; ran?: false };
 type Body<T> = { ok: true; body: T } | { ok: false; error: WireError };
 export type Call = { method: string; args: Json; mutationId?: string };
 
@@ -113,7 +132,14 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   readonly #tables: string[];
   readonly #schemaVersion: string;
   #tracked: Tracked | null = null;
+  /** While `roleOf` runs. */
+  #derivingRole = false;
+  /** Something async was called in a transaction: what is left of it still runs, and must not write. */
+  #straying = false;
+  /** By table without a change log, the tables whose writes can write it by a foreign key; null until a write needs it. */
+  #cascades: Map<string, ReadonlySet<string>> | null = null;
   #name: string;
+  #nameKept = false;
   /** What the developer forgot: a migration, or another `rulesRevision`. */
   #problem: string | null = null;
   #pruneAsked = false;
@@ -126,14 +152,21 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     this.#tables = tableNames(definition.schema);
     this.#schemaVersion = schemaVersionOf(definition);
     this.#db = drizzle(
-      trackedStorage(ctx.storage, this.#tables, () => this.#tracked),
+      trackedStorage(
+        ctx.storage,
+        this.#tables,
+        () => this.#tracked,
+        (written) => this.#mayWrite(written),
+      ),
       { schema: definition.schema },
     ) as unknown as Db<S>;
     // Answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
     void ctx.blockConcurrencyWhile(async () => {
       // The name in its address, which a host may map to another ID; the same before the first request as after it.
-      this.#name = (await ctx.storage.get<string>("name")) ?? this.#name;
+      const kept = await ctx.storage.get<unknown>([NAME_KEY, "name"]);
+      this.#nameKept = kept.has(NAME_KEY);
+      this.#name = [kept.get(NAME_KEY), kept.get("name")].find((name) => typeof name === "string") ?? this.#name;
       ctx.storage.transactionSync(() => {
         migrate(ctx.storage.sql, definition.migrations);
         createSyncTables(ctx.storage.sql);
@@ -175,14 +208,40 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   }
 
   #withRole(caller: Caller) {
-    return syncCallerFor(this.#definition.sync, { db: this.#db, caller, objectName: this.#name });
+    this.#derivingRole = true;
+    try {
+      return syncCallerFor(this.#definition.sync, { db: this.#db, caller, objectName: this.#name });
+    } finally {
+      this.#derivingRole = false;
+    }
   }
 
-  /** The object's name is part of every address that reaches it; kept, where its ID doesn't say it, for a wake that has no request. */
+  /** Stops a statement that writes where no device would hear of it. */
+  #mayWrite(written: readonly string[]) {
+    if (!written.length) return;
+    if (this.#derivingRole) throw new Error(`roleOf writes ${written.join(", ")}, but it only reads: it runs whenever rows are sent. Add a person in a mutation for \`anyone\``);
+    if (this.#straying && !this.#tracked) throw new Error(`${written.join(", ")} written after the transaction was over: what runs in one can't be async`);
+  }
+
+  /** What `run` answers, unless that is a promise, or a Drizzle query that never ran: it fails the transaction it is in. */
+  #inOneTurn<T>(what: string, run: () => T): T {
+    const value = run();
+    if (typeof (value as { then?: unknown } | null | undefined)?.then !== "function") return value;
+    this.#straying = true;
+    // How it ends says nothing more. Not `then`: that would start a query.
+    if (value instanceof Promise) value.catch(() => undefined);
+    throw new Error(
+      `${what} answered a promise, but it runs in a transaction, which can't wait: nothing it did is kept. ` +
+        "Take out `async` and `await`, end each Drizzle query with .all(), .get() or .run(), and do what must wait before the call.",
+    );
+  }
+
+  /** The object's name is part of every address that reaches it; kept for a wake that has no request. */
   #named(name: string) {
-    if (this.#name === name) return;
+    if (this.#nameKept && this.#name === name) return;
     this.#name = name;
-    void this.ctx.storage.put("name", name);
+    this.#nameKept = true;
+    void this.ctx.storage.put(NAME_KEY, name);
   }
 
   // ---- Requests ---------------------------------------------------------------
@@ -195,15 +254,22 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     if (this.#problem && isLocal(url)) return refused({ code: "internal", data: this.#problem });
     const token = tokenOf(request.headers);
     const { action, name } = route;
+    const maxCallBytes = this.#options.maxCallBytes ?? MAX_CALL_BYTES;
+    if (saysTooLarge(request, route, maxCallBytes)) return refused(TOO_LARGE);
     if (action === "socket" && request.method === "GET") return this.#socket(request, token, name, url.pathname);
     if (action === "snapshot" && request.method === "GET") return answered(await this.snapshot(token, name, acceptsPages(request.headers.get("accept"))));
-    if (action === "catch-up" && request.method === "POST") return answered(await this.catchUp(token, name, await request.text(), route.path));
+    if (action === "catch-up" && request.method === "POST") {
+      const text = await textWithin(request, MAX_CATCH_UP_BYTES);
+      return text === null ? refused(TOO_LARGE) : answered(await this.catchUp(token, name, text, route.path));
+    }
     if (action === "call" && request.method === "POST") {
-      const body = (await request.json().catch(() => null)) as { method?: unknown; args?: Json; mutationId?: unknown } | null;
+      const text = await textWithin(request, maxCallBytes);
+      if (text === null) return refused(TOO_LARGE);
+      const body = parsed(text) as { method?: unknown; args?: Json; mutationId?: unknown } | null;
       if (typeof body?.method !== "string") return refused({ code: "invalid_args" });
       const mutationId = typeof body.mutationId === "string" ? body.mutationId : undefined;
       const answer = await this.call(token, name, { method: body.method, args: body.args ?? null, mutationId });
-      return answer.ok ? Response.json(answer, { headers: { "cache-control": "no-store" } }) : refused(answer.error);
+      return answer.ok ? Response.json(answer, { headers: { "cache-control": "no-store" } }) : refused(answer.error, answer.ran);
     }
     return new Response("Not found", { status: 404 });
   }
@@ -237,7 +303,11 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   async call(token: string | null, name: string, { method: called, args, mutationId }: Call): Promise<Answer> {
     return this.#verified<Answer>(token, name, (caller) => {
       const method = this.#method(called);
-      if (method.type === "mutation") return this.#mutate(caller, called, args, mutationId ?? crypto.randomUUID(), {});
+      if (method.type === "mutation") {
+        const answer = this.#mutate(caller, called, args, mutationId ?? crypto.randomUUID(), {});
+        // It looked for a receipt first.
+        return answer.ok ? answer : { ...answer, ran: false };
+      }
       return { ok: true, ...this.#read(called, method, caller, args), version: syncState(this.ctx.storage.sql).version };
     });
   }
@@ -288,6 +358,11 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
 
   override async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment;
+    // The message is here already: what counts is what parsing it would add, for which its characters do.
+    const size = typeof data === "string" ? data.length : data.byteLength;
+    const isRows = typeof data === "string" && data.startsWith('{"t":"rows"');
+    const max = this.#options.maxCallBytes ?? MAX_CALL_BYTES;
+    if (size > (isRows ? Math.max(max, MAX_ROWS_MESSAGE) : max)) return send(ws, { t: "error", ...idOf(data), error: TOO_LARGE });
     let message: Record<string, unknown>;
     try {
       message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)) as Record<string, unknown>;
@@ -368,7 +443,8 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     return this.ctx.storage.transactionSync(() => {
       this.#tracked = tracked;
       try {
-        const value = method.run(this.#context(method, caller, Date.now()), args);
+        const context = this.#context(method, caller, Date.now());
+        const value = this.#inOneTurn(name, () => method.run(context, args));
         if (tracked.written.size) throw new Error(`${name} is a query, but it writes ${[...tracked.written].join(", ")}: make it a mutation`);
         return { value, tables: [...tracked.read].sort() };
       } finally {
@@ -386,11 +462,30 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       this.#tracked = tracked;
       try {
         const value = write(version);
-        return { version, value, tables: this.#tables.filter((table) => tracked.written.has(table)).sort() };
+        return { version, value, tables: this.#writtenIn(version, tracked.written) };
       } finally {
         this.#tracked = null;
       }
     });
+  }
+
+  /** The tables a transaction wrote: those its statements name, and those written by a foreign key or a trigger, which the log has or a cascade says. */
+  #writtenIn(version: number, named: ReadonlySet<string>): string[] {
+    const { sql } = this.ctx.storage;
+    const logged = this.#definition.sync.tables;
+    const unnamed = this.#tables.filter((table) => logged.has(table) && !named.has(table));
+    const found = sql.exec<{ name: string }>(
+      "SELECT value AS name FROM json_each(?) WHERE EXISTS (SELECT 1 FROM _changes WHERE version = ? AND tbl = value)",
+      JSON.stringify(unnamed),
+      version,
+    );
+    const written = new Set([...named, ...found.toArray().map(({ name }) => name)]);
+    if (!this.#cascades) {
+      const lower = (names: Iterable<string>) => new Set([...names].map((name) => name.toLowerCase()));
+      this.#cascades = new Map(this.#tables.filter((table) => !logged.has(table)).map((table) => [table, lower(tablesReachingRules(sql, [table]))]));
+    }
+    for (const [table, reaching] of this.#cascades) if ([...written].some((name) => reaching.has(name.toLowerCase()))) written.add(table);
+    return this.#tables.filter((table) => written.has(table)).sort();
   }
 
   /** After the commit, and before the writer hears of it: every synced socket gets what its role may see. */
@@ -418,8 +513,9 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       const now = method.instant && device.now !== undefined && serverNow - device.now <= CLOCK_TRUST_MS ? Math.min(device.now, serverNow) : serverNow;
       const done = this.#transaction((version) => {
         const context = this.#context(method, caller, now);
-        this.#options.guard?.(context, { method: name, args: method.check ? method.check(args) : args }, this.env);
-        const value = method.run(context, args);
+        const checked = method.check ? method.check(args) : args;
+        this.#inOneTurn("guard", () => this.#options.guard?.(context, { method: name, args: checked }, this.env));
+        const value = this.#inOneTurn(name, () => method.run(context, args));
         recordReceipt(sql, caller.identity, id, value, version, serverNow, RECEIPT_KEEP_MS);
         return value;
       });
@@ -431,8 +527,8 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   }
 
   /** Writes from the server's own code (a subclass's RPC method, say), in one transaction; every device is sent what it may see. */
-  protected write<T>(run: (db: Db<S>) => T): T {
-    const done = this.#transaction(() => run(this.#db));
+  protected write<T>(run: (db: Db<S>) => T & InOneTurn<T>): T {
+    const done = this.#transaction(() => this.#inOneTurn("The function given to `write`", () => run(this.#db)));
     this.#committed(done);
     return done.value;
   }
@@ -487,6 +583,22 @@ export function syncObject<S extends Schema, M extends Methods<S>, Env = unknown
       super(ctx, env, definition as unknown as ObjectDefinition<S>, options);
     }
   };
+}
+
+/** What a body says, or null when it isn't JSON. */
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** The ID of a write too large to read, from where a device puts it, so that it ends and those behind it go on. */
+function idOf(data: string | ArrayBuffer): { id?: string } {
+  const start = typeof data === "string" ? data.slice(0, 300) : new TextDecoder().decode(data.slice(0, 300));
+  const id = /^\{"t":"mut","id":"([^"\\]{1,200})"/.exec(start)?.[1];
+  return id === undefined ? {} : { id };
 }
 
 function send(ws: WebSocket, message: Record<string, unknown>) {

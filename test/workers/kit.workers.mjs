@@ -27,7 +27,7 @@ describe("the methods", () => {
     expect(value(await ask(name, OWNER, "add", { id: "a", title: "public" }))).toBeNull();
     expect(value(await ask(name, GUEST, "list"))).toEqual([{ id: "a", title: "public" }]);
     for (const method of ["list", "add", "clear"])
-      expect(await ask(name, STRANGER, method, { id: "b", title: "b" })).toEqual({ ok: false, error: { code: "forbidden" } });
+      expect(await ask(name, STRANGER, method, { id: "b", title: "b" })).toMatchObject({ ok: false, error: { code: "forbidden" } });
     expect(value(await ask(name, STRANGER, "whoami"))).toEqual({ role: null, user: STRANGER });
     expect(value(await ask(name, GUEST, "whoami"))).toEqual({ role: "guest", user: GUEST });
     expect(await rows(name)).toEqual([{ id: "a", title: "public" }]);
@@ -58,9 +58,9 @@ describe("the methods", () => {
 
   it("say why they refuse, and nothing of what broke", async () => {
     const name = fresh();
-    expect(await ask(name, GUEST, "clear")).toEqual({ ok: false, error: { code: "forbidden", data: "Only the owner clears it." } });
+    expect(await ask(name, GUEST, "clear")).toEqual({ ok: false, error: { code: "forbidden", data: "Only the owner clears it." }, ran: false });
     const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    expect(await ask(name, OWNER, "broken")).toEqual({ ok: false, error: { code: "internal" } });
+    expect(await ask(name, OWNER, "broken")).toEqual({ ok: false, error: { code: "internal" }, ran: false });
     expect(said).toHaveBeenCalledOnce();
     said.mockRestore();
     // Its first write went with it.
@@ -88,7 +88,7 @@ describe("the methods", () => {
 describe("the guard", () => {
   it("refuses in the write's transaction, knowing the caller's role", async () => {
     const name = fresh();
-    expect(await ask(name, GUEST, "add", { id: "a", title: "banned" })).toEqual({ ok: false, error: { code: "invalid_args", data: "Not for guest." } });
+    expect(await ask(name, GUEST, "add", { id: "a", title: "banned" })).toEqual({ ok: false, error: { code: "invalid_args", data: "Not for guest." }, ran: false });
     expect(await rows(name)).toEqual([]);
   });
 });
@@ -131,6 +131,14 @@ describe("the Worker", () => {
     expect(await status(`/live/kit/${name}/call`, OWNER, null)).toBe(400);
     expect(await status(`/live/kit/${name}/else`, OWNER, {})).toBe(200); // The host's own: no address of an object.
     expect((await SELF.fetch(`${ORIGIN}/live/kit/${name}`, { headers: await authorization(OWNER) })).status).toBe(426);
+  });
+
+  it("says of a refused mutation that it hasn't run, only where the object looked", async () => {
+    const said = async (user, body) => (await post(`/live/kit/${name}/call`, user, body)).json();
+    const name = fresh();
+    expect(await said(GUEST, { method: "clear", mutationId: "a" })).toMatchObject({ error: { code: "forbidden" }, ran: false });
+    expect(await said(null, { method: "clear", mutationId: "a" })).toEqual({ error: { code: "unauthenticated" } });
+    expect(await said(GUEST, { method: "nothing", mutationId: "a" })).toEqual({ error: { code: "unknown_method" } });
   });
 
   it("wakes no object for a stranger, a bad token, a name that can't be or a kind it hasn't", async () => {
@@ -348,6 +356,103 @@ describe("the object's name", () => {
     });
     expect(names).toBe("team");
   });
+
+  const wokenOver = (more) =>
+    runInDurableObject(objectOf(fresh(), "kit"), async (_instance, state) => {
+      class Named extends syncObject(kitDefinition, { verify: () => ({ userId: OWNER, identity: OWNER, exp: 9e9 }) }) {
+        get called() {
+          return this.objectName;
+        }
+      }
+      const start = async () => {
+        const object = new Named(state, env);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return object;
+      };
+      await state.storage.delete("rowtide:name");
+      return more({ start, state });
+    });
+
+  it("leaves the key `name` to a subclass", () =>
+    wokenOver(async ({ start, state }) => {
+      const object = await start();
+      await object.call("token", "team", { method: "list", args: null });
+      await state.storage.put("name", "Ada's holiday plans");
+      const woken = await start();
+      expect(woken.called).toBe("team");
+      await woken.call("token", "team", { method: "list", args: null });
+      expect(await state.storage.get("name")).toBe("Ada's holiday plans");
+    }));
+
+  it("is found where an earlier release kept it", () =>
+    wokenOver(async ({ start, state }) => {
+      await state.storage.put("name", "team");
+      expect((await start()).called).toBe("team");
+    }));
+});
+
+describe("what a request may take", () => {
+  const large = (size) => ({ method: "list", args: "x".repeat(size) });
+  /** A body that doesn't say its length. */
+  const streamed = async (name, action, size, seen = {}) => {
+    let left = size;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (left <= 0) return controller.close();
+        left -= 65_536;
+        seen.read = size - left;
+        controller.enqueue(new Uint8Array(65_536).fill(32));
+      },
+    });
+    return runInDurableObject(objectOf(name, "kit"), async (object) => {
+      const response = await object.fetch(new Request(`${ORIGIN}/live/kit/${name}/${action}`, { method: "POST", headers: await authorization(OWNER), body }));
+      return { status: response.status, body: await response.json() };
+    });
+  };
+
+  it("is 1 MB for a call", async () => {
+    const name = fresh();
+    expect((await post(`/live/kit/${name}/call`, OWNER, large(1_000_000))).status).toBe(200);
+    const refused = await post(`/live/kit/${name}/call`, OWNER, large(1_100_000));
+    expect([refused.status, await refused.json()]).toEqual([413, { error: { code: "too_large" } }]);
+  });
+
+  it("is 64 KB for a catch-up", async () => {
+    expect((await post(`/live/kit/${fresh()}/catch-up`, OWNER, large(70_000))).status).toBe(413);
+  });
+
+  it("is counted while it is read when no length was given, and the rest is left", async () => {
+    const seen = {};
+    expect(await streamed(fresh(), "call", 20 * 1024 * 1024, seen)).toEqual({ status: 413, body: { error: { code: "too_large" } } });
+    expect(seen.read).toBeLessThan(2 * 1024 * 1024);
+    expect((await streamed(fresh(), "catch-up", 131_072)).status).toBe(413);
+  });
+
+  it("wakes no object when it is too large", async () => {
+    const { default: worker } = await import("./worker.mjs");
+    const reached = vi.fn();
+    const KIT = { idFromName: (name) => name, get: () => ({ fetch: reached }) };
+    const request = new Request(`${ORIGIN}/live/kit/a/call`, { method: "POST", headers: await authorization(OWNER), body: JSON.stringify(large(1_100_000)) });
+    request.headers.set("content-length", "1100000");
+    expect((await worker.fetch(request, { ...env, KIT }, {})).status).toBe(413);
+    expect(reached).not.toHaveBeenCalled();
+  });
+
+  it("is the same on a socket, where only the large write is refused", async () => {
+    const socket = await openSocket(fresh(), OWNER, "kit");
+    socket.send({ t: "mut", id: "big", method: "add", args: { id: "a", title: "x".repeat(1_100_000) }, now: Date.now() });
+    expect((await socket.next("error", "big")).error).toEqual({ code: "too_large" });
+    socket.send({ t: "mut", id: "small", method: "add", args: { id: "a", title: "x" }, now: Date.now() });
+    expect(await socket.next("mutResult", "small")).toMatchObject({ value: null });
+    socket.close();
+  });
+
+  it("is what the host says", () =>
+    runInDurableObject(objectOf(fresh(), "kit"), async (_instance, state) => {
+      const object = new (syncObject(kitDefinition, { verify: () => ({ userId: OWNER, identity: OWNER, exp: 9e9 }), maxCallBytes: 2_000_000 }))(state, env);
+      const status = async (size) => (await object.fetch(new Request(`${ORIGIN}/live/kit/a/call`, { method: "POST", headers: { authorization: "Bearer x" }, body: JSON.stringify(large(size)) }))).status;
+      expect([await status(1_500_000), await status(2_100_000)]).toEqual([200, 413]);
+    }));
 });
 
 it("a query's answer names the tables it read", async () => {

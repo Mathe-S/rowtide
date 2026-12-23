@@ -27,6 +27,7 @@ const WORDS: Partial<Record<string, string>> = {
   forbidden: "You can't do that here.",
   not_found: "That isn't there any more.",
   conflict: "That can't be done as things are now.",
+  too_large: "That is too large to send.",
 };
 
 /** A refusal in words: the server's message, which is safe to show, or a sentence for its code. */

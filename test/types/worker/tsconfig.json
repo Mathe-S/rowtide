@@ -1,0 +1,10 @@
+{
+  "extends": "../../../examples/tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["@cloudflare/workers-types"],
+    "allowImportingTsExtensions": true,
+    "paths": { "@rowtide/sync/*": ["../../../src/*/index.ts"] }
+  },
+  "include": ["*.ts"]
+}

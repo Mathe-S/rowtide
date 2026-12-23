@@ -70,6 +70,7 @@ const FIRST_CARDS = [
 
 export class Board extends syncObject<typeof board.schema, typeof board.methods, Env>(board, {
   verify,
+  maxCallBytes: MAX_MESSAGE,
   guard({ db }, { args }) {
     const { title } = args as { title?: string };
     const refused = title === undefined ? null : refusedTitle(title);
@@ -82,11 +83,11 @@ export class Board extends syncObject<typeof board.schema, typeof board.methods,
 
   #asked = this.ctx.storage.kv.get<number>("asked") ?? 0;
 
-  /** Counts one more request or message; false once the board has had them all. Kept now and then, as the object forgets it when it sleeps. */
+  /** Counts one more request or message; false once the board has had them all. Kept each time: the object forgets it when it sleeps, which it does after ten quiet seconds. */
   #counted(): boolean {
     if (this.#asked >= MAX_ASKED) return false;
     this.#asked++;
-    if (this.#asked % 50 === 0) this.ctx.storage.kv.put("asked", this.#asked);
+    this.ctx.storage.kv.put("asked", this.#asked);
     return true;
   }
 
@@ -175,6 +176,7 @@ async function newBoard(request: Request, env: Env): Promise<Response> {
 
 const worker = syncWorker<Env>({ board: "BOARD" }, {
   verify,
+  maxCallBytes: MAX_MESSAGE,
   allow: ({ name }, _caller, env) => isBoard(env, name),
   fetch(request, env) {
     const { pathname } = new URL(request.url);

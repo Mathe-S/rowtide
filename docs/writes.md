@@ -428,7 +428,9 @@ A schema change does keep them
   confirmed write over HTTP, or keep the large part in a file store and
   write its address. A write saved under a higher limit is undone when the
   replica is next opened and ends as `refused` with `too_large`; those behind
-  it go out.
+  it go out. The kit's object takes 1 MB
+  ([`maxCallBytes`](./kit.md#the-durable-object)), over HTTP too: with a higher
+  limit here, raise that as well.
 - **A saved replica.** Waiting writes are in the file
   ([above](#writes-that-outlive-the-browser)). There is no time limit while
   the socket is down. Once

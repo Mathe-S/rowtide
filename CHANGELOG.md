@@ -154,6 +154,20 @@ to 11.
   - A commit no longer reads every receipt of the last minute.
   - Text cut in the middle of an emoji is stored the same by the object and the replica
     (the kit).
+  - *The kit.* A write or query goes out only as the person who started it, also when
+    someone else signs in meanwhile or in another tab. The next person never sees the
+    last one's answer.
+  - A confirmed write whose answer was lost is called refused only when the object knows
+    that it hadn't run.
+  - A request without an answer is given up after 30 seconds, and `useQuery` keeps
+    asking while a replica is being filled.
+  - An async `guard`, method or `write` callback fails and commits nothing. The types
+    refuse an async guard and callback.
+  - A `roleOf` that writes is refused.
+  - A call may take 1 MB (`maxCallBytes`) and a catch-up 64 KB. What is larger gets a 413
+    with `too_large`.
+  - Queries the server answers are asked again after a cascade.
+  - The kit keeps the object's name under `rowtide:name`, so a subclass may use `name`.
 - **`pendingWrites()` and `cancelWrite(id)`** on `ReplicaHandle`.
 - Replica format 4 has three more columns, added to a file of alpha.0 in place.
 - The messages between tabs, hub and holder changed: raise your

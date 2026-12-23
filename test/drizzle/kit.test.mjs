@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { deviceRunner } from "../../src/drizzle/device.ts";
 import { sqliteTable, text as textColumn } from "drizzle-orm/sqlite-core";
 import { describe, expect, it, vi } from "vitest";
 import { appNames, workerRole } from "../../src/drizzle/browser/names.ts";
@@ -19,6 +20,39 @@ const refusal = (run) => {
   }
   return null;
 };
+
+it("an async method fails in the replica, and writes nothing later", async () => {
+  const notes = sqliteTable("notes", { id: textColumn("id").primaryKey() });
+  const late = vi.fn();
+  const definition = defineObject({
+    kind: "late",
+    schema: { notes },
+    migrations: [],
+    roles: ["member"],
+    roleOf: () => "member",
+    visibility: { notes: { member: all } },
+    methods: ({ mutation }) => ({
+      add: mutation({
+        instant: true,
+        async run({ db }) {
+          await Promise.resolve();
+          try {
+            db.insert(notes).values({ id: "a" }).run();
+          } catch (error) {
+            late(error.message);
+          }
+        },
+      }),
+    }),
+  });
+  const exec = vi.fn();
+  const input = { objectName: "x", role: "member", caller: { userId: "ada", identity: "ada" }, method: "add", args: null, now: 0 };
+  // Not run here: the server, which it is sent to, refuses it and reports why.
+  expect(deviceRunner(definition).write({ sql: { exec }, transactionSync: (run) => run() }, input)).toEqual({ local: false, reason: "unavailable" });
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(late).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("can't be async"));
+  expect(exec).not.toHaveBeenCalled();
+});
 
 describe("arguments", () => {
   it("pass or are refused by name", () => {

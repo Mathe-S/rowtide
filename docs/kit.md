@@ -73,7 +73,8 @@ detail, and reaches you through [`report`](#the-durable-object).
 
 `roleOf` finds the caller's role in the object's own rows. Null means no
 access: their replica is deleted, and they may call nothing except a method for
-`anyone`.
+`anyone`. It only reads: one that writes throws, as no device would hear of the rows.
+Add a person in a method for `anyone`, like `claim`.
 
 <!-- excerpt: examples/excerpts/worker/kit-object.ts#roles -->
 ```ts
@@ -251,6 +252,12 @@ Its other options:
   with the rows on the server. The page hears the result in `onChecked`, an option of
   `createSync`.
 - `limits`: as in `SocketSyncHost`.
+- `maxCallBytes`: what a call may take over HTTP or on the socket, 1 MB when left
+  out. All of it is in the object's memory at once. Give `syncWorker` or `routeSync`
+  the same number: the Worker then refuses a larger one before it reaches an object.
+  Raise it with `hub.maxWriteBytes`, which limits an instant write to 512 KB in the
+  browser. A catch-up may take 64 KB. What is larger gets a 413 with `too_large`; on
+  the socket only that write is refused.
 
 ### Write from the server
 
@@ -269,6 +276,13 @@ export class NotesObject extends syncObject(notes, { verify }) {
 
 `this.db` is for reading. A write made with it and not with `write` reaches no
 device when it happens.
+
+The function can't be async: a transaction doesn't wait. The types refuse one, and
+if it answers a promise anyway, `write` throws and nothing is kept. Fetch what you
+need before you call it.
+
+In the object's storage, the key `rowtide:name` and the tables whose names begin
+with `_` are the kit's.
 
 A public method can be called by any Worker with the binding, and nobody is
 signed in there. Check who asks before you call it.
@@ -313,9 +327,13 @@ export const LimitedNotesObject = syncObject(notes, {
 An instant write has shown in the replica by then, so a refusal takes it back.
 `guard` hears of writes only, not of queries. Its third argument is the Worker's `env`.
 
+Like a method, `guard` can't be async: the transaction doesn't wait for it. One that
+answers a promise fails every write, and the report says why. Look up what takes
+time in the Worker, in [`allow`](#the-worker).
+
 ## The Worker
 
-`syncWorker(kinds, { verify, allow, fetch })` is a whole Worker: it answers
+`syncWorker(kinds, { verify, allow, maxCallBytes, fetch })` is a whole Worker: it answers
 `/live/<kind>/<name>` and what is under it (`/snapshot`, `/catch-up` and `/call`), and
 hands every other request to `fetch`. `kinds` names the binding for each kind.
 
@@ -540,12 +558,14 @@ answer. `from` says where it came from.
   another build of the page has the replicas, when the method reads a table the
   role isn't sent, has a `history` or needs a part that isn't here, and when the
   connection has been down for five seconds though the server answers. In that last
-  case nothing tells the page what others change, so it asks every 15 seconds while
-  the tab is in view.
+  case, and while the replica is being filled, nothing tells the page what others
+  change, so it asks every 15 seconds while the tab is in view.
 - **Neither can:** `error.code` is `unavailable`.
 
 While another answer is on its way, or can't be had, `value` stays the last one
-shown. Show `error` as well: an empty list and a failed one look the same.
+shown. Show `error` as well: an empty list and a failed one look the same. When
+someone else signs in, nothing of the last person's stays. A request without an
+answer after 30 seconds is given up.
 
 Without a network, or with the server down, the replica goes on: it answers, and
 instant writes wait in it. A browser that says it is online may still not reach
@@ -568,8 +588,14 @@ argument, hears of every write of the component.
 `refusalText(error)` puts the error into words: the server's own message, or a
 sentence for its code. With `unavailable` and
 `undone: false`, `refusalText` says that it *may* not have been saved, when that is
-so: the answer of a write over HTTP can be lost after the write ran. The kit sends
-such a write once more under the same ID, so it runs once, and then gives up.
+so: the answer of a write over HTTP can be lost after the write ran, or not come
+within 30 seconds. The kit sends such a write once more under the same ID, so it
+runs once, and then gives up. If that second try is refused, you hear the refusal
+only when the object says that the first one hadn't run.
+
+A write belongs to the person who made it. If they sign out, or someone else signs in,
+also in another tab, before it went out, it isn't sent and ends with
+`unauthenticated`. If it may have gone out, it ends as above.
 
 `onShown`, in the call's options, runs when the write shows: clear the form there.
 Writes refused on a later visit are in `useLateOutcomes(replica.handle)`
@@ -616,6 +642,11 @@ stopped, also when the person is given access afterwards. Call
   peer: install it yourself.
 - **The kit reads each statement's text** to learn which tables it touches, raw SQL
   included. It can't see through a view or a trigger: name the tables themselves.
+  A write names the tables its foreign keys reached (`ON DELETE CASCADE` and the like)
+  too. One that a trigger of yours wrote is named only when it is in the change log,
+  so not when it is `notSent`.
+- **A method, `guard` and `write` can't be async.** They run in a transaction, which
+  doesn't wait.
 - **A migration can't rebuild a table that others point at** with `ON DELETE CASCADE`,
   `SET NULL` or `SET DEFAULT` while they have rows. drizzle-kit does that to change a
   column: it copies the table, drops it and renames the copy. The drop runs those

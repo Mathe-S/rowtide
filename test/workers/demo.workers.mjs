@@ -143,9 +143,12 @@ describe("a board", () => {
       };
       const id = crypto.randomUUID();
       const taken = [await count("add", { id, title: "a", column: "todo" }), await count("change", { id, title: "b", column: "done" }), await count("remove", { id })];
-      cursors.length = 0;
-      await board.call(await tokenFor("visitor-1"), name, { method: "add", args: { id, title: "see example.com", column: "todo" } });
-      expect(cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0)).toBeLessThanOrEqual(2);
+      // Turned down by the filter, by the method, and by its arguments.
+      for (const [method, args] of [["add", { id, title: "see example.com", column: "todo" }], ["change", { id, title: "gone" }], ["add", { id, title: "a", column: "none" }]]) {
+        cursors.length = 0;
+        expect((await board.call(await tokenFor("visitor-1"), name, { method, args })).ok).toBe(false);
+        expect(cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0), method).toBeLessThanOrEqual(2);
+      }
       return taken;
     });
     expect(Math.max(...written), String(written)).toBeLessThanOrEqual(8);
@@ -177,6 +180,22 @@ describe("a board", () => {
       return [await get(), await get(), state.storage.kv.get("asked")];
     });
     expect(statuses).toEqual([200, 429, 2_000]);
+  });
+
+  it("counts every one of them, however often it sleeps", async () => {
+    const name = await makeName(env);
+    await call(name, { method: "list" });
+    const asked = await runInDurableObject(stubOf(name), async (_instance, state) => {
+      const before = state.storage.kv.get("asked");
+      for (let wake = 0; wake < 3; wake++) await new Board(state, env).fetch(new Request(`${ORIGIN}/live/board/${name}/snapshot`, { headers: { authorization: `Bearer ${await tokenFor("v")}` } }));
+      return state.storage.kv.get("asked") - before;
+    });
+    expect(asked).toBe(3);
+  });
+
+  it("takes no large body over HTTP either", async () => {
+    const name = await makeName(env);
+    expect(await call(name, { method: "add", args: { id: "x".repeat(17_000) } })).toMatchObject({ status: 413, error: { code: "too_large" } });
   });
 
   it("is deleted when it ends", async () => {

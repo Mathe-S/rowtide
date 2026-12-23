@@ -104,6 +104,20 @@ afterEach(() => {
   engine.signOutReplicas.mockClear();
 });
 
+/** What the page sends from now on, each answered or lost by the test. */
+const heldBack = () => {
+  const sent = [];
+  vi.stubGlobal(
+    "fetch",
+    (_url, { headers, body, signal }) =>
+      new Promise((resolve, lose) => sent.push({ person: JSON.parse(atob(headers.authorization.split(".")[1])).sub, ...JSON.parse(body), signal, lose, answer: (said) => resolve({ json: async () => said }) })),
+  );
+  return sent;
+};
+/** Past the wait before a second try. */
+const retried = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 1_050))));
+const MAYBE = { ok: false, error: { code: "unavailable", data: expect.stringContaining("may not") }, undone: false };
+
 describe("useReplica and useQuery", () => {
   it("open the object and show what its replica answers", async () => {
     await show({ person: "owner1" });
@@ -218,6 +232,36 @@ describe("useReplica and useQuery", () => {
     expect(page.list.from).toBe("replica");
   });
 
+  it("ask every so often while a replica stays unopened, as nothing tells of changes", async () => {
+    await show({ person: "owner1" });
+    const [handle] = engine.started[0].handles;
+    const every = vi.spyOn(globalThis, "setInterval");
+    await act(async () => handle.watching.listener({ local: false, reason: "not-ready" }));
+    const [[ask]] = every.mock.calls.filter(([, ms]) => ms === 15_000);
+    await act(async () => void ask());
+    await settle();
+    expect(asked).toHaveLength(1);
+    every.mockRestore();
+  });
+
+  it("give up on a request that hangs, and ask again at the next change", async () => {
+    const within = vi.spyOn(AbortSignal, "timeout");
+    await show({ person: "owner1" });
+    const [handle] = engine.started[0].handles;
+    const sent = heldBack();
+    await act(async () => handle.watching.listener({ local: false, reason: "unruled" }));
+    await settle();
+    expect(within).toHaveBeenCalledExactlyOnceWith(30_000);
+    expect(sent[0].signal).toBe(within.mock.results[0].value);
+    sent[0].lose(new DOMException("too long", "TimeoutError"));
+    await settle();
+    expect(page.list.error).toEqual({ code: "unavailable" });
+    await act(async () => handle.change());
+    await settle();
+    expect(sent).toHaveLength(2);
+    within.mockRestore();
+  });
+
   it("without a hub, ask again after the page's own write and when the tab is looked at", async () => {
     engine.startFails = true;
     await show({ person: "owner1" });
@@ -284,6 +328,55 @@ describe("another person", () => {
     expect(asked.at(-1).person).toBe("guest1");
   });
 
+  it.each([
+    ["the next person", () => show({ person: "guest1" })],
+    ["no one, and then the next person", async () => (await show({ person: null }), show({ person: "guest1" }))],
+    ["no one", () => show({ person: null })],
+  ])("never sends the write of the one before: its answer was lost, and there is %s", async (_who, next) => {
+    await show({ person: "owner1" });
+    const sent = heldBack();
+    const done = page.write("clear");
+    await settle();
+    await next();
+    sent[0].lose(new TypeError("network changed"));
+    await retried();
+    expect(await done).toEqual(MAYBE);
+    expect(sent.filter(({ method }) => method === "clear").map(({ person }) => person)).toEqual(["owner1"]);
+  });
+
+  it("never sends the write of the one before: their replica hadn't answered", async () => {
+    await show({ person: "owner1" });
+    let stopped;
+    engine.started[0].handles[0].write.mockImplementation(() => new Promise((resolve) => (stopped = resolve)));
+    const done = page.write("add", { id: "a", title: "owner's" });
+    await settle();
+    await show({ person: "guest1" });
+    // What a tab answers for a call that its stop ended: the hub may have sent it.
+    stopped({ local: false, reason: "unavailable" });
+    expect(await done).toEqual(MAYBE);
+    expect(asked.filter(({ method }) => method === "add")).toEqual([]);
+  });
+
+  it("who signed in from another tab isn't who this page writes as", async () => {
+    await show({ person: "owner1" });
+    getToken.mockImplementation(async () => token("guest1"));
+    expect(await page.write("clear")).toEqual({ ok: false, error: { code: "unauthenticated" }, undone: false });
+    expect(asked).toEqual([]);
+  });
+
+  it("isn't shown what a query answered the one before, without sync", async () => {
+    engine.startFails = true;
+    answer = () => ({ ok: true, value: ["owner1's private row"], version: 1 });
+    await show({ person: "owner1" });
+    expect(page.list.value).toEqual(["owner1's private row"]);
+    const sent = heldBack();
+    await show({ person: "guest1" });
+    expect([sent.at(-1).person, page.list.value]).toEqual(["guest1", undefined]);
+    sent.at(-1).lose(new TypeError("offline"));
+    await settle();
+    expect(page.list).toEqual({ value: undefined, error: { code: "unavailable" }, from: "server" });
+  });
+
   it("is no one: nothing runs, and nothing is asked", async () => {
     await show({ person: null });
     expect([engine.started.length, asked.length, getToken.mock.calls.length]).toEqual([0, 0, 0]);
@@ -345,6 +438,28 @@ describe("useWrite", () => {
     let tries = 0;
     vi.stubGlobal("fetch", async () => (tries++ ? { json: async () => ({ ok: true, value: 3, version: 1 }) } : Promise.reject(new TypeError("lost"))));
     expect(await page.write("clear")).toEqual({ ok: true, value: 3, instant: false });
+  });
+});
+
+describe("a second try that is refused", () => {
+  const secondTry = async (said) => {
+    await show({ person: "owner1" });
+    const sent = heldBack();
+    const done = page.write("clear");
+    await settle();
+    sent[0].lose(new TypeError("lost"));
+    await retried();
+    sent[1].answer(said);
+    return done;
+  };
+
+  it("is a refusal when the object found that the first hadn't run", async () => {
+    const error = { code: "forbidden", data: "Only the owner clears it." };
+    expect(await secondTry({ error, ran: false })).toEqual({ ok: false, error, undone: false });
+  });
+
+  it("may have been saved when it was turned down before that", async () => {
+    expect(await secondTry({ error: { code: "forbidden" } })).toEqual(MAYBE);
   });
 });
 
