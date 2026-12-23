@@ -8,6 +8,7 @@ import type { LinkSocket, SocketHandlers } from "./link-wire.js";
 import type { CopyAnswer, CopyInspection, CopyPhase, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
+import { tell } from "./tell.js";
 
 /** The in-page hub a tab runs where there is no `SharedWorker`. */
 export type TabHub = { connect(port: MessagePort): void; close(): void };
@@ -646,7 +647,7 @@ class TabSync implements DeviceSync {
     this.#port?.close();
     for (const entry of this.#entries.values()) {
       entry.status = { ...entry.status, phase: "waiting" };
-      for (const listener of [...entry.statusListeners]) listener(entry.status);
+      for (const listener of [...entry.statusListeners]) tell(listener, entry.status);
     }
     this.#update();
     this.#forgetHub("The shared worker died");
@@ -719,7 +720,7 @@ class TabSync implements DeviceSync {
   #setLate(entry: Entry, outcomes: readonly LateOutcome[]) {
     if (entry.late === outcomes) return;
     entry.late = outcomes;
-    for (const listener of [...entry.lateListeners]) listener(outcomes);
+    for (const listener of [...entry.lateListeners]) tell(listener, outcomes);
   }
 
   #attach(port: MessagePort, generation: string) {
@@ -796,7 +797,7 @@ class TabSync implements DeviceSync {
         if (!entry) return;
         entry.status = message.status;
         if (message.status.phase === "stalled") for (const stalled of [...entry.stallWaiters]) stalled();
-        for (const listener of [...entry.statusListeners]) listener(message.status);
+        for (const listener of [...entry.statusListeners]) tell(listener, message.status);
         return;
       }
       case "changed": {
@@ -804,7 +805,7 @@ class TabSync implements DeviceSync {
         const change: CopyChange = message.notice
           ? { tables: message.tables, version: message.version, notice: message.notice }
           : { tables: message.tables, version: message.version };
-        for (const listener of [...(entry?.changeListeners ?? [])]) listener(change);
+        for (const listener of [...(entry?.changeListeners ?? [])]) tell(listener, change);
         return;
       }
       case "settled": {
@@ -990,6 +991,6 @@ class TabSync implements DeviceSync {
     if (this.#state.status === "ready" && status !== "ready") this.#opening++;
     this.#state = next;
     this.#watchHandOver();
-    for (const listener of [...this.#stateListeners]) listener(next);
+    for (const listener of [...this.#stateListeners]) tell(listener, next);
   }
 }

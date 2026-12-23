@@ -4,6 +4,7 @@ import { diskFiles, migrations, SCHEMA } from "../support/copies.mjs";
 import { LOCATION, tabApp } from "../support/transport/app.mjs";
 import { FakeObject } from "../support/transport/fake-object.mjs";
 import { BOARD, FakeServer, loadSqlite, PERSON, testHolder, tokenFor } from "../support/transport/test-hub.mjs";
+import { uncaughtIn } from "../support/uncaught.mjs";
 
 // The transport's smaller parts: backoff, the holder's store and snapshot
 // handling, watched queries, and a tab that can't start or talks to a hub of
@@ -193,6 +194,22 @@ describe("a watched query", () => {
     driven.change("cards");
     await driven.answer({ ...local(3, "older"), opening: 1 });
     expect(seen).toHaveLength(2);
+  });
+
+  it("goes on after a listener threw, and gives it the answer again", async () => {
+    const seen = [];
+    const threw = await uncaughtIn(async () => {
+      const driven = drivenSource();
+      watchCopy(driven.source, (answer) => {
+        seen.push(answer.value);
+        if (seen.length === 1) throw new Error("the page's own");
+      });
+      await driven.answer(local(1, "same"));
+      driven.status();
+      await driven.answer(local(1, "same"));
+    });
+    expect(threw).toEqual(["the page's own"]);
+    expect(seen).toEqual(["same", "same"]);
   });
 
   it("tries again after not ready on any change or status, and not after the code decided", async () => {

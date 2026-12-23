@@ -1,4 +1,5 @@
 import type { CopyAnswer } from "./messages.js";
+import { tell } from "./tell.js";
 
 /**
  * One query kept current from a copy: it runs, then runs again
@@ -23,6 +24,8 @@ import type { CopyAnswer } from "./messages.js";
  *   copy's state (a handler whose reads depend on its data could read a
  *   ruled table next time; it stays with the object until it is watched
  *   anew).
+ * - **A listener that throws** is reported, and given the answer of the next
+ *   change or status.
  * - Nothing is delivered after the returned function is called.
  */
 
@@ -73,8 +76,7 @@ export function watchCopy(source: WatchSource, listener: (answer: CopyAnswer) =>
         }
         heldBack = false;
         if (answer.local) [shown, opening] = [answer.version, answer.opening];
-        last = answer;
-        listener(answer);
+        last = tell(listener, answer) ? answer : null;
       } while (again && !stopped);
     } finally {
       running = false;
