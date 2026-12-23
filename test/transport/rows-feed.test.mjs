@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { feedRows } from "../../src/browser/rows-feed.ts";
 import { scope } from "../../src/core/index.ts";
 import { runnerInParts } from "../support/transport/app.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
+import { uncaughtIn } from "../support/uncaught.mjs";
 import { boardSpec, OTHER, PERSON, tabSync, testHolder, until } from "../support/transport/test-hub.mjs";
 
 // Whole tables fed to a page (`ReplicaHandle.feedRows`), and what a tab says of itself (`DeviceSync.inspect`), over a real hub and holder.
@@ -98,6 +100,69 @@ describe("a feed of whole tables", () => {
     // Whole from the new holder, before anything that changed since.
     expect(fed[1].tables.cards.whole).toBe(true);
     expect(fed.map(({ version }) => version)).toEqual(fed.map(({ version }) => version).toSorted((one, other) => one - other));
+    await sync.stop();
+  });
+
+  it("gives a listener that threw the same rows again, and the other listeners theirs at once", async () => {
+    const { sync, replica } = await opened();
+    const [one, two] = [new Set(), new Set()];
+    let fail = false;
+    const take = (ids, { cards }) => cards.rows.forEach(([id]) => ids.add(id));
+    replica
+      .feedRows(({ tables }) => {
+        if (fail) throw new Error("the page's own");
+        take(one, tables);
+      })
+      .want("cards");
+    replica.feedRows(({ tables }) => take(two, tables)).want("cards");
+    await until(() => expect([one.size, two.size]).toEqual([2, 2]));
+    const threw = await uncaughtIn(async () => {
+      fail = true;
+      f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
+      await until(() => expect([...two]).toEqual(["a", "b", "c"]));
+      await settled();
+    });
+    expect(new Set(threw)).toEqual(new Set(["the page's own"]));
+    fail = false;
+    // With no further change, too.
+    await until(() => expect([...one].sort()).toEqual(["a", "b", "c"]));
+    await sync.stop();
+  });
+
+  it("reads again when a change before the one it hears of never came, or came in another opening", async () => {
+    let hear;
+    let reads = 0;
+    let point = { opening: 1, changes: 1 };
+    const source = {
+      read: async () => (reads++, { local: true, version: 1, point, tables: { cards: { whole: true, key: ["id"], columns: ["id"], rows: [], remove: [] } } }),
+      onChange: (listener) => ((hear = listener), () => undefined),
+      onStatus: () => () => undefined,
+    };
+    const readsAfter = async (opening, changes) => {
+      const before = reads;
+      point = { opening, changes };
+      // Its own rows are as they were, as far as this one says.
+      hear(["notes", "cards"], { point, tables: { cards: null } });
+      await settled();
+      return reads - before;
+    };
+    feedRows(source, () => undefined).want("cards");
+    await settled();
+    expect(await readsAfter(1, 2)).toBe(0);
+    expect(await readsAfter(1, 3)).toBe(0);
+    expect(await readsAfter(1, 5)).toBe(1);
+    expect(await readsAfter(1, 6)).toBe(0);
+    expect(await readsAfter(2, 1)).toBe(1);
+  });
+
+  it("tries a read that failed again", async () => {
+    const holder = f.holder();
+    const { sync, replica } = await opened(holder);
+    const fed = [];
+    const read = vi.spyOn(holder, "rows").mockRejectedValueOnce(new Error("disk I/O error"));
+    replica.feedRows((rows) => fed.push(rows)).want("cards");
+    await until(() => expect(fed.map(({ tables }) => idsOf(tables.cards))).toEqual([["a", "b"]]));
+    expect(read).toHaveBeenCalledTimes(2);
     await sync.stop();
   });
 

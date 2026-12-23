@@ -193,12 +193,22 @@ older one after a rollback.
    they are gone.
 
 Tabs that let go read `waiting`, their queries and instant writes answer
-`not-ready`, and the host uses the server. They don't ask for the replicas
+`not-ready`, and the host uses the server. A watched query keeps its last
+answer for a second, since most hand-overs are shorter, and then says
+`not-ready` too. While their hub's socket is up the tabs still hear which
+tables others change; once it drops with no write waiting, it isn't opened
+again until the hub has a holder, so ask the server now and then
+(the kit does). They don't ask for the replicas
 back. They get the lock when the tabs that wait before them have closed, and
 their hub takes up the writes the other one had saved. A write still waiting
 in a hub that lost its holder is sent all the same, and its tab hears how it
 ended from the server's answer. A hub that restarted sends nothing until it
 has opened the replica, which may hold older writes.
+
+A person who signs out in one build is signed out in the other too: its tabs
+hear of it over the same channel, its hub ends the session, and the holder
+deletes the files. A build from before 0.3.0-alpha.1 ignores that message
+([what then](./limitations.md#local-retention)).
 
 ### A holder tab that stops answering
 
@@ -210,7 +220,8 @@ undone.
 Where the hub runs in a shared worker, a worker the browser restarts asks
 every tab to introduce itself again, and tabs resend the writes they made. A
 crashed shared worker is noticed through the Web Lock it held: if no new hub
-speaks up within a second, the tabs start one and resend the same way.
+speaks up within a second, the tabs start one and resend the same way. What
+the hub before may have saved and not told is read again then.
 
 ### Storage refused or evicted
 

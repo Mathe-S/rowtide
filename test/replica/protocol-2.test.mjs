@@ -5,7 +5,7 @@ import { ANN, COLUMNS, delta, loadSqlite, migrations, NOW, runner, snapshot } fr
 // What protocol 2 adds to a replica: the object's life, a table's list in
 // parts, a list among some parents, and a snapshot in pages.
 
-const CONFIG = { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 1000, loadSqlite };
+const CONFIG = { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 3_600_000, loadSqlite };
 const OPEN = { person: "ann", object: { kind: "list", name: "home" }, schemaVersion: "v1", migrations };
 
 let store;

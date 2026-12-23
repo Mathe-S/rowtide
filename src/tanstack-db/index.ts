@@ -64,11 +64,17 @@ export function replicaTables(handle: Pick<ReplicaHandle, "key" | "subscribe" | 
 
   const take = ({ tables }: FedRows) => {
     const changes: { member: Member; changes: Change[] }[] = [];
+    const errors: unknown[] = [];
     for (const [table, rows] of Object.entries(tables))
       for (const member of [...(members.get(table) ?? [])]) {
         if (!("reason" in rows)) {
           if (member.ready) member.params.reportHealthy();
-          changes.push({ member, changes: changesTo(member, rows) });
+          try {
+            changes.push({ member, changes: changesTo(member, rows) });
+          } catch (error) {
+            // Its `row` or `getKey` threw: the others get theirs.
+            errors.push(error);
+          }
           continue;
         }
         const error = new TableUnavailableError(table, rows.reason);
@@ -81,15 +87,18 @@ export function replicaTables(handle: Pick<ReplicaHandle, "key" | "subscribe" | 
           member.params.fail(error);
         }
       }
-    together(changes.filter(({ member, changes }) => changes.length > 0 || !member.ready));
+    errors.push(...together(changes.filter(({ member, changes }) => changes.length > 0 || !member.ready)));
+    // The feed reports it, and gives these rows again with the next.
+    raise(errors);
   };
 
   /** The person lost the object: their replica was deleted, and so are these rows. */
   const lost = (phase: ReplicaPhase) => {
     if (phase !== "forbidden" && phase !== "signed-out") return;
     const held = [...members.values()].flatMap((among) => [...among]).filter(({ ready }) => ready);
-    together(held.map((member) => ({ member, changes: emptied(member) })).filter(({ changes }) => changes.length > 0));
+    const errors = together(held.map((member) => ({ member, changes: emptied(member) })).filter(({ changes }) => changes.length > 0));
     for (const [table, among] of members) want(table, among);
+    raise(errors);
   };
 
   /** Every row of a table from here on. */
@@ -145,13 +154,14 @@ function emptied({ held }: Member): Change[] {
   return changes;
 }
 
-/** What a collection must be told, with its rows brought up to date. */
+/** What a collection must be told, with its rows brought up to date once nothing can throw. */
 function changesTo({ options, held }: Member, { whole, key, columns, rows, remove }: TableRows): Change[] {
   const { getKey, table } = options;
   const at = key.map((column) => columns.indexOf(column));
   const changes: Change[] = [];
   const gone = whole ? new Set(held.keys()) : new Set(remove.map(idOf));
   const arrived: Change[] = [];
+  const come: [id: string, row: { key: string | number; row: readonly unknown[] }][] = [];
   for (const row of rows) {
     const id = idOf(at.map((index) => row[index]));
     gone.delete(id);
@@ -159,7 +169,7 @@ function changesTo({ options, held }: Member, { whole, key, columns, rows, remov
     if (before && same(before.row, row)) continue;
     const named = Object.fromEntries(columns.map((column, index) => [column, row[index]]));
     const value = typeof table === "string" ? named : table.row(named);
-    held.set(id, { key: getKey(value), row });
+    come.push([id, { key: getKey(value), row }]);
     arrived.push({ type: before ? "update" : "insert", value });
   }
   // First: a row that came may have the key of one that went, as the collection names them.
@@ -169,29 +179,46 @@ function changesTo({ options, held }: Member, { whole, key, columns, rows, remov
     held.delete(id);
     changes.push({ type: "delete", key: before.key });
   }
+  for (const [id, row] of come) held.set(id, row);
   return [...changes, ...arrived];
 }
 
 /**
  * Commits every collection's changes as one: a live query over several runs
  * once, after the last. TanStack DB does that for what commits within a
- * transaction, so here is one with no writes of its own.
+ * transaction, so here is one with no writes of its own. Returns what was
+ * thrown by those who heard of it, which keeps no collection from its rows.
  */
-function together(changes: { member: Member; changes: Change[] }[]) {
-  if (!changes.length) return;
-  createTransaction({ mutationFn: forward }).mutate(() => {
-    for (const { member, changes: its } of changes) {
-      // The first replaces whatever an earlier run left.
-      member.params.begin({ snapshot: !member.ready });
-      for (const change of its) member.params.write(change as never);
+function together(changes: { member: Member; changes: Change[] }[]): unknown[] {
+  const errors: unknown[] = [];
+  const attempt = (run: () => unknown) => {
+    try {
+      run();
+    } catch (error) {
+      errors.push(error);
     }
-    for (const { member } of changes) member.params.commit();
-  });
+  };
+  if (!changes.length) return errors;
+  attempt(() =>
+    createTransaction({ mutationFn: forward }).mutate(() => {
+      for (const { member, changes: its } of changes) {
+        // The first replaces whatever an earlier run left.
+        member.params.begin({ snapshot: !member.ready });
+        for (const change of its) member.params.write(change as never);
+      }
+      for (const { member } of changes) attempt(() => member.params.commit());
+    }),
+  );
   for (const { member } of changes) {
     if (member.ready) continue;
     member.ready = true;
-    member.params.markReady();
+    attempt(() => member.params.markReady());
   }
+  return errors;
+}
+
+function raise(errors: readonly unknown[]) {
+  if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, "Several listeners of these collections threw");
 }
 
 /** Someone who heard of the change wrote to a collection of their own at once, which made it part of the transaction: it goes to that collection's handler. */

@@ -492,13 +492,18 @@ export class ObjectLink<Caller> {
     return holder ? holder.saved === true : this.#saves;
   }
 
-  /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew. */
+  /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew, and one for `reload` when a page loaded since then does. */
   want(tab: string) {
     this.#wanted.add(tab);
     if (this.#idleTimer) clearTimeout(this.#idleTimer);
     this.#idleTimer = null;
     this.#idleWithWrites = false;
     if (this.#stopped === "forbidden" && this.#wanted.size === 1) this.#stopped = null;
+    if (this.#stopped === "reload") {
+      this.#stopped = null;
+      // Opened again: it lists the writes the stop let go of here.
+      this.#replica = null;
+    }
     this.#drive();
   }
 
@@ -1022,7 +1027,12 @@ export class ObjectLink<Caller> {
         this.#undoing++;
         void run
           .then(
-            (late) => (late.local && !attempt.taken ? this.#undoLate(holder, replica.id, write.id) : undefined),
+            (late) => {
+              if (!late.local) return;
+              if (!attempt.taken) return this.#undoLate(holder, replica.id, write.id);
+              // Its tab closed and the link sends it, so it stays.
+              if ("value" in late) this.#wrote(late);
+            },
             () => void (attempt.taken || this.#leaveOut.add(write.id)),
           )
           .finally(() => {
@@ -1143,7 +1153,6 @@ export class ObjectLink<Caller> {
       this.#saves = opened.saved !== false;
       if (opened.lastCaller) this.#host.remembered?.(opened.lastCaller);
       this.#remember();
-      const reopened = this.#opened;
       this.#opened = true;
       this.#writes.limitsChanged();
       this.#takeUp(opened);
@@ -1155,11 +1164,12 @@ export class ObjectLink<Caller> {
       let toldOfRows = false;
       this.#status = { ...this.#status, version: opened.version };
       const sayVersion = () => {
-        if (this.#handedOff || this.#replica?.id !== opened.id) return;
-        // The holder before may have gone between a commit and its answer, and what it saved isn't told by the version.
-        if (reopened && !toldOfRows && opened.version !== null) this.#host.notify({ t: "changed", object: this.key, tables: opened.tables ?? [], version: null, notice: [] });
+        if (this.#replica?.id !== opened.id) return;
+        // The holder or the hub before may have gone between a commit and its notice, and what was saved isn't told by the version.
+        // Also while the replica reads as stalled: whoever asks then is told so, and asks again after it.
+        if (!toldOfRows && opened.version !== null) this.#host.notify({ t: "changed", object: this.key, tables: opened.tables ?? [], version: null, notice: [] });
         toldOfRows = true;
-        if (said) return;
+        if (this.#handedOff || said) return;
         said = true;
         this.#host.notify({ t: "status", object: this.key, status: this.#status });
       };
@@ -1434,7 +1444,8 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     const replica = this.#replica;
     if (!holder || !replica || replica.generation !== holder.generation || this.#stopped || this.#closed) {
-      // No replica: deltas are dropped (the next holder syncs again).
+      // No replica: deltas are dropped (the next holder syncs again), and the tabs, which read from the object, hear of them.
+      if (!this.#handedOff && !this.#stopped && !this.#closed) for (const item of items) if (item.t === "delta") this.#noticeAlone(item);
       // An answer settles when there is no holder; one that is opening the replica confirms it there.
       // A refusal is held until a replica can record it: told now, the write would still be in the file, and go out again should this hub end first.
       // Only where replicas are in memory is it told at once, to a tab that waits, and the next opening leaves the write out.
@@ -1729,7 +1740,8 @@ export class ObjectLink<Caller> {
    * Tells the tabs of a commit the replica doesn't show yet, without a version,
    * so reads that went to the object ask again. While stalled, as they come:
    * the replica applies them once the holder answers. And for one the replica
-   * can't take, whose rows the next catch-up brings.
+   * can't take, or that came while no tab here holds it, whose rows the next
+   * catch-up brings.
    */
   #noticeAlone(delta: Extract<LinkServerMessage, { t: "delta" }>) {
     if (Array.isArray(delta.changed)) {

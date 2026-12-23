@@ -199,6 +199,21 @@ to 11.
     ([what to know](docs/migrating-to-0.3.md#order-of-the-deploy)).
   - After the disk failed one read, a watched query or a feed of tables asks again by
     itself. It used to wait for the next change.
+  - *Tabs and builds.* **A watched query in a tab left open across a deploy no longer
+    freezes** when another build takes the replicas, or when its own replica stops. It says
+    `local: false`, so your page can ask your server.
+  - Signing out in one build signs the person out in tabs of another too, when both are of
+    this version or later.
+  - A tab of another person or another build no longer hears of the session's changes, and
+    can't dismiss how its writes ended.
+  - Tabs hear which tables changed while no tab holds the replica.
+  - An instant write made offline after the holder tab closed shows at once in watched
+    queries, `useReplicaQuery` and collections. So do rows saved just before a shared worker died,
+    and a write that ran late because its tab closed.
+  - Reloading after a schema change works while an older tab stays open.
+  - A tab no longer counts the waiting writes of a shared worker that died.
+  - A listener that throws is reported as an uncaught error. It no longer keeps other
+    listeners, or itself, from later rows. A feed whose read failed tries again.
 - **`pendingWrites()` and `cancelWrite(id)`** on `ReplicaHandle`.
 - Replica format 4 has three more columns, added to a file of alpha.0 in place.
 - The messages between tabs, hub and holder changed: raise your

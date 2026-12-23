@@ -6,6 +6,7 @@ import { createReplicaRunner, scope, scopeKey } from "../src/core/index.ts";
 import { replicaTables, TableUnavailableError } from "../src/tanstack-db/index.ts";
 import { EDITOR_CARD_COLUMNS, label, migrations, SCHEMA } from "./support/replicas.mjs";
 import { loadSqlite, storeConfig } from "./support/replica/cards.mjs";
+import { uncaughtIn } from "./support/uncaught.mjs";
 
 // A replica's tables as TanStack DB collections (src/tanstack-db), over a real
 // replica. Each card has one comment with its body, and every write changes
@@ -196,6 +197,46 @@ describe("a replica's tables as collections", () => {
     board.status();
     await settled();
     expect(now().a).toBe("A!");
+  });
+
+  it("all get their rows, and become ready, though a page's listener or `getKey` throws", async () => {
+    let fail = true;
+    cards.subscribeChanges(() => {
+      if (fail) throw new Error("the listener's");
+    });
+    const threw = await uncaughtIn(async () => {
+      board.write("w1", { id: "a", add: "!" });
+      await settled();
+      expect([cards.get("a").body, comments.get(1).body]).toEqual(["A!", "A!"]);
+    });
+    expect(threw).toEqual(["the listener's"]);
+    fail = false;
+
+    // One feed gives both their first rows.
+    const tables = replicaTables(board.handle);
+    let refuse = true;
+    const keyed = createCollection(
+      tables.collection({
+        table: "cards",
+        getKey: (card) => {
+          if (refuse) throw new Error("the key's");
+          return card.id;
+        },
+      }),
+    );
+    const beside = createCollection(tables.collection({ table: "card_comments", getKey: (comment) => comment.id }));
+    expect(
+      await uncaughtIn(async () => {
+        void keyed.preload();
+        await beside.preload();
+        await settled();
+      }),
+    ).toContain("the key's");
+    expect([keyed.status, beside.size]).toEqual(["loading", 3]);
+    refuse = false;
+    board.write("w2", { id: "b", add: "?" });
+    await settled();
+    expect(keyed.toArray.map(({ body }) => body).sort()).toEqual(["A!", "B?", "C"]);
   });
 
   it("empty when the person's role is no longer sent the table, or they lose the object, and fill again", async () => {

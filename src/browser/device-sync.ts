@@ -7,9 +7,10 @@ import type { ChangedRows, TableRows } from "./row-changes.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdReplicas, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
-import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, RowsAnswer, ScopeState, TabMessage, TabWrite, WaitingWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
+import type { ReplicaAnswer, ReplicaInspection, ReplicaPhase, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, RowsAnswer, ScopeState, TabMessage, TabWrite, WaitingWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
+import { tell } from "./tell.js";
 
 /** The in-page hub a tab runs where there is no `SharedWorker`. */
 export type TabHub = { connect(port: MessagePort): void; close(): void };
@@ -319,6 +320,13 @@ const RELEASE_ANSWER_MS = 2_000;
 /** Without a shared worker, how long a live socket waits to see whether this tab becomes the one running the hub. */
 const ELSEWHERE_WAIT_MS = 1_500;
 
+/** The phases of a replica that stopped: it answers no query until it is opened anew. */
+const STOPPED: ReadonlySet<ReplicaPhase> = new Set<ReplicaPhase>(["forbidden", "schema-mismatch", "too-large", "reload", "signed-out"]);
+/** Another tab may hold the replicas in a moment. */
+const BETWEEN_HOLDERS: ReadonlySet<DeviceSyncStatus> = new Set<DeviceSyncStatus>(["starting", "waiting", "elsewhere"]);
+/** A watched query's answer stands this long while the replicas change hands, so that a page doesn't turn to the server for a moment. */
+const HAND_OVER_MS = 1_000;
+
 /** How long a tab whose hub died waits for the browser to start it again itself. */
 const HUB_RESTART_WAIT_MS = 1_000;
 
@@ -515,14 +523,26 @@ class TabSync implements DeviceSync {
         return () => entry.changeListeners.delete(changed);
       },
       onStatus: (onStatus) => {
-        const statusChanged = (status: ReplicaStatus) => onStatus(status.phase === "stalled");
-        const stateChanged = () => onStatus(false);
+        const answers = () => this.#state.status === "ready" && entry.status.version !== null;
+        let answered = answers();
+        let later: ReturnType<typeof setTimeout> | undefined;
+        const heard = (outdated: boolean) => {
+          if (answered && !answers() && !outdated) {
+            clearTimeout(later);
+            later = setTimeout(() => onStatus(true), HAND_OVER_MS);
+          }
+          answered = answers();
+          onStatus(outdated);
+        };
+        const statusChanged = ({ phase }: ReplicaStatus) => heard(phase === "stalled" || STOPPED.has(phase));
+        const stateChanged = ({ status }: DeviceSyncState) => heard(status !== "ready" && !BETWEEN_HOLDERS.has(status));
         entry.statusListeners.add(statusChanged);
         this.#stateListeners.add(stateChanged);
         // A local answer may have read the part that went.
         const scopesChanged = () => onStatus(true);
         entry.scopeListeners.add(scopesChanged);
         return () => {
+          clearTimeout(later);
           entry.scopeListeners.delete(scopesChanged);
           entry.statusListeners.delete(statusChanged);
           this.#stateListeners.delete(stateChanged);
@@ -580,6 +600,7 @@ class TabSync implements DeviceSync {
 
   async signOut(): Promise<"holder" | "folder" | "later"> {
     this.#signedOut = true;
+    this.#handOver?.signOut(this.#options.person);
     // One that waits for the replicas, or whose worker is starting, mustn't open them now. One that has them deletes them.
     if (this.#hold && this.#hold.generation === null) {
       this.#lettingGo = Promise.all([this.#lettingGo, this.#hold.stop()]);
@@ -735,6 +756,8 @@ class TabSync implements DeviceSync {
       openedAt: this.#options.openedAt ?? performance.timeOrigin,
       hub: () => this.#hubLock,
       onAsked: () => this.#letGo(),
+      // The hub's answer to it goes to no one: the tab that signs out asks its own.
+      onSignOut: (person) => void this.#send({ t: "sign-out", id: 0, person }),
     });
     this.#handOver.announce();
     this.#watchHandOver();
@@ -812,7 +835,7 @@ class TabSync implements DeviceSync {
     this.#port?.close();
     for (const entry of this.#entries.values()) {
       entry.status = { ...entry.status, phase: "waiting" };
-      for (const listener of [...entry.statusListeners]) listener(entry.status);
+      for (const listener of [...entry.statusListeners]) tell(listener, entry.status);
     }
     this.#update();
     this.#forgetHub("The shared worker died");
@@ -874,11 +897,14 @@ class TabSync implements DeviceSync {
     });
     for (const entry of this.#entries.values()) {
       this.#send({ t: "open", object: entry.spec });
-      // A new hub knows of none.
+      // A new hub knows of none, and says so only of what it has.
       entry.usesTold = "";
       this.#setScopes(entry, NO_SCOPES);
       this.#tellUses(entry);
+      entry.writes = { pending: 0, lost: false };
+      this.#setLate(entry, NO_LATE);
     }
+    this.#update();
   }
 
   #attach(port: MessagePort, generation: string) {
@@ -923,10 +949,16 @@ class TabSync implements DeviceSync {
     };
   }
 
+  #setLate(entry: Entry, late: Entry["late"]) {
+    if (entry.late === late) return;
+    entry.late = late;
+    for (const listener of [...entry.lateListeners]) tell(listener, late);
+  }
+
   #setScopes(entry: Entry, scopes: Scopes) {
     if (entry.scopes === scopes) return;
     entry.scopes = scopes;
-    for (const listener of [...entry.scopeListeners]) listener();
+    for (const listener of [...entry.scopeListeners]) tell(listener);
   }
 
   // ---- The hub's messages -----------------------------------------------------
@@ -961,7 +993,7 @@ class TabSync implements DeviceSync {
         if (!entry) return;
         entry.status = message.status;
         if (message.status.phase === "stalled") for (const stalled of [...entry.stallWaiters]) stalled();
-        for (const listener of [...entry.statusListeners]) listener(message.status);
+        for (const listener of [...entry.statusListeners]) tell(listener, message.status);
         return;
       }
       case "changed": {
@@ -969,7 +1001,7 @@ class TabSync implements DeviceSync {
         const { tables, version, notice, changedRows } = message;
         if (entry) entry.changes++;
         const change: ReplicaChange = { tables, version, ...(notice ? { notice } : {}), ...(changedRows ? { changedRows } : {}) };
-        for (const listener of [...(entry?.changeListeners ?? [])]) listener(change);
+        for (const listener of [...(entry?.changeListeners ?? [])]) tell(listener, change);
         return;
       }
       case "scopes": {
@@ -993,9 +1025,7 @@ class TabSync implements DeviceSync {
       case "late": {
         const entry = this.#entries.get(message.object);
         if (!entry) return;
-        entry.late = message.outcomes.length ? message.outcomes : NO_LATE;
-        for (const listener of [...entry.lateListeners]) listener(entry.late);
-        return;
+        return this.#setLate(entry, message.outcomes.length ? message.outcomes : NO_LATE);
       }
       case "reload":
         return this.#options.onReload?.();
@@ -1166,6 +1196,6 @@ class TabSync implements DeviceSync {
     }
     this.#state = next;
     this.#watchHandOver();
-    for (const listener of [...this.#stateListeners]) listener(next);
+    for (const listener of [...this.#stateListeners]) tell(listener, next);
   }
 }

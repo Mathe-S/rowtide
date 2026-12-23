@@ -8,7 +8,7 @@ import { ANN, delta, loadSqlite, migrations, NOW, runner, snapshot } from "../su
 // (0.2.0-beta.2, format 3) as it was published: its files and its writes are
 // real, not made to look so. Files of format 2 are in baseline.test.mjs.
 
-const CONFIG = { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 1000, loadSqlite };
+const CONFIG = { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 3_600_000, loadSqlite };
 const OPEN = { person: "ann", object: { kind: "list", name: "home" }, schemaVersion: "v1", migrations };
 const write = (id, title = id) => ({ id, method: "items.add", args: { title }, now: NOW, caller: ANN });
 const titles = (replica) => replica.db.selectValues("SELECT title FROM items ORDER BY id");

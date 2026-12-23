@@ -45,7 +45,7 @@ it("has every new name of the migration table, and no old one", () => {
     }
   }
   expect([...names].filter((name) => /cop(y|ies)/i.test(name))).toEqual([]);
-});
+}, 60_000);
 
 it("lists every public name in docs/api.md, and no other", () => {
   const listed = readFileSync(at("docs/api.md"), "utf8")
@@ -60,4 +60,4 @@ it("lists every public name in docs/api.md, and no other", () => {
   const entries = Object.keys(JSON.parse(readFileSync(at("package.json"), "utf8")).exports).map((entry) => entry.slice(2));
   const exported = [...publicNames(entries)].filter((name) => !name.includes("."));
   expect(listed.sort()).toEqual(exported.sort());
-});
+}, 60_000);

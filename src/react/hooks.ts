@@ -32,7 +32,8 @@ export type TypedAnswer<R> =
  * A query kept current from a replica. `answer` is null until the first
  * one, and again when the replica, method or arguments change: an answer
  * to another question is never shown. A local answer older than the one
- * shown is dropped, so a screen never steps back. An answer that isn't
+ * shown, of the same opening of the replica, is dropped, so a screen never
+ * steps back. An answer that isn't
  * local (`local: false`) means: ask the server.
  */
 export function useReplicaQuery<R = Json>(replica: Pick<ReplicaReader, "watch"> | null, method: string, args: Json): TypedAnswer<R> | null {
@@ -43,7 +44,8 @@ export function useReplicaQuery<R = Json>(replica: Pick<ReplicaReader, "watch"> 
     return replica.watch(method, JSON.parse(key) as Json, (answer) => {
       setHeld((previous) => {
         const same = previous !== null && previous.replica === replica && previous.method === method && previous.key === key;
-        if (same && previous.answer.local && answer.local && answer.version < previous.answer.version) return previous;
+        const shown = previous?.answer;
+        if (same && shown?.local && answer.local && answer.version < shown.version && answer.point?.opening === shown.point?.opening) return previous;
         return { replica, method, key, answer: answer as TypedAnswer<R> };
       });
     });

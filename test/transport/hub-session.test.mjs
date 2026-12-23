@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { IDLE_CLOSE_MS, openStoreRetrying, ReplicaHolder, ReplicaStore, replicaPath } from "../../src/browser/index.ts";
-import { CLOSE_TOKEN_EXPIRED, LOCATION, runner } from "../support/transport/app.mjs";
+import { CLOSE_TOKEN_EXPIRED, LOCATION, runner, TRANSPORT_VERSION } from "../support/transport/app.mjs";
 import { fakeClock, hubFixture } from "../support/transport/fixture.mjs";
-import { BOARD, FakeLocks, HOUR, OTHER, PERSON, testHolder, tokenFor, until } from "../support/transport/test-hub.mjs";
+import { BOARD, boardSpec, FakeLocks, HOUR, OTHER, PERSON, testHolder, tokenFor, until } from "../support/transport/test-hub.mjs";
 
 // A session that ends or changes with writes still waiting: nothing one
 // person wrote on the device reaches the object, a file or a message under
@@ -298,5 +298,67 @@ describe("a later visit while the object can't be reached", () => {
     await until(() => expect(later.status()?.version).toBe(f.board.version));
     expect(later.status()?.phase).not.toBe("current");
     expect(await later.query("cards.get", { id: "a" })).toMatchObject({ local: true, value: { body: "house" } });
+  });
+});
+
+const pause = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("a tab that isn't of the hub's session", () => {
+  /** Ada's write is refused after its tab closed: her other tab is to say so. */
+  async function withLate() {
+    const second = await f.ready();
+    const first = f.tab();
+    first.open();
+    await f.current(first);
+    f.board.holdMutations = true;
+    expect((await first.write("cards.setBody", { id: "a", body: "private" }, "w1")).local).toBe(true);
+    await until(() => expect(f.board.held).toHaveLength(1));
+    first.send({ t: "bye" });
+    await pause(50);
+    f.board.refuse.add("cards.setBody");
+    f.board.release();
+    await until(() => expect(second.late()).toMatchObject([{ id: "w1", outcome: "refused" }]));
+    return second;
+  }
+  /** Ben's page, of a build with another transport version, on the same shared worker. */
+  function bens() {
+    const channel = new MessageChannel();
+    f.hub.connect(channel.port1);
+    f.ports.push(channel.port1, channel.port2);
+    const heard = [];
+    channel.port2.onmessage = ({ data }) => heard.push(data);
+    const send = (message) => channel.port2.postMessage(message);
+    send({ t: "hello", v: TRANSPORT_VERSION + 1, tab: "ben's", person: OTHER, viewAs: false, wipes: [] });
+    send({ t: "open", object: boardSpec() });
+    return { heard, send };
+  }
+  const nothingIn = (phase) => [{ t: "status", object: "board/home", status: { phase, version: null } }];
+  const told = (heard) => heard.filter(({ t }) => !["hello?", "state", "step", "wiped"].includes(t));
+
+  it("another person's, of another build, hears nothing of the session", async () => {
+    await withLate();
+    const { heard } = bens();
+    f.board.commit({ upsert: [["secret", PERSON, "ada's card", 0]] });
+    await pause();
+    expect(heard.find(({ t }) => t === "state").state.ended).toBe("other-build");
+    expect(told(heard)).toEqual(nothingIn("waiting"));
+  });
+
+  it("can't dismiss the outcome of a write that its person hasn't seen", async () => {
+    const adas = await withLate();
+    bens().send({ t: "late-clear", object: { kind: "board", name: "home" }, ids: ["w1"] });
+    await pause();
+    expect(adas.late()).toHaveLength(1);
+  });
+
+  it("whose session another person replaced, hears nothing of theirs when it opens an object", async () => {
+    const old = f.tab(OTHER);
+    await until(() => expect(old.state()?.ended).toBe(null));
+    await withLate();
+    await until(() => expect(old.state()?.ended).toBe("replaced"));
+    old.open();
+    await until(() => expect(old.status()).toBeDefined());
+    await pause();
+    expect(told(old.messages)).toEqual(nothingIn("signed-out"));
   });
 });

@@ -4,6 +4,7 @@ import { diskFiles, migrations, SCHEMA } from "../support/replicas.mjs";
 import { LOCATION, tabApp } from "../support/transport/app.mjs";
 import { FakeObject } from "../support/transport/fake-object.mjs";
 import { BOARD, FakeServer, loadSqlite, PERSON, testHolder, tokenFor } from "../support/transport/test-hub.mjs";
+import { uncaughtIn } from "../support/uncaught.mjs";
 
 // The transport's smaller parts: backoff, the holder's store and snapshot
 // handling, watched queries, and a tab that can't start or talks to a hub of
@@ -134,7 +135,7 @@ function drivenSource() {
     change: (...tables) => changes.forEach((listener) => listener(tables)),
     /** The change that brings the rows to `point`: per table, the values its rows had or have. */
     changeRows: (point, tables) => changes.forEach((listener) => listener(Object.keys(tables), { point, tables })),
-    status: (stalled = false) => statuses.forEach((listener) => listener(stalled)),
+    status: (outdated = false) => statuses.forEach((listener) => listener(outdated)),
     listening: () => changes.size + statuses.size,
   };
 }
@@ -249,10 +250,40 @@ describe("a watched query", () => {
     await driven.answer(read(at(3), rows));
     driven.changeRows(at(4, 2), other);
     expect(driven.runs).toHaveLength(1);
-    // The new holder's rows trail what was shown, and the next notice brings it.
-    await driven.answer({ ...read(at(4, 2), rows), version: 2 });
-    driven.changeRows(at(5, 2), other);
-    expect(driven.runs).toHaveLength(1);
+  });
+
+  it("gives another opening's answer though its version trails, and none that is older in the same one", async () => {
+    const driven = drivenSource();
+    const seen = [];
+    watchReplica(driven.source, (answer) => seen.push(answer.value));
+    await driven.answer({ ...local(5, "shown"), point: at(3) });
+    driven.change("cards");
+    // It syncs again from its saved version.
+    await driven.answer({ ...local(4, "older"), point: at(4) });
+    expect(seen).toEqual(["shown"]);
+    driven.status();
+    // A new holder says the saved version, of a file with every row that was shown.
+    await driven.answer({ ...local(4, "with a new write"), point: at(1, 2) });
+    expect(seen).toEqual(["shown", "with a new write"]);
+    driven.change("cards");
+    await driven.answer({ ...local(3, "older"), point: at(2, 2) });
+    expect(seen).toHaveLength(2);
+  });
+
+  it("goes on after a listener threw, and gives it the answer again", async () => {
+    const seen = [];
+    const threw = await uncaughtIn(async () => {
+      const driven = drivenSource();
+      watchReplica(driven.source, (answer) => {
+        seen.push(answer.value);
+        if (seen.length === 1) throw new Error("the page's own");
+      });
+      await driven.answer(local(1, "same"));
+      driven.change("cards");
+      await driven.answer(local(2, "same"));
+    });
+    expect(threw).toEqual(["the page's own"]);
+    expect(seen).toEqual(["same", "same"]);
   });
 
   it("doesn't run again for a change its answer was read after", async () => {
@@ -304,7 +335,7 @@ describe("a watched query", () => {
     watchReplica(driven.source, (answer) => seen.push(answer));
     await driven.answer(local(5));
     driven.change("cards");
-    // A new holder reopened the replica at its saved version.
+    // The replica syncs again from its saved version.
     await driven.answer(local(4));
     expect(seen).toEqual([local(5)]);
     driven.status();
@@ -327,7 +358,7 @@ describe("a watched query", () => {
     expect(seen.map((answer) => !answer.local && answer.reason)).toEqual(["not-ready", "unavailable", "unruled"]);
   });
 
-  it("runs again after a local answer only when the replica is marked stalled", async () => {
+  it("runs again after a local answer only when that is outdated", async () => {
     const driven = drivenSource();
     const seen = [];
     watchReplica(driven.source, (answer) => seen.push(answer));

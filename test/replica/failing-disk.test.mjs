@@ -7,7 +7,7 @@ import { ANN, delta, loadSqlite, migrations, NOW, runner, snapshot } from "../su
 
 // What a disk that fails under SQLite, or a worker killed at any moment, leaves of a replica and of the writes that wait in it.
 
-const CONFIG = { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 1000, loadSqlite };
+const CONFIG = { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 3_600_000, loadSqlite };
 const OPEN = { person: "ann", object: { kind: "list", name: "home" }, schemaVersion: "v1", migrations };
 const write = (id, method = "items.add", args = { title: id }) => ({ id, method, args, now: NOW, caller: ANN });
 const waiting = (replica) => replica.savedWrites.all().map(({ id }) => id);

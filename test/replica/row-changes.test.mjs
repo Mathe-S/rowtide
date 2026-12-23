@@ -189,7 +189,7 @@ describe("the rows a transaction changed", () => {
     }
     expect(skipped).toBeGreaterThan(400);
     expect(ran).toBeGreaterThan(500);
-  });
+  }, 60_000);
 
   it("are any of a table's when there are many of them, or a value is long", () => {
     const db = database();

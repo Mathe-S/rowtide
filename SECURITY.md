@@ -55,7 +55,7 @@ code.
 
 | When | Who | What | Found |
 | --- | --- | --- | --- |
-| December 2026 | AI models, told to break it, each with one boundary and no word from the others | Rules and removals, the protocol, tokens and sign-out, saved files, two builds and many tabs, the kit | @@ |
+| December 2026 | AI models, told to break it, each with one boundary and no word from the others | Rules and removals, the protocol, tokens and sign-out, saved files, two builds and many tabs, the kit | 47 findings, each fixed with a test or written down with the reason it stays ([what changed](CHANGELOG.md)) |
 
 A review by AI models finds what models look for. It says nothing of what they
 all miss.

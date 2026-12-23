@@ -11,7 +11,7 @@ import { loadSqlite } from "../support/todo-list.mjs";
 // What a host's migrations may have besides plain tables: triggers, CHECKs and columns
 // worked out from others. The rows sent are what the object's own SQLite holds.
 
-const CONFIG = { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 1000, loadSqlite };
+const CONFIG = { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 3_600_000, loadSqlite };
 
 let sqlite3;
 let store;
