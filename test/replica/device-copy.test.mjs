@@ -415,6 +415,20 @@ describe("visible", () => {
     expect(rowsOf(copy.db, "cards").map(([id]) => id)).toEqual(["b"]);
   });
 
+  it("asks again for a held row listed at a version past the list's own, and is whole once it came", () => {
+    copy.applyDelta(delta(10, 11, []));
+    const list = visible(11, "cards", [
+      ["a", 12],
+      ["b", 3],
+    ]);
+    expect(copy.applyVisible(list).rows).toEqual([{ t: "rows", table: "cards", ids: ["a"] }]);
+    expect(copy.savedVersion).toBe(10);
+    copy.applyDelta(delta(11, 11, [{ table: "cards", upsert: { columns: ["id", "owner", "body", "archived"], ids: ["a"], rows: [["a", "mia", "hidden", 0]] }, remove: [] }]));
+    expect(copy.pending).toBe(0);
+    copy.applyDelta(delta(11, 12, []));
+    expect(copy.savedVersion).toBe(11);
+  });
+
   it("holds the saved version until every asked row has come, across reopening", async () => {
     copy.applyDelta(delta(10, 11, []));
     copy.applyDelta(delta(11, 12, []));
