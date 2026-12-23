@@ -539,13 +539,14 @@ answer. `from` says where it came from.
   another build of the page has the replicas, when the method reads a table the
   role isn't sent, has a `history` or needs a part that isn't here, and when the
   connection has been down for five seconds though the server answers. In that last
-  case nothing tells the page what others change, so it asks every 15 seconds while
-  the tab is in view.
+  case, and while the replica is being filled, nothing tells the page what others
+  change, so it asks every 15 seconds while the tab is in view.
 - **Neither can:** `error.code` is `unavailable`.
 
 While another answer is on its way, or can't be had, `value` stays the last one
 shown. Show `error` as well: an empty list and a failed one look the same. When
-someone else signs in, nothing of the last person's stays.
+someone else signs in, nothing of the last person's stays. A request without an
+answer after 30 seconds is given up.
 
 Without a network, or with the server down, the replica goes on: it answers, and
 instant writes wait in it. A browser that says it is online may still not reach
@@ -568,10 +569,10 @@ argument, hears of every write of the component.
 `refusalText(error)` puts the error into words: the server's own message, or a
 sentence for its code. With `unavailable` and
 `undone: false`, `refusalText` says that it *may* not have been saved, when that is
-so: the answer of a write over HTTP can be lost after the write ran. The kit sends
-such a write once more under the same ID, so it runs once, and then gives up. If
-that second try is refused, you hear the refusal only when the object says that the
-first one hadn't run.
+so: the answer of a write over HTTP can be lost after the write ran, or not come
+within 30 seconds. The kit sends such a write once more under the same ID, so it
+runs once, and then gives up. If that second try is refused, you hear the refusal
+only when the object says that the first one hadn't run.
 
 A write belongs to the person who made it. If they sign out, or someone else signs in,
 also in another tab, before it went out, it isn't sent and ends with

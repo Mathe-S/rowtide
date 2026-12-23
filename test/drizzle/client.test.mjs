@@ -232,6 +232,36 @@ describe("useReplica and useQuery", () => {
     expect(page.list.from).toBe("replica");
   });
 
+  it("ask every so often while a replica stays unopened, as nothing tells of changes", async () => {
+    await show({ person: "owner1" });
+    const [handle] = engine.started[0].handles;
+    const every = vi.spyOn(globalThis, "setInterval");
+    await act(async () => handle.watching.listener({ local: false, reason: "not-ready" }));
+    const [[ask]] = every.mock.calls.filter(([, ms]) => ms === 15_000);
+    await act(async () => void ask());
+    await settle();
+    expect(asked).toHaveLength(1);
+    every.mockRestore();
+  });
+
+  it("give up on a request that hangs, and ask again at the next change", async () => {
+    const within = vi.spyOn(AbortSignal, "timeout");
+    await show({ person: "owner1" });
+    const [handle] = engine.started[0].handles;
+    const sent = heldBack();
+    await act(async () => handle.watching.listener({ local: false, reason: "unruled" }));
+    await settle();
+    expect(within).toHaveBeenCalledExactlyOnceWith(30_000);
+    expect(sent[0].signal).toBe(within.mock.results[0].value);
+    sent[0].lose(new DOMException("too long", "TimeoutError"));
+    await settle();
+    expect(page.list.error).toEqual({ code: "unavailable" });
+    await act(async () => handle.change());
+    await settle();
+    expect(sent).toHaveLength(2);
+    within.mockRestore();
+  });
+
   it("without a hub, ask again after the page's own write and when the tab is looked at", async () => {
     engine.startFails = true;
     await show({ person: "owner1" });

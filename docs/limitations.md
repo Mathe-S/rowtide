@@ -110,9 +110,9 @@ methods must be right then, or refuse
 - It is for Drizzle tables, addresses under `/live` and one socket protocol. An
   application that needs another uses [the low-level entries](./kit.md#when-to-use-it).
 - Methods, conditions and migrations are in the browser's code. Only `guard` isn't.
-- A confirmed write whose answer is lost is sent once more. When that answer is lost
-  too, or it is turned down before the object looked for the first, it ends with
-  `unavailable` though it may have run.
+- A confirmed write whose answer is lost, or takes longer than 30 seconds, is sent
+  once more. When that answer is lost too, or it is turned down before the object looked
+  for the first, it ends with `unavailable` though it may have run.
 - A write that the person made right before signing out may end that way too: the page
   can't tell whether it went out.
 - In a tab that no hub serves, a query is asked again after the page's own writes and

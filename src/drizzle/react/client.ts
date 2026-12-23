@@ -110,6 +110,8 @@ const MAYBE_SAVED: WireError = { code: "unavailable", data: "That may not have b
 /** A replica that is still opening is given this long before the server is asked in its place. */
 const OPENING_MS = 1_000;
 const RETRY_MS = 1_000;
+/** A request without an answer for this long gets none: one that hangs would keep a query from being asked again. */
+const ANSWER_WITHIN_MS = 30_000;
 /** How often the server is asked again while no hub tells of others' changes. */
 const UNTOLD_MS = 15_000;
 
@@ -153,6 +155,7 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
           body: JSON.stringify({ method, args, mutationId }),
+          signal: AbortSignal.timeout(ANSWER_WITHIN_MS),
         });
         const body = (await response.json()) as Answer | { error: WireError; ran?: false };
         if (!("error" in body)) return body;
@@ -212,8 +215,8 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
     const [server, setServer] = useState<{ key: string; session: Session | null; answer: Answer } | null>(null);
     const askServer = answer !== null ? !answer.local : serverOnly;
     const opening = answer !== null && !answer.local && answer.reason === "not-ready";
-    /** Nobody tells this page what others change: there is no hub, or its connection is down. */
-    const untold = answer === null ? serverOnly : !answer.local && answer.reason === "unavailable";
+    /** Nobody tells this page what others change: there is no hub, its connection is down, or the replica isn't open. */
+    const untold = answer === null ? serverOnly : opening || (!answer.local && answer.reason === "unavailable");
     /** The last value shown, of this question to this replica in this session. */
     const last = useRef<{ key: string; reader: ReplicaReader | null; session: Session | null; shown: LiveAnswer<Json> } | null>(null);
     useEffect(() => {
