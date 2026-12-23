@@ -544,7 +544,8 @@ answer. `from` says where it came from.
 - **Neither can:** `error.code` is `unavailable`.
 
 While another answer is on its way, or can't be had, `value` stays the last one
-shown. Show `error` as well: an empty list and a failed one look the same.
+shown. Show `error` as well: an empty list and a failed one look the same. When
+someone else signs in, nothing of the last person's stays.
 
 Without a network, or with the server down, the replica goes on: it answers, and
 instant writes wait in it. A browser that says it is online may still not reach
@@ -569,6 +570,10 @@ sentence for its code. With `unavailable` and
 `undone: false`, `refusalText` says that it *may* not have been saved, when that is
 so: the answer of a write over HTTP can be lost after the write ran. The kit sends
 such a write once more under the same ID, so it runs once, and then gives up.
+
+A write belongs to the person who made it. If they sign out, or someone else signs in,
+also in another tab, before it went out, it isn't sent and ends with
+`unauthenticated`. If it may have gone out, it ends as above.
 
 `onShown`, in the call's options, runs when the write shows: clear the form there.
 Writes refused on a later visit are in `useLateOutcomes(replica.handle)`

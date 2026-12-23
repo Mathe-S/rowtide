@@ -1,6 +1,7 @@
-import { createContext, createElement, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, createElement, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { DeviceSync, DeviceSyncOptions } from "../../browser/index.js";
 import type { HubOptions, Workers } from "../browser/index.js";
+import { readJwt } from "../caller.js";
 
 /**
  * Sync in a page: one for the whole application, whatever number of object
@@ -32,6 +33,15 @@ const engine = () => import("../browser/index.js");
 
 type Tokens = { get(options?: { force?: boolean }): Promise<string | null> };
 type Running = { sync: DeviceSync | null; failed: boolean };
+
+/** One person's time on the page, from the provider's start for them to its end: whose tokens a request goes out with. */
+export type Session = {
+  readonly person: string;
+  /** Another person's follows, or no one's. */
+  ended: boolean;
+  /** A token of this person: null once the session ended, no one is signed in, or someone else is. Rejects when none can be had now. */
+  token(options?: { force?: boolean }): Promise<string | null>;
+};
 const NOT_RUNNING: Running = Object.freeze({ sync: null, failed: false });
 
 export type Sync = {
@@ -46,29 +56,46 @@ export type Sync = {
   /** This tab's sync, for `useSyncState` and whatever the hooks don't cover; null until it has started. */
   useSync(): DeviceSync | null;
   /** @internal */
-  useRunning(): Running;
-  /** @internal A token for a request to the object. */
-  token(options?: { force?: boolean }): Promise<string | null>;
+  useRunning(): Running & { session: Session | null };
+  /** @internal The session of now, for what starts before a component has heard of it. */
+  session(): Session | null;
 };
 
 export function createSync(options: SyncOptions): Sync {
-  const context = createContext<Running>(NOT_RUNNING);
+  const context = createContext<Running & { session: Session | null }>({ ...NOT_RUNNING, session: null });
   /** Who sync runs for now, and their tokens: another person never gets the ones before. */
-  let session: { person: string; sync: DeviceSync | null; tokens: Promise<Tokens> } | null = null;
+  let session: (Session & { sync: DeviceSync | null; tokens: Promise<Tokens> }) | null = null;
   const tokensOf = (): Promise<Tokens> =>
     engine().then(
       ({ tokenSource }) => tokenSource((ask) => options.getToken(ask), options.hub?.readToken),
       () => ({ get: ({ force = false } = {}) => options.getToken({ forceRefresh: force }) }),
     );
+  const startSession = (person: string) => {
+    const started = {
+      person,
+      sync: null as DeviceSync | null,
+      tokens: tokensOf(),
+      ended: false,
+      async token(ask?: { force?: boolean }) {
+        const token = await (await started.tokens).get(ask);
+        // Someone may have signed in from another tab. A token that can't be read says nothing: the server knows whose it is.
+        const named = token === null ? null : (options.hub?.readToken ?? readJwt)(token)?.userId;
+        return started.ended || (named && named !== person) ? null : token;
+      },
+    };
+    return started;
+  };
   const problem = (object: string, message: string) =>
     options.onProblem ? options.onProblem(object, message) : console.error(`Sync of ${object.split("/")[0]}: ${message}`);
 
   function SyncProvider({ person, children }: { person: string | null; children?: ReactNode }): ReactNode {
     const [running, setRunning] = useState<Running>(NOT_RUNNING);
+    const [current, setCurrent] = useState<Session | null>(null);
     useEffect(() => {
       if (person === null) return;
-      const mine = { person, sync: null as DeviceSync | null, tokens: tokensOf() };
+      const mine = startSession(person);
       session = mine;
+      setCurrent(mine);
       let stopped = false;
       void Promise.all([engine(), mine.tokens])
         .then(([{ appNames, hubApp, startSync }, tokens]) => {
@@ -97,19 +124,22 @@ export function createSync(options: SyncOptions): Sync {
         });
       return () => {
         stopped = true;
+        mine.ended = true;
         if (session === mine) session = null;
+        setCurrent(null);
         setRunning(NOT_RUNNING);
         void mine.sync?.stop();
       };
     }, [person]);
-    return createElement(context.Provider, { value: running }, children);
+    const value = useMemo(() => ({ ...running, session: current }), [running, current]);
+    return createElement(context.Provider, { value }, children);
   }
 
   return {
     SyncProvider,
     useRunning: () => useContext(context),
     useSync: () => useContext(context).sync,
-    token: async (ask) => (session ? (await session.tokens).get(ask) : null),
+    session: () => session,
     async signOut({ confirm } = {}) {
       // No one, and still replicas: the provider went first, or never ran on this page.
       const { sync } = session ?? { sync: null };

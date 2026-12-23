@@ -5,7 +5,7 @@ import { replicaReader, useReplicaQuery, useReplicaStatus, useScope as useReplic
 import { onWake } from "../browser/wake.js";
 import type { AnyObject } from "../object.js";
 import { objectSpec } from "../spec.js";
-import { createSync, type Sync, type SyncOptions } from "./sync.js";
+import { createSync, type Session, type Sync, type SyncOptions } from "./sync.js";
 
 /**
  * React for a described object: its replica, its queries and its writes,
@@ -43,6 +43,8 @@ export type LiveReplica = {
   reopen(): void;
   /** @internal No replica will come: read from the server. */
   readonly serverOnly: boolean;
+  /** @internal Whose it is. */
+  readonly session: Session | null;
 };
 
 /** A query's latest answer. `value` and `error` are both empty until there is one. While another is on its way, or can't be had (`unavailable`), `value` stays the last one. */
@@ -103,6 +105,7 @@ export type Client<M> = Pick<Sync, "SyncProvider" | "signOut" | "useSync"> & {
 type Answer = { ok: true; value: Json; version: number; tables?: string[] } | { ok: false; error: WireError };
 
 const UNAVAILABLE: WireError = { code: "unavailable" };
+const SIGNED_OUT: WireError = { code: "unauthenticated" };
 const MAYBE_SAVED: WireError = { code: "unavailable", data: "That may not have been saved. Look before you do it again." };
 /** A replica that is still opening is given this long before the server is asked in its place. */
 const OPENING_MS = 1_000;
@@ -127,18 +130,22 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
   const askedAgain = new Set<(name: string) => void>();
 
   /**
-   * One query or confirmed mutation over HTTP, as the person signed in. A
-   * token that ran out is renewed once. A mutation whose answer was lost is
-   * sent once more under the same ID, so it still runs once.
+   * One query or confirmed mutation over HTTP, as the person it was started
+   * for, and as no one after them. A token that ran out is renewed once. A
+   * mutation whose answer was lost is sent once more under the same ID, so it
+   * still runs once.
    */
-  async function callServer(name: string, method: string, args: Json, mutationId?: string): Promise<Answer> {
+  async function callServer(session: Session | null, name: string, method: string, args: Json, mutationId?: string): Promise<Answer> {
     let force = false;
-    let sent = false;
+    /** An earlier try got no answer: it may have run. */
+    let unanswered = false;
+    const refused = (error: WireError): Answer => ({ ok: false, error: unanswered ? MAYBE_SAVED : error });
     for (;;) {
-      const again: boolean = sent;
+      let sent = false;
       try {
-        const [{ kind }, token] = await Promise.all([load(), sync.token({ force })]);
-        if (!token) return { ok: false, error: { code: "unauthenticated" } };
+        const [{ kind }, token] = await Promise.all([load(), session?.token({ force }) ?? null]);
+        // Asked again: the session may have ended while the object's code loaded.
+        if (!token || session?.ended) return refused(SIGNED_OUT);
         sent = true;
         const response = await fetch(`/live/${kind}/${encodeURIComponent(name)}/call`, {
           method: "POST",
@@ -147,19 +154,21 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
         });
         const body = (await response.json()) as Answer | { error: WireError };
         if (!("error" in body)) return body;
-        if (body.error.code !== "token_expired" || force) return { ok: false, error: body.error };
-        force = true;
-        sent = again;
+        if (body.error.code === "token_expired" && !force) {
+          force = true;
+          continue;
+        }
+        return { ok: false, error: body.error };
       } catch {
-        if (!mutationId || !sent) return { ok: false, error: UNAVAILABLE };
-        if (again) return { ok: false, error: MAYBE_SAVED };
+        if (!mutationId || !sent || unanswered) return refused(UNAVAILABLE);
+        unanswered = true;
         await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
       }
     }
   }
 
   function useReplica(name: string): LiveReplica {
-    const { sync: running, failed } = sync.useRunning();
+    const { sync: running, failed, session } = sync.useRunning();
     const [attempt, setAttempt] = useState(0);
     const [opened, setOpened] = useState<{ name: string; handle: ReplicaHandle; reader: ReplicaReader } | null>(null);
     const [missing, setMissing] = useState(false);
@@ -187,24 +196,24 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
     const reopen = useCallback(() => setAttempt((count) => count + 1), []);
     const current = opened?.name === name ? opened : null;
     return useMemo(
-      () => ({ name, handle: current?.handle ?? null, reader: current?.reader ?? null, reopen, serverOnly: failed || missing }),
-      [name, current, reopen, failed, missing],
+      () => ({ name, handle: current?.handle ?? null, reader: current?.reader ?? null, reopen, serverOnly: failed || missing, session }),
+      [name, current, reopen, failed, missing, session],
     );
   }
 
   function useQuery(replica: LiveReplica, method: string, given?: Json): LiveAnswer<Json> {
-    const { name, reader, serverOnly } = replica;
+    const { name, reader, serverOnly, session } = replica;
     const args = given ?? null;
     const answer = useReplicaQuery<Json>(reader, method, args);
     const argsKey = JSON.stringify(args);
     const key = `${name} ${method} ${argsKey}`;
-    const [server, setServer] = useState<{ key: string; answer: Answer } | null>(null);
+    const [server, setServer] = useState<{ key: string; session: Session | null; answer: Answer } | null>(null);
     const askServer = answer !== null ? !answer.local : serverOnly;
     const opening = answer !== null && !answer.local && answer.reason === "not-ready";
     /** Nobody tells this page what others change: there is no hub, or its connection is down. */
     const untold = answer === null ? serverOnly : !answer.local && answer.reason === "unavailable";
-    /** The last value shown, of this question to this replica. */
-    const last = useRef<{ key: string; reader: ReplicaReader | null; shown: LiveAnswer<Json> } | null>(null);
+    /** The last value shown, of this question to this replica in this session. */
+    const last = useRef<{ key: string; reader: ReplicaReader | null; session: Session | null; shown: LiveAnswer<Json> } | null>(null);
     useEffect(() => {
       // What the server said before the replica took over is old by the next time.
       if (!askServer) return setServer(null);
@@ -218,11 +227,11 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
         // One question at a time: what changes meanwhile is asked once, after it.
         if (asking) return void (again = true);
         asking = true;
-        void callServer(name, method, JSON.parse(argsKey) as Json).then((result) => {
+        void callServer(session, name, method, JSON.parse(argsKey) as Json).then((result) => {
           asking = false;
           if (stopped) return;
           tables = result.ok && result.tables ? new Set(result.tables) : null;
-          setServer({ key, answer: result });
+          setServer({ key, session, answer: result });
           if (!again) return;
           again = false;
           ask();
@@ -241,25 +250,27 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
         askedAgain.delete(wrote);
         for (const stop of stops) stop?.();
       };
-    }, [askServer, opening, untold, reader, name, method, argsKey, key]);
+    }, [askServer, opening, untold, reader, session, name, method, argsKey, key]);
     const shown = useMemo((): LiveAnswer<Json> => {
-      const before = last.current?.key === key && last.current.reader === reader ? last.current.shown : null;
+      const before = last.current?.key === key && last.current.reader === reader && last.current.session === session ? last.current.shown : null;
       if (answer?.local) return "error" in answer ? { value: undefined, error: answer.error, from: "replica" } : { value: answer.value, error: null, from: "replica" };
-      if (askServer && server?.key === key) {
+      if (askServer && server?.key === key && server.session === session) {
         if (server.answer.ok) return { value: server.answer.value, error: null, from: "server" };
         const { error } = server.answer;
         return { value: error.code === "unavailable" ? before?.value : undefined, error, from: "server" };
       }
       return before ?? { value: undefined, error: null, from: null };
-    }, [answer, askServer, server, key, reader]);
+    }, [answer, askServer, server, key, reader, session]);
     useEffect(() => {
-      if (shown.error === null && shown.value !== undefined) last.current = { key, reader, shown };
+      if (shown.error === null && shown.value !== undefined) last.current = { key, reader, session, shown };
       else if (shown.error && shown.error.code !== "unavailable") last.current = null;
-    }, [shown, key, reader]);
+    }, [shown, key, reader, session]);
     return shown;
   }
 
-  async function write({ name, reader }: LiveReplica, method: string, args: Json, onShown?: () => void): Promise<WriteEnd<Json>> {
+  async function write({ name, reader, session: its }: LiveReplica, method: string, args: Json, onShown?: () => void): Promise<WriteEnd<Json>> {
+    // Whoever is signed in once the replica has answered may be someone else.
+    const session = its ?? sync.session();
     const result = reader ? await reader.write(method, args) : ({ local: false, reason: "not-ready" } as const);
     if (result.local) {
       if ("error" in result) return { ok: false, error: result.error, undone: false };
@@ -272,7 +283,9 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
     }
     // Past the limits for waiting writes: the connection has been down too long.
     if (result.reason === "lost") return { ok: false, error: UNAVAILABLE, undone: false };
-    const answer = await callServer(name, method, args, crypto.randomUUID());
+    // The replica was asked and its sync stopped before it answered: its hub may have sent the write.
+    if (session?.ended && result.reason === "unavailable") return { ok: false, error: MAYBE_SAVED, undone: false };
+    const answer = await callServer(session, name, method, args, crypto.randomUUID());
     if (!answer.ok) return { ok: false, error: answer.error, undone: false };
     await reader?.reached(answer.version);
     for (const again of askedAgain) again(name);
