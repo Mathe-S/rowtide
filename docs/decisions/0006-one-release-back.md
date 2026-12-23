@@ -13,8 +13,8 @@ pages live for hours, and a deploy can be rolled back, so every pair meets.
 **Why upgrade in place.** Building a replica again costs one snapshot, but
 the writes that wait in the file exist nowhere else.
 
-**Costs.** After a rollback to 0.2 the replica is built again and those
-writes are lost, since 0.2 doesn't know where a later format keeps them. The same
-happens when a tab of 0.2 stays open beside one of 0.3 and takes the replicas
-after it. 0.3 reads the writes of a later format, so the columns they are in must
+**Costs.** After a rollback to 0.2.0-beta.6 or earlier the replica is built again
+and those writes are lost, since it doesn't know where a later format keeps them.
+The same happens when a tab of it stays open beside one of 0.3 and takes the
+replicas after it. So 0.2.0-beta.7 goes out before 0.3. It and 0.3 read the writes of a later format, so the columns they are in must
 stay ([the format](../protocol.md#in-the-browser)).

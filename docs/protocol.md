@@ -212,9 +212,9 @@ migrations make the object's tables; beside them:
 | later | after 0.3 | built again from a snapshot, with the writes that wait in it |
 | any other | | built again from a snapshot |
 
-0.2 can't read format 4. After a rollback, or in a tab left open across the deploy, it
-builds the replica again, and the writes that waited in it are gone. From 0.3 on
-they aren't: every later format keeps the columns that `_replica`, `_pending` and
+0.2 can't use format 4. After a rollback, or in a tab left open across the deploy, it
+builds the replica again. 0.2.0-beta.6 and earlier lose the writes that waited in it.
+0.2.0-beta.7 and all of 0.3 carry them over: every later format keeps the columns that `_replica`, `_pending` and
 `_pending_ended` have in format 4, by name and meaning, so an older tab can carry them
 over.
 

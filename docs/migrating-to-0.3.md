@@ -5,20 +5,23 @@ changes. It grows until 0.3.0 is out.
 
 ## Order of the deploy
 
-Any. The server speaks both protocols, a page of 0.3 speaks the older one to
+**Ship 0.2.0-beta.7 first,** and leave it live for as long as your people keep
+tabs open. Its pages keep the writes that wait in a replica of 0.3. Those of
+0.2.0-beta.6 and earlier drop them, as below.
+
+After that, any order. The server speaks both protocols, a page of 0.3 speaks the older one to
 a server of 0.2, and a saved replica of 0.2 is upgraded in place with the
 writes that wait in it.
 
-**Going back costs something.** A page of 0.2 can't read a replica that 0.3
-has opened. It builds it again, and the instant writes that waited in it are
-lost. If that matters to you, ship the server first, and the pages once you
-are sure of it.
+**Going back.** A page of 0.2 can't use a replica that 0.3 has opened. It builds
+it again from a snapshot. 0.2.0-beta.7 puts the instant writes that waited into
+the new one; 0.2.0-beta.6 and earlier lose them.
 
 **A tab of 0.2 left open beside one of 0.3 does the same.** It stops updating when
 the 0.3 tab opens. When that one closes, the old tab takes the replicas and builds
-them again, and the writes that still waited are lost, without a word. Only writes made
-in 0.3 and not sent yet are at risk, so mostly those of someone offline. Ask people
-to reload old tabs. If you stop serving the old build's worker files, an old tab can't
+them again. In 0.2.0-beta.6 and earlier the writes that still waited are lost then,
+without a word: only writes made in 0.3 and not sent yet, so mostly those of someone
+offline. Ask people to reload such tabs. If you stop serving the old build's worker files, an old tab can't
 take the replicas at all: it reads from the server, and nothing is lost.
 
 ## What a host changes

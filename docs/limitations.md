@@ -46,8 +46,8 @@ not kept:
 - when the replica is deleted: sign-out, another person signing in, access
   lost, the browser evicting its files, or a file that is damaged or that the
   disk failed to read three times in a row;
-- when a page of 0.2 opens a replica of 0.3, after a rollback or in a tab left
-  open: it rebuilds it without them;
+- when a page of 0.2.0-beta.6 or earlier opens a replica of 0.3, after a
+  rollback or in a tab left open: it rebuilds it without them;
 - when the object was wiped while they waited: they are refused with
   `conflict`, since the rows they were made over are gone.
 

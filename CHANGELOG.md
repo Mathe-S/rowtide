@@ -4,6 +4,13 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## Unreleased
+
+- **A disk that failed as a waiting write was undone emptied the replica,** which was
+  then fetched again. It is now left as it was, and tried again later.
+- The guides say to ship 0.2.0-beta.7 before 0.3: its pages keep the writes that wait
+  in a replica of 0.3 ([why](docs/migrating-to-0.3.md#order-of-the-deploy)).
+
 ## 0.3.0-beta.0
 
 What becomes of a write, whatever happens while it waits, and a kit that writes
@@ -195,8 +202,8 @@ point 5 on.
   - Migrations with a virtual table or a table without a key no longer stop a replica when
     the role changes.
   - A replica that a later release made is built again with the writes that waited in it.
-    A tab left open across a deploy, or a rollback, used to lose them. **0.2 still does**
-    ([what to know](docs/migrating-to-0.3.md#order-of-the-deploy)).
+    A tab left open across a deploy, or a rollback, used to lose them. **0.2.0-beta.6 and
+    earlier still do**: ship 0.2.0-beta.7 first ([what to know](docs/migrating-to-0.3.md#order-of-the-deploy)).
   - After the disk failed one read, a watched query or a feed of tables asks again by
     itself. It used to wait for the next change.
   - *Tabs and builds.* **A watched query in a tab left open across a deploy no longer
@@ -247,8 +254,8 @@ may follow in the next alphas.
   ([how](docs/auth-and-visibility.md#dependencies-on-one-row)).
 - **A long list of IDs comes in parts** of 256 KB.
 - **Replica format 4.** Formats 2 and 3 are upgraded in place with their
-  waiting writes. **0.2 can't read format 4**: after a rollback it builds the
-  replica again, and instant writes that waited in it are lost.
+  waiting writes. **0.2 can't use format 4**: after a rollback it builds the
+  replica again, and up to 0.2.0-beta.6 the instant writes that waited in it are lost.
 - The messages between tabs, hub and holder changed: raise your
   `transportVersion`.
 - Reserved for parts of an object: the messages `follow` and `followed`, and
