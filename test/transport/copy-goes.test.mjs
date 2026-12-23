@@ -64,8 +64,7 @@ describe("a hand-over", () => {
     await until(() => expect(bodies(answers.at(-1))).toEqual(["house", "car", "cat"]));
     await pause(1_100);
     await sync.stop();
-    expect(answers.filter(({ local }) => local).map(bodies)).toEqual([["house", "car"], ["house", "car", "cat"]]);
-    expect(answers.slice(0, 2).every(({ local }) => local)).toBe(true);
+    expect(answers.every(({ local }) => local)).toBe(true);
   });
 
   it("tells the tabs of the build that let go what others change", async () => {
@@ -121,4 +120,62 @@ describe("a hand-over while the device is offline", () => {
     expect(asked).toEqual(["written offline", "car", "cat"]);
     expect(shown).toEqual(asked);
   });
+});
+
+describe("a hub that dies between a commit and its notice", () => {
+  /** The shared worker dies once the copy has saved the next commit, before a tab hears of it. */
+  async function scene(use, { online = true } = {}) {
+    const real = new QueuedLocks();
+    const living = () => {
+      const id = crypto.randomUUID();
+      void real.request(`${TAB_LOCK_PREFIX}${id}`, () => new Promise(() => undefined));
+      return f.tab(PERSON, { id });
+    };
+    f.hub.close();
+    f.hub = testHub(f.server, { locks: real });
+    const holder = f.holder();
+    let saved;
+    const drained = new Promise((resolve) => (saved = resolve));
+    let armed = false;
+    const drain = holder.drain.bind(holder);
+    holder.drain = async (args) => {
+      const result = await drain(args);
+      if (!armed) return result;
+      saved();
+      // The hub that asked is gone: it never reads this.
+      return new Promise(() => undefined);
+    };
+    f.hold(living(), holder);
+    const sync = tabSync(() => f.hub, f.ports, { locks: real });
+    const copy = sync.open({ ...boardSpec(), instant: runner.instant });
+    await until(() => expect(copy.status).toEqual({ phase: "current", version: 1 }));
+    const seen = await use(copy);
+    armed = true;
+    f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
+    await drained;
+    for (const port of f.ports.splice(0)) port.close();
+    f.hub.close();
+    await holder.close();
+    f.disk.files.release();
+    f.hub = testHub(f.server, { locks: real, ...(online ? {} : { online: () => false, openSocket: async () => Promise.reject(new Error("offline")) }) });
+    f.hold(living());
+    await until(async () => expect(bodies(await copy.query("cards.mine", {}))).toEqual(["house", "car", "cat"]), 6_000);
+    await pause(1_300);
+    return { sync, copy, seen };
+  }
+
+  for (const online of [true, false])
+    it(`leaves no watched query behind the copy${online ? "" : " of an offline device"}`, async () => {
+      const { sync, copy, seen } = await scene(async (copy) => {
+        const answers = [];
+        copy.watch("cards.mine", {}, (answer) => answers.push(answer));
+        await until(() => expect(bodies(answers.at(-1))).toEqual(["house", "car"]));
+        return answers;
+      }, { online });
+      const now = bodies(await copy.query("cards.mine", {}));
+      const shown = bodies(seen.at(-1));
+      await sync.stop();
+      expect(now).toEqual(["house", "car", "cat"]);
+      expect(shown).toEqual(now);
+    }, 15_000);
 });

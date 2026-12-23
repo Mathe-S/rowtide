@@ -382,8 +382,12 @@ class TabSync implements DeviceSync {
               const heard = (outdated: boolean) => {
                 const before = answered;
                 answered = answers();
-                if (answered) clearTimeout(later);
-                else if (before && !outdated) later = setTimeout(() => onStatus(true), HAND_OVER_MS);
+                if (before && !answered && !outdated) {
+                  clearTimeout(later);
+                  // Also when it can answer again by then: the copy may be opening still, or hold rows no one was told of,
+                  // saved just before the holder or the hub went.
+                  later = setTimeout(() => onStatus(true), HAND_OVER_MS);
+                }
                 onStatus(outdated);
               };
               const statusChanged = ({ phase }: CopyStatus) => heard(phase === "stalled" || STOPPED.has(phase));
