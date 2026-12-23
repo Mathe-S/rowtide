@@ -345,6 +345,39 @@ describe("the object's name", () => {
     });
     expect(names).toBe("team");
   });
+
+  const wokenOver = (more) =>
+    runInDurableObject(objectOf(fresh(), "kit"), async (_instance, state) => {
+      class Named extends syncObject(kitDefinition, { verify: () => ({ userId: OWNER, identity: OWNER, exp: 9e9 }) }) {
+        get called() {
+          return this.objectName;
+        }
+      }
+      const start = async () => {
+        const object = new Named(state, env);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return object;
+      };
+      await state.storage.delete("rowtide:name");
+      return more({ start, state });
+    });
+
+  it("leaves the key `name` to a subclass", () =>
+    wokenOver(async ({ start, state }) => {
+      const object = await start();
+      await object.call("token", "team", { method: "list", args: null });
+      await state.storage.put("name", "Ada's holiday plans");
+      const woken = await start();
+      expect(woken.called).toBe("team");
+      await woken.call("token", "team", { method: "list", args: null });
+      expect(await state.storage.get("name")).toBe("Ada's holiday plans");
+    }));
+
+  it("is found where an earlier release kept it", () =>
+    wokenOver(async ({ start, state }) => {
+      await state.storage.put("name", "team");
+      expect((await start()).called).toBe("team");
+    }));
 });
 
 describe("what a request may take", () => {

@@ -106,6 +106,9 @@ type Attachment = { socketId: string; caller: Caller; path: string; sync?: Socke
 /** What a `rows` message may take: 5,000 IDs of 1,000 characters, and what JSON adds to them. */
 const MAX_ROWS_MESSAGE = 8 * 1024 * 1024;
 
+/** The object's name in its storage. Under `name`, where it was, a subclass may keep something of its own. */
+const NAME_KEY = "rowtide:name";
+
 /** A write keeps its device's time when that is at most this long ago. */
 const CLOCK_TRUST_MS = 2 * 60_000;
 
@@ -136,6 +139,7 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   /** By table without a change log, the tables whose writes can write it by a foreign key; null until a write needs it. */
   #cascades: Map<string, ReadonlySet<string>> | null = null;
   #name: string;
+  #nameKept = false;
   /** What the developer forgot: a migration, or another `rulesRevision`. */
   #problem: string | null = null;
   #pruneAsked = false;
@@ -160,7 +164,9 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
     void ctx.blockConcurrencyWhile(async () => {
       // The name in its address, which a host may map to another ID; the same before the first request as after it.
-      this.#name = (await ctx.storage.get<string>("name")) ?? this.#name;
+      const kept = await ctx.storage.get<unknown>([NAME_KEY, "name"]);
+      this.#nameKept = kept.has(NAME_KEY);
+      this.#name = [kept.get(NAME_KEY), kept.get("name")].find((name) => typeof name === "string") ?? this.#name;
       ctx.storage.transactionSync(() => {
         migrate(ctx.storage.sql, definition.migrations);
         createSyncTables(ctx.storage.sql);
@@ -230,11 +236,12 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     );
   }
 
-  /** The object's name is part of every address that reaches it; kept, where its ID doesn't say it, for a wake that has no request. */
+  /** The object's name is part of every address that reaches it; kept for a wake that has no request. */
   #named(name: string) {
-    if (this.#name === name) return;
+    if (this.#nameKept && this.#name === name) return;
     this.#name = name;
-    void this.ctx.storage.put("name", name);
+    this.#nameKept = true;
+    void this.ctx.storage.put(NAME_KEY, name);
   }
 
   // ---- Requests ---------------------------------------------------------------

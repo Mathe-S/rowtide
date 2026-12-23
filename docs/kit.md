@@ -281,6 +281,9 @@ The function can't be async: a transaction doesn't wait. The types refuse one, a
 if it answers a promise anyway, `write` throws and nothing is kept. Fetch what you
 need before you call it.
 
+In the object's storage, the key `rowtide:name` and the tables whose names begin
+with `_` are the kit's.
+
 A public method can be called by any Worker with the binding, and nobody is
 signed in there. Check who asks before you call it.
 
