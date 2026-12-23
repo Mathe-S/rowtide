@@ -94,9 +94,10 @@ Cloudflare ([`src/cloudflare`](../src/cloudflare/index.ts)):
    and the host asks its server.
 5. When a later change touches a table the answer read, `watchReplica` runs
    the query again, unless the change is to
-   [other rows](#which-changes-run-a-query-again). `useReplicaQuery` never
-   shows an older local answer than the one shown, and an answer that says
-   what the last one said isn't delivered again.
+   [other rows](#which-changes-run-a-query-again), and when the replica
+   can't answer any more, so that the host can ask its server. An older local
+   answer than the one shown, of the same opening of the replica, is never
+   shown, and one that says what the last one said isn't delivered again.
 
 Nothing is local until the tab is `ready` and the replica has its first
 snapshot.

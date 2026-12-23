@@ -19,7 +19,7 @@ import { startServer } from "./server.mjs";
  *
  * Asserts that the build whose page opened last gets the replicas within
  * five seconds while the other's tabs stay open, that those tabs then read
- * `waiting` and use the server, that no build lets go with a write waiting,
+ * `waiting`, use the server and are told that a watched query can't be answered, that no build lets go with a write waiting,
  * that no page raised an error, and that every write made in any tab reached
  * the object exactly once (instant where the tab's replica took it, else as
  * a confirmed write, as an application sends one).
@@ -106,6 +106,9 @@ async function runEngine(engine, { a, b, previous = false }) {
       [BOARD, site().version],
       { timeout, polling: 20 },
     );
+  const watch = (page) => page.evaluate((name) => window.harness.watch(name, "cards.mine", {}), BOARD);
+  /** The last answer the tab's watched query gave. */
+  const lastWatched = async (page) => (await page.evaluate(() => window.harness.watched())).at(-1);
   /** The tab's replica is another build's now: its status says so, and its reads and writes go to the server. */
   const steppedAside = async (page) => {
     await until(async () => (await state(page)).status === "waiting", "the other build's tab never let the replicas go", HAND_OVER_MS);
@@ -142,6 +145,8 @@ async function runEngine(engine, { a, b, previous = false }) {
       a2 = await tab(context, "a");
       await current(a2);
       assert.equal((await state(a1)).holding, true);
+      for (const page of [a1, a2]) await watch(page);
+      await until(async () => (await lastWatched(a1))?.local && (await lastWatched(a2))?.local, "the watched queries never answered");
       for (const page of [a1, a2]) assert.equal(await createdBy(page, "before the deploy"), "instant");
     });
 
@@ -159,6 +164,8 @@ async function runEngine(engine, { a, b, previous = false }) {
       for (const card of made) await holds(b1, card.id);
       for (const page of [a1, a2]) {
         await steppedAside(page);
+        // The release before gives a watched query nothing here.
+        if (!previous) await until(async () => (await lastWatched(page)).reason === "not-ready", "a watched query kept the answer of a replica that went");
         assert.equal(await createdBy(page, "an older tab after the deploy"), "confirmed: not-ready");
       }
       // The object is deployed after the pages.
@@ -191,6 +198,11 @@ async function runEngine(engine, { a, b, previous = false }) {
       // It joins A's hub, so A's older tabs have replicas again.
       for (const page of [a1, a2]) await current(page);
       for (const page of [b1, b2]) await steppedAside(page);
+      if (!previous)
+        for (const page of [a1, a2]) {
+          const now = JSON.stringify((await query(page, "cards.mine")).value);
+          await until(async () => JSON.stringify((await lastWatched(page)).value) === now, "a watched query never followed the replica that came back");
+        }
       assert.equal(await createdBy(a3, "after the rollback"), "instant");
       assert.equal(await createdBy(b1, "a newer tab after the rollback"), "confirmed: not-ready");
       for (const card of made) await holds(a3, card.id);

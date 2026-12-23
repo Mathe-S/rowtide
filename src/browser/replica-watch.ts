@@ -25,8 +25,9 @@ import { tell } from "./tell.js";
  * - **Not local.** After `not-ready`, `unavailable` or `not-held`, any
  *   notice or status change runs it again. So does a part of the object's
  *   rows that came or went, whatever the last answer was.
- * - **Stalled.** A replica marked stalled runs it again even after a local
- *   answer: that answer may be behind, and the run says `unavailable`. After
+ * - **Outdated.** A replica that can't answer any more, or is marked stalled,
+ *   runs it again even after a local answer: nothing would bring that one up
+ *   to date, and the run says why, so the page can ask the object. After
  *   `unruled`, `unscoped`, `no-method` or `history` a change doesn't run it
  *   again: the build's code and rules decided that, not the
  *   replica's state (a handler whose reads depend on its data could read a
@@ -43,10 +44,10 @@ export type WatchSource = {
   onChange(listener: (tables: string[], changedRows?: ChangedRows) => void): () => void;
   /**
    * Anything that may let a not-ready answer through: the replica's status, the
-   * sync state. `stalled` when the replica stopped moving: a local answer may be
-   * behind, so it runs again (and goes to the object).
+   * sync state. `outdated` when the replica stopped moving or can't answer: a
+   * local answer may be behind, so it runs again (and goes to the object).
    */
-  onStatus(listener: (stalled: boolean) => void): () => void;
+  onStatus(listener: (outdated: boolean) => void): () => void;
 };
 
 type Change = [tables: string[], rows: ChangedRows | undefined];
@@ -125,8 +126,8 @@ export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnsw
     if (!heldBack && !matters([tables, rows])) return;
     void pump();
   });
-  const stopStatus = source.onStatus((stalled) => {
-    if (stalled || !last || heldBack || (!last.local && RETRYABLE.has(last.reason))) void pump();
+  const stopStatus = source.onStatus((outdated) => {
+    if (outdated || !last || heldBack || (!last.local && RETRYABLE.has(last.reason))) void pump();
   });
   void pump();
 

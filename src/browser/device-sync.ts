@@ -7,7 +7,7 @@ import type { ChangedRows, TableRows } from "./row-changes.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdReplicas, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
-import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, RowsAnswer, ScopeState, TabMessage, TabWrite, WaitingWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
+import type { ReplicaAnswer, ReplicaInspection, ReplicaPhase, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, RowsAnswer, ScopeState, TabMessage, TabWrite, WaitingWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
 import { tell } from "./tell.js";
@@ -320,6 +320,13 @@ const RELEASE_ANSWER_MS = 2_000;
 /** Without a shared worker, how long a live socket waits to see whether this tab becomes the one running the hub. */
 const ELSEWHERE_WAIT_MS = 1_500;
 
+/** The phases of a replica that stopped: it answers no query until it is opened anew. */
+const STOPPED: ReadonlySet<ReplicaPhase> = new Set<ReplicaPhase>(["forbidden", "schema-mismatch", "too-large", "reload", "signed-out"]);
+/** Another tab may hold the replicas in a moment. */
+const BETWEEN_HOLDERS: ReadonlySet<DeviceSyncStatus> = new Set<DeviceSyncStatus>(["starting", "waiting", "elsewhere"]);
+/** A watched query's answer stands this long while the replicas change hands, so that a page doesn't turn to the server for a moment. */
+const HAND_OVER_MS = 1_000;
+
 /** How long a tab whose hub died waits for the browser to start it again itself. */
 const HUB_RESTART_WAIT_MS = 1_000;
 
@@ -516,14 +523,26 @@ class TabSync implements DeviceSync {
         return () => entry.changeListeners.delete(changed);
       },
       onStatus: (onStatus) => {
-        const statusChanged = (status: ReplicaStatus) => onStatus(status.phase === "stalled");
-        const stateChanged = () => onStatus(false);
+        const answers = () => this.#state.status === "ready" && entry.status.version !== null;
+        let answered = answers();
+        let later: ReturnType<typeof setTimeout> | undefined;
+        const heard = (outdated: boolean) => {
+          if (answered && !answers() && !outdated) {
+            clearTimeout(later);
+            later = setTimeout(() => onStatus(true), HAND_OVER_MS);
+          }
+          answered = answers();
+          onStatus(outdated);
+        };
+        const statusChanged = ({ phase }: ReplicaStatus) => heard(phase === "stalled" || STOPPED.has(phase));
+        const stateChanged = ({ status }: DeviceSyncState) => heard(status !== "ready" && !BETWEEN_HOLDERS.has(status));
         entry.statusListeners.add(statusChanged);
         this.#stateListeners.add(stateChanged);
         // A local answer may have read the part that went.
         const scopesChanged = () => onStatus(true);
         entry.scopeListeners.add(scopesChanged);
         return () => {
+          clearTimeout(later);
           entry.scopeListeners.delete(scopesChanged);
           entry.statusListeners.delete(statusChanged);
           this.#stateListeners.delete(stateChanged);
