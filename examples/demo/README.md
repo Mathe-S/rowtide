@@ -2,7 +2,7 @@
 
 A project board anyone can start, share by link and use offline. It is the
 kit ([docs/kit.md](../../docs/kit.md)) with the limits a page open to
-everyone needs.
+everyone needs. It runs at [demo.rowtide.dev](https://demo.rowtide.dev).
 
 - [board.ts](./board.ts): the tables, rules and methods. Everyone with a
   board's link is a member.
@@ -61,5 +61,7 @@ openssl rand -hex 32 | pnpm wrangler secret put TOKEN_SECRET --config demo/wrang
 ```
 
 The first puts it at `demo.rowtide.dev`; for your own, give another `--domain`.
-Without the secret it answers no one. Another secret ends every board. To close it, set `BOARDS_PER_DAY` to 0
+Without the secret it answers no one. Another secret ends every board.
+`no-transform` in [_headers](./public/_headers) keeps Cloudflare from adding its
+analytics script to the pages, which the content policy refuses anyway. To close it, set `BOARDS_PER_DAY` to 0
 and deploy again: the last board ends within a day.

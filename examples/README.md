@@ -8,7 +8,7 @@ what the object is, its Worker, its worker file for the browser, and its page.
 | --- | --- |
 | [notes](notes/notes.ts) | One shared board. Create, edit and delete; two people at once; reads from the saved replica; several tabs on one replica and one socket; a write the replica refuses; a write the server refuses and the replica undoes; writes made offline and sent on rejoining; writes left waiting when every tab closes, sent on the next visit, with a notice of any the server refused. |
 | [workspace](workspace/workspace.ts) | Roles and visibility. An owner and two members; a column only the owner's replica holds; shared and private documents; tasks a member sees only while assigned; a removed member losing their replica. One server transaction reaches three replicas as three different sets of rows. |
-| [demo](demo/README.md) | A project board for anyone on the internet: visitors without accounts, boards that end after a day, limits on what each may cost, a filter only the server has, and a "Go offline" button. |
+| [demo](demo/README.md), at [demo.rowtide.dev](https://demo.rowtide.dev) | A project board for anyone on the internet: visitors without accounts, boards that end after a day, limits on what each may cost, a filter only the server has, and a "Go offline" button. |
 
 ## Run one
 
