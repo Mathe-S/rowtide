@@ -1,6 +1,7 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { replicaPath, memoryFiles, personFolder, savedOrMemoryFiles, type ReplicaFiles, type ReplicaLocation } from "./replica-files.js";
 import { createReplica, rebuildReplica, Replica, objectKey, readHeader, upgradeReplica, type ReplicaHeader, type ReplicaMigrations, type ReplicaObject } from "./replica.js";
+import { transaction } from "./transactions.js";
 import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
 import type { ReplicaWrite } from "../core/index.js";
 import type { Clock } from "../core/index.js";
@@ -189,7 +190,7 @@ export class ReplicaStore {
     let carried: { writes: ReplicaWrite<unknown>[]; ended: LateOutcome[] } | null = null;
     try {
       db = await this.#files.open(path);
-      upgradeReplica(db);
+      upgradeReplica(this.#sqlite3, db);
       header = readHeader(db);
       empty = !header && Number(db.selectValue("SELECT count(*) FROM sqlite_schema")) === 0;
       if (header && header.person === input.person && header.object === object && header.schemaVersion !== input.schemaVersion)
@@ -218,7 +219,7 @@ export class ReplicaStore {
       const old = db;
       try {
         old.exec(foreignKeysOff);
-        rebuildReplica(old, made, input.migrations, () => carry(old));
+        rebuildReplica(this.#sqlite3, old, made, input.migrations, () => carry(old));
         created = true;
       } catch (error) {
         // As it was, with its writes, for the next opening. Only a damaged file is given up on, below.
@@ -237,9 +238,9 @@ export class ReplicaStore {
       }
       try {
         db.exec(foreignKeysOff);
-        createReplica(db, made, input.migrations);
+        createReplica(this.#sqlite3, db, made, input.migrations);
         const built = db;
-        if (carried) built.transaction(() => carry(built));
+        if (carried) transaction(this.#sqlite3, built, () => carry(built));
       } catch (error) {
         this.#files.close(path, db);
         this.#files.remove(path);

@@ -494,11 +494,15 @@ export class ReplicaWrites<Caller> {
     };
     replica.db.exec("SAVEPOINT instant_write");
     let result: ReplicaWriteResult;
+    let failure: unknown = new Error("SQLite ended the transaction as a write ran in it");
     try {
       result = replica.undo.record(write.id, () => runner.write(replica.storage(), input));
-    } catch {
+    } catch (error) {
+      failure = error;
       result = { local: false, reason: "unavailable" };
     }
+    // The disk failed. What the caller did before is taken back too, so this isn't about one write.
+    if (!replica.inOpenTransaction) throw failure;
     if (result.local && "value" in result) replica.db.exec("RELEASE instant_write");
     else replica.db.exec("ROLLBACK TO instant_write; RELEASE instant_write");
     return result;

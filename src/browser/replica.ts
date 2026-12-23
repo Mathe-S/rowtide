@@ -23,6 +23,7 @@ import {
 import { quote, readShape, TableWriter, userTables, type TableShape } from "./replica-tables.js";
 import { RowChanges } from "./row-changes.js";
 import { addWriteColumns, installSavedWrites, SavedWrites } from "./saved-writes.js";
+import { outsideTransaction, savepoint, transaction, type SqliteCalls } from "./transactions.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
 import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
 
@@ -149,19 +150,19 @@ export function labelSchemaVersion(label: string): string {
 }
 
 /** Brings a replica of an earlier layout up to this one, in one transaction; other layouts are left as they are. */
-export function upgradeReplica(db: Database) {
+export function upgradeReplica(sqlite3: SqliteCalls, db: Database) {
   const format = Number(db.selectValue("PRAGMA user_version"));
   const addCaller = () => {
     db.exec("ALTER TABLE _replica ADD COLUMN caller TEXT");
     db.exec("ALTER TABLE _replica ADD COLUMN caller_at INTEGER");
   };
   if (format === REPLICA_FORMAT && !db.selectValue("SELECT 1 FROM pragma_table_info('_replica') WHERE name = 'caller'"))
-    return db.transaction(() => {
+    return transaction(sqlite3, db, () => {
       db.exec("ALTER TABLE _pending ADD COLUMN sent INTEGER");
       addCaller();
     });
   if (!UPGRADABLE_FORMATS.includes(format)) return;
-  db.transaction(() => {
+  transaction(sqlite3, db, () => {
     db.exec("ALTER TABLE _copy RENAME TO _replica");
     db.exec("ALTER TABLE _replica ADD COLUMN life TEXT");
     db.exec("ALTER TABLE _replica ADD COLUMN whole_at INTEGER");
@@ -230,8 +231,8 @@ export class ReplicaMigrationError extends Error {
  * A statement marked `OBJECT_ONLY` writes to a table only objects have (a
  * job in `_jobs`, say) and is left out here.
  */
-export function createReplica(db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations) {
-  db.transaction(() => buildReplica(db, header, migrations));
+export function createReplica(sqlite3: SqliteCalls, db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations) {
+  transaction(sqlite3, db, () => buildReplica(db, header, migrations));
 }
 
 type NewReplicaHeader = Omit<ReplicaHeader, "label" | "version" | "life" | "wholeAt" | "usedAt">;
@@ -241,8 +242,8 @@ type NewReplicaHeader = Omit<ReplicaHeader, "label" | "version" | "life" | "whol
  * one transaction: the writes that wait in the old one (`carry` puts them
  * into the new) exist nowhere else, so there is no moment without them.
  */
-export function rebuildReplica(db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations, carry: () => void) {
-  db.transaction(() => {
+export function rebuildReplica(sqlite3: SqliteCalls, db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations, carry: () => void) {
+  transaction(sqlite3, db, () => {
     const named = (type: string) =>
       // Virtual tables first: those they keep their data in go with them.
       db.selectValues("SELECT name FROM sqlite_schema WHERE type = ? AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC", [type]) as string[];
@@ -463,7 +464,7 @@ export class Replica {
       pending: new Map([...this.#pending].map(([table, ids]) => [table, new Set(ids)])),
     };
     try {
-      return this.db.transaction(() => run());
+      return transaction(this.#sqlite3, this.db, run);
     } catch (error) {
       this.#label = saved.label;
       this.#saved = saved.saved;
@@ -479,6 +480,12 @@ export class Replica {
       this.#pending = saved.pending;
       throw error;
     }
+  }
+
+  /** Whether the transaction it was in is still open: SQLite ends one by itself when the disk fails. */
+  get inOpenTransaction(): boolean {
+    this.#assertOpen();
+    return !outsideTransaction(this.#sqlite3, this.db);
   }
 
   /** The database as the object's storage, for Drizzle's `durable-sqlite` driver. */
@@ -838,7 +845,7 @@ export class Replica {
     const [life, wholeAt] = [this.#life, this.#wholeAt];
     this.rowChanges.moved();
     try {
-      this.db.savepoint(() => run());
+      savepoint(this.#sqlite3, this.db, run);
     } catch (error) {
       this.#life = life;
       this.#wholeAt = wholeAt;

@@ -1,5 +1,6 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { bindAll } from "./replica-tables.js";
+import { savepoint } from "./transactions.js";
 
 /**
  * A replica's database with the shape of a Durable Object's storage
@@ -89,8 +90,6 @@ function binding(raw: unknown): unknown {
   return raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
 }
 
-let savepoints = 0;
-
 export function deviceStorage(sqlite3: Pick<Sqlite3Static, "capi">, db: Database): DeviceSqlStorage {
   /** Runs the first statement of `query`; returns its cursor and the text after it. */
   const step = (query: string, bindings: unknown[]) => {
@@ -122,18 +121,6 @@ export function deviceStorage(sqlite3: Pick<Sqlite3Static, "capi">, db: Database
         return Number(db.selectValue("PRAGMA page_count")) * Number(db.selectValue("PRAGMA page_size"));
       },
     },
-    transactionSync<T>(closure: () => T): T {
-      const name = `device_tx_${++savepoints}`;
-      db.exec(`SAVEPOINT ${name}`);
-      try {
-        const result = closure();
-        db.exec(`RELEASE ${name}`);
-        return result;
-      } catch (error) {
-        db.exec(`ROLLBACK TO ${name}`);
-        db.exec(`RELEASE ${name}`);
-        throw error;
-      }
-    },
+    transactionSync: (closure) => savepoint(sqlite3, db, closure),
   };
 }
