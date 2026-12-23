@@ -167,12 +167,14 @@ older one after a rollback.
 Tabs that let go read `waiting`, their queries and instant writes answer
 `not-ready`, and the host uses the server. A watched query keeps its last
 answer for a second, since most hand-overs are shorter, and then says
-`not-ready` too. They don't ask for the replicas
-back. They get the lock when the tabs that wait before them have closed, and
-their hub takes up the writes the other one had saved. A write still waiting
-in a hub that lost its holder is sent all the same, and its tab hears how it
-ended from the server's answer. A hub that restarted sends nothing until it
-has opened the replica, which may hold older writes.
+`not-ready` too. While their hub's socket is up the tabs still hear which
+tables others change; once it drops with no write waiting, it isn't opened
+again until the hub has a holder, so ask the server now and then. They don't
+ask for the replicas back. They get the lock when the tabs that wait before
+them have closed, and their hub takes up the writes the other one had saved. A
+write still waiting in a hub that lost its holder is sent all the same, and
+its tab hears how it ended from the server's answer. A hub that restarted
+sends nothing until it has opened the replica, which may hold older writes.
 
 ### A holder tab that stops answering
 

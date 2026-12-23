@@ -1022,7 +1022,9 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     const copy = this.#copy;
     if (!holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) {
-      // No copy: deltas are dropped (the next holder syncs again); a refusal still settles, and the next opening leaves the write out.
+      // No copy: deltas are dropped (the next holder syncs again), and the tabs, which read from the object, hear of them.
+      if (!this.#handedOff && !this.#stopped && !this.#closed) for (const item of items) if (item.t === "delta") this.#noticeAlone(item);
+      // A refusal still settles, and the next opening leaves the write out.
       // An answer settles too when there is no holder; one that is opening the copy confirms it there.
       // One no tab waits for, or whose tab has closed, is held until a copy can record it.
       const refused = answers.filter((item) => item.t === "refused");
@@ -1284,7 +1286,8 @@ export class ObjectLink<Caller> {
    * Tells the tabs of a commit the copy doesn't show yet, without a version,
    * so reads that went to the object ask again. While stalled, as they come:
    * the copy applies them once the holder answers. And for one the copy
-   * can't take, whose rows the next catch-up brings.
+   * can't take, or that came while no tab here holds it, whose rows the next
+   * catch-up brings.
    */
   #noticeAlone(delta: Extract<LinkServerMessage, { t: "delta" }>) {
     if (Array.isArray(delta.changed)) {

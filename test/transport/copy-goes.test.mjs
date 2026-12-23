@@ -67,6 +67,17 @@ describe("a hand-over", () => {
     expect(answers.filter(({ local }) => local).map(bodies)).toEqual([["house", "car"], ["house", "car", "cat"]]);
     expect(answers.slice(0, 2).every(({ local }) => local)).toBe(true);
   });
+
+  it("tells the tabs of the build that let go what others change", async () => {
+    const { holding, sync, copy } = await watching();
+    holding.send({ t: "holder-yield", generation: "one" });
+    await until(() => expect(sync.state.status).toBe("waiting"));
+    const heard = [];
+    copy.onChange((change) => heard.push(change));
+    f.board.commit({ upsert: [["a", PERSON, "someone else changed this", 0]] });
+    await until(() => expect(heard).toEqual([{ tables: [], version: null, notice: ["cards"] }]));
+    await sync.stop();
+  });
 });
 
 describe("a hand-over while the device is offline", () => {
