@@ -48,6 +48,13 @@ receipts per `identity`, and after a commit it asks `callerOf` once per
 must stand for one person, and `callerOf` must not give two sockets with the
 same `identity` different roles.
 
+A person must also have one `identity`, whichever way they signed in. The
+device keeps replicas and waiting writes per `userId`, also when a session ran
+out and the person signs in another way. A write whose answer was lost is then
+sent again, and under another `identity` the object finds no receipt for it and
+runs it a second time. With several sign-in methods, use the account's own ID
+for both.
+
 A device never supplies a role. The replica label it sends in `sync` (schema
 version and role) only chooses between a snapshot and a catch-up; everything
 sent is filtered for the verified role.

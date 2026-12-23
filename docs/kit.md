@@ -345,8 +345,9 @@ digits and `_ . ~ -`.
 ## Tokens
 
 `verify(token, env)` gets a token and answers the caller,
-`{ userId, identity, exp }`, or null. `userId` and `identity` are the same unless one
-person has several sign-ins ([the difference](./auth-and-visibility.md#the-trust-model)).
+`{ userId, identity, exp }`, or null. Give one person one `userId` and one `identity`,
+whichever way they signed in; the same ID does for both
+([why](./auth-and-visibility.md#the-trust-model)).
 `exp` is in seconds.
 
 ### Your own sign-in: `signedTokens`
