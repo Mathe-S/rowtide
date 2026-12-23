@@ -171,18 +171,19 @@ type Peer<C> = {
 
 /** Reads shared by every socket in one pass after a commit. */
 type Pass = {
+  only?: string;
   callers: Map<string, SyncCaller | null>;
   changes: Map<string, Map<string, ChangedRows>>;
   scopes: Map<string, Map<string, Map<string, Set<string>>>>;
   counts: Map<number, LogCount[]>;
-  /** By span, the mutations each caller hears are in it. */
+  /** By span, the mutations each caller hears are in it: of everyone, or in a pass for one device of its person (`only`) alone. */
   receipts: Map<string, Map<string, string[]>>;
   /** For the roles that see whole tables: a table's changes, a delta's parts and a table's list, each read once. */
   shared: { changes: Map<string, SyncTableChanges | null>; parts: Map<string, SyncTableChanges[][]>; lists: Map<string, VisibleIds> };
 };
 type LogCount = { version: number; n: number };
 
-const newPass = (): Pass => ({ callers: new Map(), changes: new Map(), scopes: new Map(), counts: new Map(), receipts: new Map(), shared: { changes: new Map(), parts: new Map(), lists: new Map() } });
+const newPass = (only?: string): Pass => ({ only, callers: new Map(), changes: new Map(), scopes: new Map(), counts: new Map(), receipts: new Map(), shared: { changes: new Map(), parts: new Map(), lists: new Map() } });
 
 export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
   readonly #host: SocketSyncHost<Sql, D, C>;
@@ -358,7 +359,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     if (message.version === null || message.schema !== this.#copySchema(caller.role) || message.version > version) {
       return peer.send(this.#snapshot(attachment, caller.role));
     }
-    this.#catchUp(peer, caller, message.version, new Set(this.#unloggedDependencies().keys()), newPass(), true);
+    this.#catchUp(peer, caller, message.version, new Set(this.#unloggedDependencies().keys()), newPass(caller.identity), true);
     if (peer.socket && (this.#host.checks ?? 0) > (this.#host.random ?? Math.random)()) this.#offerCheck(peer);
   }
 
@@ -381,7 +382,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     peer.store({ ...attachment, sync } satisfies SyncAttachment<C>);
     const caller = this.#callerOf(attachment.caller);
     if (!caller || caller.role !== sync.role) return this.#replace(peer, attachment, caller);
-    this.#catchUp(peer, caller, sync.v, new Set(), newPass(), false);
+    this.#catchUp(peer, caller, sync.v, new Set(), newPass(caller.identity), false);
     const { version } = syncState(this.#source.sql);
     const tables = [...heldTables(this.#source.rules, caller.role)].map((table) => {
       const { columns, ids, rows } = this.#read(caller, table);
@@ -399,7 +400,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const caller = this.#callerOf(attachment.caller);
     if (!caller || caller.role !== attachment.sync.role) return this.#replace(peer, attachment, caller);
     // Anything committed since this socket's last delta goes first, so the rows below match the device's version.
-    this.#catchUp(peer, caller, attachment.sync.v, new Set(), newPass(), false);
+    this.#catchUp(peer, caller, attachment.sync.v, new Set(), newPass(caller.identity), false);
     let found;
     try {
       found = this.#read(caller, message.table, message.ids);
@@ -523,7 +524,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       if (change) tables.push(change);
     }
     let receipts = pass.receipts.get(`${from}:${to}`);
-    if (!receipts) pass.receipts.set(`${from}:${to}`, (receipts = receiptsBetween(this.#source.sql, from, to, Date.now())));
+    if (!receipts) pass.receipts.set(`${from}:${to}`, (receipts = receiptsBetween(this.#source.sql, from, to, Date.now(), pass.only)));
     const applied = receipts.get(caller.identity) ?? [];
     const parts = (shared && pass.shared.parts.get(span)) || this.#split(tables);
     if (shared) pass.shared.parts.set(span, parts);

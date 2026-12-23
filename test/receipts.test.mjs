@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { APPLIED_WINDOW_MS, RECEIPT_KEEP_MS, appliedReceipts, ranges, readReceipt, recordReceipt, split, writeTooOld } from "../src/cloudflare/index.ts";
+import { receiptsBetween } from "../src/cloudflare/receipts.ts";
 
 // A Durable Object's `sql.exec` over an in-memory database.
 function storage() {
@@ -64,6 +65,9 @@ describe("mutation receipts", () => {
     recordReceipt(sql, "ada", "long-ago", 1, 5, NOW - APPLIED_WINDOW_MS - 1, DAY);
     expect(appliedReceipts(sql, "ada", 2, 5, NOW)).toEqual(["first", "second"]);
     expect(appliedReceipts(sql, "bo", 2, 5, NOW)).toEqual(["theirs"]);
+    // Everyone's at once for the sockets of a commit, one person's for their device.
+    expect([...receiptsBetween(sql, 2, 5, NOW)]).toEqual([["ada", ["first", "second"]], ["bo", ["theirs"]]]);
+    expect([...receiptsBetween(sql, 2, 5, NOW, "bo")]).toEqual([["bo", ["theirs"]]]);
     // Past the window it is no longer named, and still answers a retry.
     expect(readReceipt(sql, "ada", "long-ago")).toEqual({ value: 1 });
   });
