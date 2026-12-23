@@ -470,7 +470,7 @@ describe("a link over a saved replica", () => {
       online: () => online,
     };
     const made = new ObjectLink(SPEC, host);
-    made.want();
+    made.want("tab");
     const muts = () => sockets.flatMap((socket) => socket.sent.filter((message) => message.t === "mut"));
     const receive = (message) => sockets.at(-1).handlers.message(JSON.stringify(message));
     const late = () => notices.findLast((message) => message.t === "late")?.outcomes;

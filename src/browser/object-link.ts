@@ -247,7 +247,8 @@ export class ObjectLink<Caller> {
   #steadyTimer: ReturnType<typeof setTimeout> | null = null;
   /** Delays between `sync`s the object answered with trouble, or that failed to apply. */
   readonly #syncBackoff: Backoff;
-  #wanted = 0;
+  /** The tabs that have the object open, by ID. */
+  readonly #wanted = new Set<string>();
   #status: ReplicaStatus = { phase: "waiting", version: null };
   #stopped: StopReason | null = null;
   #closed = false;
@@ -423,9 +424,9 @@ export class ObjectLink<Caller> {
     return this.#stalled || this.#behind || this.#broken;
   }
 
-  /** Tabs that have the object open. */
+  /** How many tabs have the object open. */
   get wanted(): number {
-    return this.#wanted;
+    return this.#wanted.size;
   }
 
   get stopped(): StopReason | null {
@@ -486,25 +487,27 @@ export class ObjectLink<Caller> {
   }
 
   /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew. */
-  want() {
-    this.#wanted++;
+  want(tab: string) {
+    this.#wanted.add(tab);
     if (this.#idleTimer) clearTimeout(this.#idleTimer);
     this.#idleTimer = null;
     this.#idleWithWrites = false;
-    if (this.#stopped === "forbidden" && this.#wanted === 1) this.#stopped = null;
+    if (this.#stopped === "forbidden" && this.#wanted.size === 1) this.#stopped = null;
     this.#drive();
   }
 
   /**
    * A tab closed the object or went away. The socket closes 10 s after the
-   * last, or later while instant writes still wait (`#idleWithWrites`).
+   * last, or later while instant writes still wait (`#idleWithWrites`). A tab
+   * whose session ended may still have the object open, and never wanted this
+   * link: its going changes nothing here.
    */
-  unwant() {
-    this.#wanted = Math.max(0, this.#wanted - 1);
-    if (this.#wanted > 0 || this.#idleTimer || this.#idleWithWrites) return;
+  unwant(tab: string) {
+    if (!this.#wanted.delete(tab)) return;
+    if (this.#wanted.size > 0 || this.#idleTimer || this.#idleWithWrites) return;
     this.#idleTimer = setTimeout(() => {
       this.#idleTimer = null;
-      if (this.#wanted > 0) return;
+      if (this.#wanted.size > 0) return;
       if (!this.#writesWaiting) return this.#closeIdle();
       // Writes the closed tab made still wait: they go before the link does.
       this.#idleWithWrites = true;
@@ -528,12 +531,12 @@ export class ObjectLink<Caller> {
 
   /** Writes waiting keep the link working while no tab has the object open. */
   get #needed(): boolean {
-    return this.#wanted > 0 || this.pending.size > 0;
+    return this.#wanted.size > 0 || this.pending.size > 0;
   }
 
   /** No tab wants the object, and no write keeps it: it closes (waiting writes end `unavailable`) and the hub forgets it. */
   #closeIdle() {
-    if (this.#closed || this.#wanted > 0) return;
+    if (this.#closed || this.#wanted.size > 0) return;
     this.#idleWithWrites = false;
     this.close();
     this.onIdle?.();
