@@ -5,9 +5,10 @@ import type { CheckResult } from "./device-copy.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdCopies, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
-import type { CopyAnswer, CopyInspection, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
+import type { CopyAnswer, CopyInspection, CopyPhase, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
+import { tell } from "./tell.js";
 
 /** The in-page hub a tab runs where there is no `SharedWorker`. */
 export type TabHub = { connect(port: MessagePort): void; close(): void };
@@ -189,7 +190,7 @@ export type DeviceSync = {
   readonly state: DeviceSyncState;
   subscribe(listener: (state: DeviceSyncState) => void): () => void;
   open(object: DeviceObjectSpec): DeviceCopyHandle;
-  /** Deletes the person's copies on this device, then stops. */
+  /** Deletes the person's copies on this device, then stops: also when the host's `beforeWipe` failed, whose error it then rejects with. */
   signOut(): Promise<"holder" | "folder" | "later">;
   stop(): Promise<void>;
   /**
@@ -240,6 +241,13 @@ const RELEASE_ANSWER_MS = 2_000;
 /** Without a shared worker, how long a live socket waits to see whether this tab becomes the one running the hub. */
 const ELSEWHERE_WAIT_MS = 1_500;
 
+/** The phases of a copy that stopped: it answers no query until it is opened anew. */
+const STOPPED: ReadonlySet<CopyPhase> = new Set<CopyPhase>(["forbidden", "schema-mismatch", "too-large", "reload", "signed-out"]);
+/** Another tab may hold the copies in a moment. */
+const BETWEEN_HOLDERS: ReadonlySet<DeviceSyncStatus> = new Set<DeviceSyncStatus>(["starting", "waiting", "elsewhere"]);
+/** A watched query's answer stands this long while the copies change hands, so that a page doesn't turn to the server for a moment. */
+const HAND_OVER_MS = 1_000;
+
 /** How long a tab whose hub died waits for the browser to start it again itself. */
 const HUB_RESTART_WAIT_MS = 1_000;
 
@@ -262,6 +270,8 @@ class TabSync implements DeviceSync {
   readonly #started = Date.now();
   #port: MessagePort | null = null;
   #hubState: HubState | null = null;
+  /** Rises each time the copies this tab reads close: what answers next has opened them anew (`CopyAnswer.opening`). */
+  #opening = 0;
   #shared = true;
   #holding = false;
   /** Starts or joins the shared worker, again when it died. */
@@ -274,6 +284,8 @@ class TabSync implements DeviceSync {
   #introduced = false;
   #unsupported = false;
   #stopped = false;
+  /** `signOut` was called. */
+  #signedOut = false;
   #nextCall = 1;
   #hold: Hold | null = null;
   /** The last hold letting go after a hand-over, for `stop` to wait on. */
@@ -355,18 +367,36 @@ class TabSync implements DeviceSync {
       watch: (method, args, listener) =>
         watchCopy(
           {
-            run: () => this.#query(held, method, args),
+            run: async () => {
+              const answer = await this.#query(held, method, args);
+              return answer.local && this.#opening ? { ...answer, opening: this.#opening } : answer;
+            },
             onChange: (onTables) => {
               const changed = (change: CopyChange) => onTables(change.tables);
               held.changeListeners.add(changed);
               return () => held.changeListeners.delete(changed);
             },
             onStatus: (onStatus) => {
-              const statusChanged = (status: CopyStatus) => onStatus(status.phase === "stalled");
-              const stateChanged = () => onStatus(false);
+              const answers = () => this.#state.status === "ready" && held.status.version !== null;
+              let answered = answers();
+              let later: ReturnType<typeof setTimeout> | undefined;
+              const heard = (outdated: boolean) => {
+                const before = answered;
+                answered = answers();
+                if (before && !answered && !outdated) {
+                  clearTimeout(later);
+                  // Also when it can answer again by then: the copy may be opening still, or hold rows no one was told of,
+                  // saved just before the holder or the hub went.
+                  later = setTimeout(() => onStatus(true), HAND_OVER_MS);
+                }
+                onStatus(outdated);
+              };
+              const statusChanged = ({ phase }: CopyStatus) => heard(phase === "stalled" || STOPPED.has(phase));
+              const stateChanged = ({ status }: DeviceSyncState) => heard(status !== "ready" && !BETWEEN_HOLDERS.has(status));
               held.statusListeners.add(statusChanged);
               this.#stateListeners.add(stateChanged);
               return () => {
+                clearTimeout(later);
                 held.statusListeners.delete(statusChanged);
                 this.#stateListeners.delete(stateChanged);
               };
@@ -388,9 +418,24 @@ class TabSync implements DeviceSync {
   }
 
   async signOut(): Promise<"holder" | "folder" | "later"> {
-    const result = await this.#app.signOuts.signOutDeviceCopies(this.#options.person, this.#port);
-    await this.stop();
-    return result;
+    this.#signedOut = true;
+    this.#handOver?.signOut(this.#options.person);
+    // One that waits for the copies, or whose worker is starting, mustn't open them now. One that has them deletes them.
+    if (this.#hold && this.#hold.generation === null) {
+      this.#lettingGo = Promise.all([this.#lettingGo, this.#hold.stop()]);
+      this.#hold = null;
+      this.#watchHandOver();
+    }
+    try {
+      return await this.#app.signOuts.signOutDeviceCopies(this.#options.person, this.#port);
+    } finally {
+      await this.stop();
+    }
+  }
+
+  /** Nothing starts any more: a hello after `signOut` would take the person for signed in again, and the sign-out off the record. */
+  get #ending(): boolean {
+    return this.#stopped || this.#signedOut;
   }
 
   async stop(): Promise<void> {
@@ -502,7 +547,7 @@ class TabSync implements DeviceSync {
         )
         .catch(() => granted());
     });
-    if (this.#stopped) return this.#releaseTab?.();
+    if (this.#ending) return this.#releaseTab?.();
     if (sharedWorker) {
       try {
         this.#connect(sharedWorker().port);
@@ -514,7 +559,7 @@ class TabSync implements DeviceSync {
     this.#update();
     await (this.#options.afterFirstPaint ?? afterFirstPaint)();
     // A tab the hub can't talk to mustn't hold the copies the hub's own tabs wait for.
-    if (this.#stopped || this.#state.status === "other-build") return;
+    if (this.#ending || this.#state.status === "other-build") return;
     this.#hold = this.#holdCopies(locks);
     // Without a shared worker each tab has a hub of its own, whatever its build.
     if (!this.#shared) return;
@@ -523,6 +568,8 @@ class TabSync implements DeviceSync {
       openedAt: this.#options.openedAt ?? performance.timeOrigin,
       hub: () => this.#hubLock,
       onAsked: () => this.#letGo(),
+      // The hub's answer to it goes to no one: the tab that signs out asks its own.
+      onSignOut: (person) => void this.#send({ t: "sign-out", id: 0, person }),
     });
     this.#handOver.announce();
     this.#watchHandOver();
@@ -570,7 +617,7 @@ class TabSync implements DeviceSync {
 
   /** Lets the holder lock go, or stops waiting for it, and waits for it again behind the tabs that wait now. */
   #queueAgain() {
-    if (!this.#hold || !this.#locks || this.#stopped || this.#cantHold) return;
+    if (!this.#hold || !this.#locks || this.#ending || this.#cantHold) return;
     const before = this.#hold;
     this.#hold = this.#holdCopies(this.#locks);
     this.#lettingGo = Promise.all([this.#lettingGo, before.stop()]);
@@ -586,7 +633,7 @@ class TabSync implements DeviceSync {
       ?.request(lock, async () => {
         // WebKit starts the worker again by itself and the new hub asks `hello?`.
         setTimeout(() => {
-          if (!this.#stopped && this.#hubLock === lock && this.#hellos === hellos) this.#hubDied();
+          if (!this.#ending && this.#hubLock === lock && this.#hellos === hellos) this.#hubDied();
         }, HUB_RESTART_WAIT_MS);
       })
       .catch(() => undefined);
@@ -600,7 +647,7 @@ class TabSync implements DeviceSync {
     this.#port?.close();
     for (const entry of this.#entries.values()) {
       entry.status = { ...entry.status, phase: "waiting" };
-      for (const listener of [...entry.statusListeners]) listener(entry.status);
+      for (const listener of [...entry.statusListeners]) tell(listener, entry.status);
     }
     this.#update();
     this.#forgetHub("The shared worker died");
@@ -615,6 +662,7 @@ class TabSync implements DeviceSync {
 
   /** What the old hub was asked gets no answer, and it carried this tab's live channels: callers and clients go on without it. */
   #forgetHub(reason: string) {
+    this.#opening++;
     const calls = [...this.#calls.values()];
     this.#calls.clear();
     for (const call of calls) call.reject(new Error(reason));
@@ -660,7 +708,19 @@ class TabSync implements DeviceSync {
       viewAs: this.#options.viewAs,
       wipes: this.#app.signOuts.signOutRecord(),
     });
-    for (const entry of this.#entries.values()) this.#send({ t: "open", object: entry.spec });
+    for (const entry of this.#entries.values()) {
+      this.#send({ t: "open", object: entry.spec });
+      // A new hub says only what it has.
+      entry.writes = { pending: 0, lost: false };
+      this.#setLate(entry, NO_LATE);
+    }
+    this.#update();
+  }
+
+  #setLate(entry: Entry, outcomes: readonly LateOutcome[]) {
+    if (entry.late === outcomes) return;
+    entry.late = outcomes;
+    for (const listener of [...entry.lateListeners]) tell(listener, outcomes);
   }
 
   #attach(port: MessagePort, generation: string) {
@@ -718,7 +778,7 @@ class TabSync implements DeviceSync {
         this.#hellos++;
         this.#forgetHub("The shared worker restarted");
         // This tab's person signed out or was replaced: its hello would end the session of the one signed in now.
-        if (endedForGood(this.#hubState)) return;
+        if (this.#signedOut || endedForGood(this.#hubState)) return;
         this.#hello();
         return this.#handBack();
       case "hub":
@@ -737,7 +797,7 @@ class TabSync implements DeviceSync {
         if (!entry) return;
         entry.status = message.status;
         if (message.status.phase === "stalled") for (const stalled of [...entry.stallWaiters]) stalled();
-        for (const listener of [...entry.statusListeners]) listener(message.status);
+        for (const listener of [...entry.statusListeners]) tell(listener, message.status);
         return;
       }
       case "changed": {
@@ -745,7 +805,7 @@ class TabSync implements DeviceSync {
         const change: CopyChange = message.notice
           ? { tables: message.tables, version: message.version, notice: message.notice }
           : { tables: message.tables, version: message.version };
-        for (const listener of [...(entry?.changeListeners ?? [])]) listener(change);
+        for (const listener of [...(entry?.changeListeners ?? [])]) tell(listener, change);
         return;
       }
       case "settled": {
@@ -763,8 +823,7 @@ class TabSync implements DeviceSync {
       case "late": {
         const entry = this.#entries.get(message.object);
         if (!entry) return;
-        entry.late = message.outcomes.length ? message.outcomes : NO_LATE;
-        for (const listener of [...entry.lateListeners]) listener(entry.late);
+        this.#setLate(entry, message.outcomes.length ? message.outcomes : NO_LATE);
         return;
       }
       case "reload":
@@ -929,8 +988,9 @@ class TabSync implements DeviceSync {
       void this.#hold.stop();
       this.#hold = null;
     }
+    if (this.#state.status === "ready" && status !== "ready") this.#opening++;
     this.#state = next;
     this.#watchHandOver();
-    for (const listener of [...this.#stateListeners]) listener(next);
+    for (const listener of [...this.#stateListeners]) tell(listener, next);
   }
 }

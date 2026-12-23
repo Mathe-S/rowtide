@@ -81,8 +81,9 @@ Cloudflare ([`src/cloudflare`](../src/cloudflare/index.ts)):
    version and the tables read. Otherwise it is `{ local: false, reason }`
    and the host asks its server.
 5. When a later change touches a table the answer read, `watchCopy` runs
-   the query again. `useCopyQuery` never shows an older local answer than
-   the one shown.
+   the query again, and when the replica can't answer any more, so that the
+   host can ask its server. An older local answer than the one shown, of the same
+   opening of the replica, is never shown.
 
 Nothing is local until the tab is `ready` and the replica has its first
 snapshot.

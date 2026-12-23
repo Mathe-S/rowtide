@@ -171,7 +171,7 @@ export class CopyWrites<Caller> {
       copy.inTransaction(() => {
         for (const table of copy.undo.undoAll()) tables.add(table);
         save();
-        for (const write of list) if (!this.#contains(write)) this.#runInto(runner, write, tables);
+        this.#runAll(runner, list, tables);
       });
     } catch (error) {
       if (!(error instanceof UndoConflictError)) throw error;
@@ -209,7 +209,7 @@ export class CopyWrites<Caller> {
       const result = this.#copy.applySnapshot(snapshot);
       if (result.status !== "applied") return result;
       const tables = new Set([...result.tables, ...undone]);
-      for (const write of this.#writes) if (!this.#contains(write)) this.#runInto(runner, write, tables);
+      this.#runAll(runner, this.#writes, tables);
       return { ...result, tables: [...tables] };
     });
   }
@@ -262,7 +262,7 @@ export class CopyWrites<Caller> {
           remaining.push(at === undefined ? write : { ...write, answeredAt: at });
         }
         ended = this.#saveSettled(settled.values());
-        for (const write of remaining) this.#runInto(runner, write, tables);
+        this.#runAll(runner, remaining, tables);
       });
     } catch (error) {
       if (!(error instanceof UndoConflictError)) throw error;
@@ -378,16 +378,23 @@ export class CopyWrites<Caller> {
       return false;
     }
     if (state.removed) return this.#copy.db.selectValue(`SELECT 1 FROM ${quote(table)} WHERE ${shape.match} = ?`, [id]) === undefined;
-    if (state.columns.some((column) => !shape.columns.has(column))) return false;
+    if (state.columns.some((column) => !shape.columns.has(column) && !shape.generated.has(column))) return false;
     const held = this.#copy.db.selectArray(`SELECT ${state.columns.map(quote).join(", ")} FROM ${quote(table)} WHERE ${shape.match} = ?`, [id]) as
       | unknown[]
       | undefined;
     return held !== undefined && state.columns.every((_, index) => sameValue(held[index], state.row[index] ?? null));
   }
 
-  #runInto(runner: CopyRunner<Caller> | null, write: CopyWrite<Caller>, tables: Set<string>) {
-    const result = this.#run(runner, write);
-    if (result.local && "value" in result) for (const table of result.tables) tables.add(table);
+  /** Runs waiting writes over the rows, in order, but for those the rows already hold. */
+  #runAll(runner: CopyRunner<Caller> | null, writes: readonly CopyWrite<Caller>[], tables: Set<string>) {
+    if (writes.length === 0) return;
+    this.#copy.undo.withHostRules(() => {
+      for (const write of writes) {
+        if (this.#contains(write)) continue;
+        const result = this.#run(runner, write);
+        if (result.local && "value" in result) for (const table of result.tables) tables.add(table);
+      }
+    });
   }
 
   /** One write in a savepoint inside the caller's transaction: kept when it ran, rolled back otherwise. */
@@ -408,11 +415,15 @@ export class CopyWrites<Caller> {
     };
     copy.db.exec("SAVEPOINT instant_write");
     let result: CopyWriteResult;
+    let failure: unknown = new Error("SQLite ended the transaction as a write ran in it");
     try {
       result = copy.undo.record(write.id, () => runner.write(copy.storage(), input));
-    } catch {
+    } catch (error) {
+      failure = error;
       result = { local: false, reason: "unavailable" };
     }
+    // The disk failed. What the caller did before is taken back too, so this isn't about one write.
+    if (!copy.inOpenTransaction) throw failure;
     if (result.local && "value" in result) copy.db.exec("RELEASE instant_write");
     else copy.db.exec("ROLLBACK TO instant_write; RELEASE instant_write");
     return result;

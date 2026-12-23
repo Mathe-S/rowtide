@@ -54,8 +54,11 @@ export class TokenSource {
     if (!force && newerThan === undefined && kept && kept.expiresAt !== null && kept.expiresAt - now() > this.#reuseWhileLeftMs)
       return Promise.resolve(kept.token);
     const fresh = force || newerThan !== undefined || !this.#clockSet;
-    this.#inFlight ??= this.#ask(fresh)
+    if (this.#inFlight) return this.#inFlight;
+    const asked: Promise<string | null> = this.#ask(fresh)
       .then((token) => {
+        // Forgotten meanwhile: only those who asked before hear it.
+        if (this.#inFlight !== asked) return token;
         if (token && fresh) {
           this.#clock.fresh?.(token, now());
           this.#clockSet = true;
@@ -64,15 +67,21 @@ export class TokenSource {
         return token;
       })
       .finally(() => {
-        this.#inFlight = null;
+        if (this.#inFlight === asked) this.#inFlight = null;
       });
-    return this.#inFlight;
+    this.#inFlight = asked;
+    return asked;
   }
 
+  /** Keeps no token, nor the answer to an ask still out: the next `get` asks anew. */
   forget() {
     this.#kept = null;
+    this.#inFlight = null;
   }
 }
+
+/** The longest `setTimeout` can wait, about 24.8 days: with more it runs at once. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 export type TokenRefreshHost = {
   expiryOf: (token: string) => number | null;
@@ -104,9 +113,12 @@ export class TokenRefresh {
     const host = this.#host;
     const expiresAt = host.expiryOf(token);
     if (expiresAt === null) return;
+    const wait = Math.max(atLeastMs, expiresAt - Date.now() - host.beforeExpiryMs);
     this.#timer = setTimeout(
       async () => {
         this.#timer = null;
+        // Woken before its time: the rest is still to wait.
+        if (wait > MAX_TIMEOUT_MS) return this.schedule(token);
         let fresh: string | null;
         try {
           fresh = await host.newer(token);
@@ -122,7 +134,7 @@ export class TokenRefresh {
         host.send(fresh);
         this.schedule(fresh, host.atLeastAfterMs);
       },
-      Math.max(atLeastMs, expiresAt - Date.now() - host.beforeExpiryMs),
+      Math.min(wait, MAX_TIMEOUT_MS),
     );
   }
 

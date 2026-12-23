@@ -151,6 +151,46 @@ describe("sync sent again on an open socket", () => {
   });
 });
 
+describe("an object that lists a row and refuses to send it", () => {
+  it("is asked ever more rarely, and as soon as ever once it had been whole for a while", async () => {
+    fakeClock();
+    const on = await f.ready();
+    const receive = f.board.receive.bind(f.board);
+    f.board.receive = (connection, message) => {
+      if (message.t === "sync" && f.board.refuses) {
+        f.board.received.push({ person: connection.person, message });
+        connection.synced = f.board.version;
+        connection.send({ t: "delta", from: message.version, to: f.board.version, tables: [], applied: [], n: message.n });
+        return connection.send({ t: "visible", version: f.board.version, table: "cards", rows: [["a", 1], ["long", f.board.version]], n: message.n });
+      }
+      if (message.t === "rows" && f.board.refuses) return connection.send({ t: "error", error: { code: "bad_message" } });
+      return receive(connection, message);
+    };
+    const pass = async (ms) => {
+      for (let passed = 0; passed < ms; passed += 100) {
+        await vi.advanceTimersByTimeAsync(100);
+        for (let turn = 0; turn < 3; turn++) await new Promise((resolve) => realImmediate(resolve));
+      }
+    };
+    const syncs = () => f.board.received.filter(({ message }) => message.t === "sync").length;
+    const drop = () => f.server.openSockets(f.board)[0].connection.close(1006, "gone");
+    f.board.refuses = true;
+    let before = syncs();
+    drop();
+    await pass(60_000);
+    expect(syncs() - before).toBeGreaterThan(3);
+    expect(syncs() - before).toBeLessThan(10);
+    f.board.refuses = false;
+    await pass(40_000);
+    expect(on.status().phase).toBe("current");
+    // It was whole for long enough: the next trouble is met without the wait the last one had grown to.
+    before = syncs();
+    f.server.openSockets(f.board)[0].connection.send({ t: "error", error: { code: "internal" } });
+    await pass(1_000);
+    expect(syncs() - before).toBe(1);
+  });
+});
+
 describe("a socket that opens and closes at once", () => {
   /** Closes every socket as it opens, for a minute; returns how many opened. */
   async function closing(code) {

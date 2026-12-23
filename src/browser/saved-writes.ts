@@ -71,9 +71,14 @@ const parse = <T>(text: string | null, fallback: T): T => {
   }
 };
 
-/** The saved writes of a database, in order: for a store that carries them into a copy it builds again. */
+const columnsOf = (db: Database, table: string) => new Set(db.selectValues("SELECT name FROM pragma_table_info(?)", [table]) as string[]);
+
+/** The saved writes of a database, in order: also for a store that carries them into a copy it builds again, from any layout that has them. */
 export function readSavedWrites<Caller>(db: Database): CopyWrite<Caller>[] {
-  const rows = db.selectArrays("SELECT id, method, args, made_at, caller, clock_offset FROM _pending ORDER BY seq") as PendingRow[];
+  const held = columnsOf(db, "_pending");
+  if (!held.size) return [];
+  const offset = held.has("clock_offset") ? "clock_offset" : "NULL";
+  const rows = db.selectArrays(`SELECT id, method, args, made_at, caller, ${offset} FROM _pending ORDER BY seq`) as PendingRow[];
   return rows.map(([id, method, args, madeAt, caller, clockOffset]) => ({
     id,
     method,
@@ -85,11 +90,14 @@ export function readSavedWrites<Caller>(db: Database): CopyWrite<Caller>[] {
 }
 
 export function readEndedWrites(db: Database): LateOutcome[] {
+  if (!columnsOf(db, "_pending_ended").size) return [];
   const rows = db.selectArrays("SELECT id, method, made_at, ended_at, outcome, error FROM _pending_ended ORDER BY ended_at, rowid") as EndedRow[];
   return rows.map(([id, method, madeAt, endedAt, outcome, error]) => {
-    const late: LateOutcome = { id, method, madeAt: Number(madeAt), endedAt: Number(endedAt), outcome: outcome === "expired" || outcome === "too-large" ? outcome : "refused" };
+    const late = { id, method, madeAt: Number(madeAt), endedAt: Number(endedAt) };
     const parsed = parse<WireError | null>(error, null);
-    return parsed ? { ...late, error: parsed } : late;
+    // 0.3's word for one it gave up though the object may have run it, with the reason as its error: `expired` and `too-large` say so here.
+    if (outcome === "unknown") return { ...late, outcome: parsed?.code === "too_large" ? "too-large" : "expired" };
+    return { ...late, outcome: outcome === "expired" || outcome === "too-large" ? outcome : "refused", ...(parsed ? { error: parsed } : {}) };
   });
 }
 

@@ -4,6 +4,7 @@ import { diskFiles, migrations, SCHEMA } from "../support/copies.mjs";
 import { LOCATION, tabApp } from "../support/transport/app.mjs";
 import { FakeObject } from "../support/transport/fake-object.mjs";
 import { BOARD, FakeServer, loadSqlite, PERSON, testHolder, tokenFor } from "../support/transport/test-hub.mjs";
+import { uncaughtIn } from "../support/uncaught.mjs";
 
 // The transport's smaller parts: backoff, the holder's store and snapshot
 // handling, watched queries, and a tab that can't start or talks to a hub of
@@ -132,7 +133,7 @@ function drivenSource() {
       await new Promise((resolve) => setTimeout(resolve, 0));
     },
     change: (...tables) => changes.forEach((listener) => listener(tables)),
-    status: (stalled = false) => statuses.forEach((listener) => listener(stalled)),
+    status: (outdated = false) => statuses.forEach((listener) => listener(outdated)),
     listening: () => changes.size + statuses.size,
   };
 }
@@ -169,12 +170,46 @@ describe("a watched query", () => {
     watchCopy(driven.source, (answer) => seen.push(answer));
     await driven.answer(local(5));
     driven.change("cards");
-    // A new holder reopened the copy at its saved version.
+    // The copy syncs again from its saved version.
     await driven.answer(local(4));
     expect(seen).toEqual([local(5)]);
     driven.status();
     await driven.answer(local(5, "again"));
     expect(seen).toEqual([local(5), local(5, "again")]);
+  });
+
+  it("gives another opening's answer though its version trails, and none that is older in the same one", async () => {
+    const driven = drivenSource();
+    const seen = [];
+    watchCopy(driven.source, (answer) => seen.push(answer.value));
+    await driven.answer(local(5, "shown"));
+    driven.change("cards");
+    // It syncs again from its saved version.
+    await driven.answer(local(4, "older"));
+    expect(seen).toEqual(["shown"]);
+    driven.status();
+    // A new holder says the saved version, of a file with every row that was shown.
+    await driven.answer({ ...local(4, "with a new write"), opening: 1 });
+    expect(seen).toEqual(["shown", "with a new write"]);
+    driven.change("cards");
+    await driven.answer({ ...local(3, "older"), opening: 1 });
+    expect(seen).toHaveLength(2);
+  });
+
+  it("goes on after a listener threw, and gives it the answer again", async () => {
+    const seen = [];
+    const threw = await uncaughtIn(async () => {
+      const driven = drivenSource();
+      watchCopy(driven.source, (answer) => {
+        seen.push(answer.value);
+        if (seen.length === 1) throw new Error("the page's own");
+      });
+      await driven.answer(local(1, "same"));
+      driven.status();
+      await driven.answer(local(1, "same"));
+    });
+    expect(threw).toEqual(["the page's own"]);
+    expect(seen).toEqual(["same", "same"]);
   });
 
   it("tries again after not ready on any change or status, and not after the code decided", async () => {
@@ -192,7 +227,7 @@ describe("a watched query", () => {
     expect(seen.map((answer) => !answer.local && answer.reason)).toEqual(["not-ready", "unavailable", "unruled"]);
   });
 
-  it("runs again after a local answer only when the copy is marked stalled", async () => {
+  it("runs again after a local answer only when that is outdated", async () => {
     const driven = drivenSource();
     const seen = [];
     watchCopy(driven.source, (answer) => seen.push(answer));

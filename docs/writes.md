@@ -286,16 +286,24 @@ A confirmed write leaves no record: the person sees its rows.
   waiting writes of the objects the tab has open.
 - **Losing access.** When the server answers `forbidden`, the replica is
   deleted with its waiting writes and its late outcomes.
-- **A file the browser evicted or that can't be read.** The replica is built
-  again from a snapshot, without them.
+- **A file the browser evicted, that is damaged, or that the disk failed to
+  read three times in a row.** The replica is built again from a snapshot,
+  without them. A full disk or a write that fails deletes nothing.
 - **`unusedMs` without use** deletes the replica (30 days in the examples).
 - **An older build.** A page running 0.1 treats a 0.2 replica as unreadable
   and rebuilds it, without its saved writes. This happens while pages of
-  both versions are open after a deploy, and after rolling back.
+  both versions are open after a deploy, and after rolling back. 0.2.0-beta.6
+  and earlier do the same to a replica of 0.3.
 
 A schema change does keep them: the replica is built again, its saved writes
 and records are carried into the new file, and the writes run over the new
 snapshot.
+
+So does a page of this version that meets a replica of 0.3, after a rollback
+or in a tab left open across a deploy. A late outcome that 0.3 calls `unknown`
+reads `expired` or `too-large` here, which also mean that the server may have
+run the write. If the object was wiped while a write waited, 0.3 refuses it. This
+version sends it, as it does any write of its own, and it runs in the emptied object.
 
 ## Ordering across a reconnect
 

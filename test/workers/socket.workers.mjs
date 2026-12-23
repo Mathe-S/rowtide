@@ -422,9 +422,8 @@ describe("a message a socket doesn't take", () => {
       }
       return total;
     };
+    // Many of them of this very minute.
     for (let at = 0; at < 200; at++) await object.mutate("notes.add", { body: "x" });
-    // Those were ten minutes ago, further back than a clock is ever set.
-    await object.inObject((state) => state.storage.sql.exec("UPDATE _mutations SET at = at - 600000"));
     await object.mutate("comments.add", { cardId: "a", body: "x" });
     const one = await readFor(1);
     const five = await readFor(5);
@@ -961,8 +960,20 @@ describe("rows", () => {
     });
     reader.send({ t: "rows", table: "card_comments", ids: ["1"] });
     expect((await reader.next("delta")).tables).toEqual([{ table: "card_comments", upsert: { columns: [], ids: [], rows: [] }, remove: ["1"] }]);
-    reader.send({ t: "rows", table: "notes", ids: ["n1"] });
-    expect(await reader.next("error")).toEqual({ t: "error", error: { code: "invalid_args" } });
+    // Tables without a rule: the host's, Rowtide's own, and none at all.
+    for (const table of ["notes", "_changes", 'cards"; DROP TABLE cards; --', "toString"]) {
+      reader.send({ t: "rows", table, ids: ["n1"] });
+      expect(await reader.next("error")).toEqual({ t: "error", error: { code: "invalid_args" } });
+    }
+  });
+
+  it("bring every row a list named, however long its ID", async () => {
+    const id = "x".repeat(1_001);
+    await mutate("cards.add", { id: "short", body: "x", owner: READER });
+    await object.inObject((state) => state.storage.sql.exec("UPDATE cards SET id = ? WHERE id = 'short'", id));
+    const reader = await synced(READER, "reader");
+    reader.send({ t: "rows", table: "cards", ids: [id] });
+    expect((await reader.next("delta")).tables[0].upsert.ids).toEqual([id]);
   });
 
   it("are ignored once the socket stopped being synced: the device hears why, and asks again after", async () => {

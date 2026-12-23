@@ -1,4 +1,5 @@
 import type { CopyAnswer } from "./messages.js";
+import { tell } from "./tell.js";
 
 /**
  * One query kept current from a copy: it runs, then runs again
@@ -8,17 +9,23 @@ import type { CopyAnswer } from "./messages.js";
  *
  * - **Coalesced.** One run at a time; notices during a run make one more
  *   run after it, however many came.
- * - **Never backwards.** A local answer older than one already given (a new
- *   holder reopens a copy at its saved version, which trails what was
- *   shown) is held back; the next notice or status change runs it again.
+ * - **Never backwards.** A local answer older than one already given (a copy
+ *   that syncs again goes back to its saved version) is held back; the next
+ *   notice or status change runs it again. Only within one opening of the
+ *   copy: a new holder says the saved version, which trails, of a file that
+ *   has the rows that were shown.
  * - **Not local.** After `not-ready` or `unavailable`, any notice or status
  *   change runs it again.
- * - **Stalled.** A copy marked stalled runs it again even after a local
- *   answer: that answer may be behind, and the run says `unavailable`. After `unruled`, `no-method` or `history` it
- *   doesn't run again: the build's code and rules decided that, not the
+ * - **Outdated.** A copy that can't answer any more, or is marked stalled,
+ *   runs it again even after a local answer: nothing would bring that one up
+ *   to date, and the run says why, so the page can ask the object. After
+ *   `unruled`, `no-method` or `history` a change doesn't run it
+ *   again: the build's code and rules decided that, not the
  *   copy's state (a handler whose reads depend on its data could read a
  *   ruled table next time; it stays with the object until it is watched
  *   anew).
+ * - **A listener that throws** is reported, and given the answer of the next
+ *   change or status.
  * - Nothing is delivered after the returned function is called.
  */
 
@@ -28,10 +35,10 @@ export type WatchSource = {
   onChange(listener: (tables: string[]) => void): () => void;
   /**
    * Anything that may let a not-ready answer through: the copy's status, the
-   * sync state. `stalled` when the copy stopped moving: a local answer may be
-   * behind, so it runs again (and goes to the object).
+   * sync state. `outdated` when the copy stopped moving or can't answer: a
+   * local answer may be behind, so it runs again (and goes to the object).
    */
-  onStatus(listener: (stalled: boolean) => void): () => void;
+  onStatus(listener: (outdated: boolean) => void): () => void;
 };
 
 const RETRYABLE = new Set(["not-ready", "unavailable"]);
@@ -41,8 +48,9 @@ export function watchCopy(source: WatchSource, listener: (answer: CopyAnswer) =>
   let running = false;
   let again = false;
   let last: CopyAnswer | null = null;
-  /** The newest version given, and whether a run was held back for being older. */
+  /** The newest version given of one opening of the copy, and whether a run was held back for being older. */
   let shown = -Infinity;
+  let opening: number | undefined;
   let heldBack = false;
 
   const pump = async () => {
@@ -62,14 +70,13 @@ export function watchCopy(source: WatchSource, listener: (answer: CopyAnswer) =>
           answer = { local: false, reason: "unavailable" };
         }
         if (stopped) return;
-        if (answer.local && answer.version < shown) {
+        if (answer.local && answer.version < shown && answer.opening === opening) {
           heldBack = true;
           continue;
         }
         heldBack = false;
-        if (answer.local) shown = answer.version;
-        last = answer;
-        listener(answer);
+        if (answer.local) [shown, opening] = [answer.version, answer.opening];
+        last = tell(listener, answer) ? answer : null;
       } while (again && !stopped);
     } finally {
       running = false;
@@ -88,8 +95,8 @@ export function watchCopy(source: WatchSource, listener: (answer: CopyAnswer) =>
     if (last?.local && !heldBack && !tables.some((table) => (last as { tables: string[] }).tables.includes(table))) return;
     void pump();
   });
-  const stopStatus = source.onStatus((stalled) => {
-    if (stalled || !last || heldBack || (!last.local && RETRYABLE.has(last.reason))) void pump();
+  const stopStatus = source.onStatus((outdated) => {
+    if (outdated || !last || heldBack || (!last.local && RETRYABLE.has(last.reason))) void pump();
   });
   void pump();
 

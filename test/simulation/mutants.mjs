@@ -138,7 +138,7 @@ export const MUTANTS = [
   {
     name: "a rebase leaves the waiting writes undone",
     file: "src/browser/instant-writes.ts",
-    from: "ended = this.#saveSettled(settled.values());\n        for (const write of remaining) this.#runInto(runner, write, tables);",
+    from: "ended = this.#saveSettled(settled.values());\n        this.#runAll(runner, remaining, tables);",
     to: "ended = this.#saveSettled(settled.values());\n        remaining = [];",
     caught: ["replica"],
     seed: 3,

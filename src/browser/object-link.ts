@@ -199,7 +199,10 @@ export class ObjectLink<Caller> {
   #steadyTimer: ReturnType<typeof setTimeout> | null = null;
   /** Delays between `sync`s the object answered with trouble, or that failed to apply. */
   readonly #syncBackoff: Backoff;
-  #wanted = 0;
+  /** Starts them over once the copy has stayed whole. */
+  #wholeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The tabs that have the object open, by ID. */
+  readonly #wanted = new Set<string>();
   #status: CopyStatus = { phase: "waiting", version: null };
   #stopped: StopReason | null = null;
   #closed = false;
@@ -289,6 +292,9 @@ export class ObjectLink<Caller> {
   #undoing = 0;
   /** Ended writes to clear from the copy once one is open. */
   #clearLater = new Set<string>();
+  /** After a read that failed over rows that stand (the disk): the pages ask again then, as nothing else may tell them to. */
+  #readTimer: ReturnType<typeof setTimeout> | null = null;
+  readonly #readBackoff: Backoff;
   /** Called once the link closes itself for being idle. */
   onIdle: (() => void) | null = null;
   /** The application's channels on this socket (`SocketChannels`). */
@@ -332,6 +338,7 @@ export class ObjectLink<Caller> {
       atLeastAfterMs: host.wire.refreshAtLeastAfterMs,
     });
     this.#syncBackoff = new Backoff({ random: host.random });
+    this.#readBackoff = new Backoff({ random: host.random });
   }
 
   get status(): CopyStatus {
@@ -343,9 +350,9 @@ export class ObjectLink<Caller> {
     return this.#stalled || this.#behind || this.#broken;
   }
 
-  /** Tabs that have the object open. */
+  /** How many tabs have the object open. */
   get wanted(): number {
-    return this.#wanted;
+    return this.#wanted.size;
   }
 
   get stopped(): StopReason | null {
@@ -393,26 +400,33 @@ export class ObjectLink<Caller> {
     return holder ? holder.saved === true : this.#saves;
   }
 
-  /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew. */
-  want() {
-    this.#wanted++;
+  /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew, and one for `reload` when a page loaded since then does. */
+  want(tab: string) {
+    this.#wanted.add(tab);
     if (this.#idleTimer) clearTimeout(this.#idleTimer);
     this.#idleTimer = null;
     this.#idleWithWrites = false;
-    if (this.#stopped === "forbidden" && this.#wanted === 1) this.#stopped = null;
+    if (this.#stopped === "forbidden" && this.#wanted.size === 1) this.#stopped = null;
+    if (this.#stopped === "reload") {
+      this.#stopped = null;
+      // Opened again: it lists the writes the stop let go of here.
+      this.#copy = null;
+    }
     this.#drive();
   }
 
   /**
    * A tab closed the object or went away. The socket closes 10 s after the
-   * last, or later while instant writes still wait (`#idleWithWrites`).
+   * last, or later while instant writes still wait (`#idleWithWrites`). A tab
+   * whose session ended may still have the object open, and never wanted this
+   * link: its going changes nothing here.
    */
-  unwant() {
-    this.#wanted = Math.max(0, this.#wanted - 1);
-    if (this.#wanted > 0 || this.#idleTimer || this.#idleWithWrites) return;
+  unwant(tab: string) {
+    if (!this.#wanted.delete(tab)) return;
+    if (this.#wanted.size > 0 || this.#idleTimer || this.#idleWithWrites) return;
     this.#idleTimer = setTimeout(() => {
       this.#idleTimer = null;
-      if (this.#wanted > 0) return;
+      if (this.#wanted.size > 0) return;
       if (!this.#writesWaiting) return this.#closeIdle();
       // Writes the closed tab made still wait: they go before the link does.
       this.#idleWithWrites = true;
@@ -436,12 +450,12 @@ export class ObjectLink<Caller> {
 
   /** Writes waiting keep the link working while no tab has the object open. */
   get #needed(): boolean {
-    return this.#wanted > 0 || this.pending.size > 0;
+    return this.#wanted.size > 0 || this.pending.size > 0;
   }
 
   /** No tab wants the object, and no write keeps it: it closes (waiting writes end `unavailable`) and the hub forgets it. */
   #closeIdle() {
-    if (this.#closed || this.#wanted > 0) return;
+    if (this.#closed || this.#wanted.size > 0) return;
     this.#idleWithWrites = false;
     this.close();
     this.onIdle?.();
@@ -594,13 +608,25 @@ export class ObjectLink<Caller> {
     if (this.#handedOff) return { local: false, reason: "unavailable" };
     try {
       // Watched as the queue's turns are: an idle copy's holder may have frozen with no turn to tell.
-      return await this.#watched(() => holder.call<CopyAnswer>("query", { id: copy.id, method, args, caller } satisfies CopyQueryArgs<Caller>));
+      const answer = await this.#watched(() => holder.call<CopyAnswer>("query", { id: copy.id, method, args, caller } satisfies CopyQueryArgs<Caller>));
+      this.#readBackoff.reset();
+      return answer;
     } catch (error) {
       if (this.#host.holder() !== holder || isHolderGone(error) || (error instanceof Error && error.name === "CopyGoneError"))
         return { local: false, reason: "not-ready" };
       this.#problem(error);
+      this.#readAgainLater();
       return { local: false, reason: "unavailable" };
     }
+  }
+
+  #readAgainLater() {
+    if (this.#readTimer || this.#stopped || this.#closed) return;
+    this.#readTimer = setTimeout(() => {
+      this.#readTimer = null;
+      // Names no table: only what isn't answered, or is behind, is read again.
+      this.#host.notify({ t: "changed", object: this.key, tables: [], version: null });
+    }, this.#readBackoff.next());
   }
 
   /**
@@ -653,7 +679,13 @@ export class ObjectLink<Caller> {
         this.#undoing++;
         void run
           .then(
-            (late) => (late.local && !attempt.taken ? this.#undoLate(holder, copy.id, write.id) : undefined),
+            (late) => {
+              if (!late.local) return;
+              if (!attempt.taken) return this.#undoLate(holder, copy.id, write.id);
+              // Its tab closed and the link sends it, so it stays.
+              if ("value" in late && late.tables.length && !this.#closed && !this.#stopped)
+                this.#host.notify({ t: "changed", object: this.key, tables: late.tables, version: this.#status.version, notice: [] });
+            },
             () => void (attempt.taken || this.#leaveOut.add(write.id)),
           )
           .finally(() => {
@@ -1019,7 +1051,9 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     const copy = this.#copy;
     if (!holder || !copy || copy.generation !== holder.generation || this.#stopped || this.#closed) {
-      // No copy: deltas are dropped (the next holder syncs again); a refusal still settles, and the next opening leaves the write out.
+      // No copy: deltas are dropped (the next holder syncs again), and the tabs, which read from the object, hear of them.
+      if (!this.#handedOff && !this.#stopped && !this.#closed) for (const item of items) if (item.t === "delta") this.#noticeAlone(item);
+      // A refusal still settles, and the next opening leaves the write out.
       // An answer settles too when there is no holder; one that is opening the copy confirms it there.
       // One no tab waits for, or whose tab has closed, is held until a copy can record it.
       const refused = answers.filter((item) => item.t === "refused");
@@ -1043,10 +1077,8 @@ export class ObjectLink<Caller> {
       await this.#failed(holder, copy.id, error);
       return true;
     }
-    if (result.status !== "reset") {
-      this.#failures = 0;
-      this.#syncBackoff.reset();
-    } else this.#counters.resets++;
+    if (result.status !== "reset") this.#failures = 0;
+    else this.#counters.resets++;
     if (result.status === "out-of-step") this.#counters.outOfStep++;
     // The first deltas on a socket after a drop: anything may have changed, at this version too (`#missedNotices`).
     const reconnected = this.#missedNotices && this.#socketSynced && items.some((item) => item.t === "delta");
@@ -1080,6 +1112,9 @@ export class ObjectLink<Caller> {
       }),
     );
     this.#whole = result.status === "applied" && result.whole === true;
+    if (!this.#whole) this.#clearWholeTimer();
+    // Not at the first message that applies: an object that lists a row and then refuses to send it would be asked twice a second.
+    else this.#wholeTimer ??= setTimeout(() => this.#syncBackoff.reset(), STEADY_SOCKET_MS);
     if (result.checked && this.#checked(result.checked)) return false;
     this.#askCheck();
     if (result.status !== "applied" && this.#host.holder() === holder) await this.#withCopy((now, id) => this.#sendSync(now, id));
@@ -1125,6 +1160,7 @@ export class ObjectLink<Caller> {
     const url = this.#host.snapshotUrl(path);
     if (!url) throw new Error("The object named a snapshot outside this origin");
     const token = await this.#host.token({});
+    if (this.#closed || this.#stopped) return;
     if (!token) return this.#host.signedOut();
     let outcome: SnapshotOutcome;
     this.#downloading = true;
@@ -1134,6 +1170,8 @@ export class ObjectLink<Caller> {
     } finally {
       this.#downloading = false;
     }
+    // Another person may have signed in while it downloaded, and their tabs would be told of it.
+    if (this.#closed || this.#stopped) return;
     switch (outcome.status) {
       case "applied":
         this.#counters.snapshots++;
@@ -1245,6 +1283,7 @@ export class ObjectLink<Caller> {
 
   /** Sends `sync` again after a delay, on the socket open then. */
   #resyncLater() {
+    this.#clearWholeTimer();
     if (this.#resyncTimer || this.#stopped || this.#closed) return;
     this.#resyncTimer = setTimeout(() => {
       this.#resyncTimer = null;
@@ -1278,7 +1317,8 @@ export class ObjectLink<Caller> {
    * Tells the tabs of a commit the copy doesn't show yet, without a version,
    * so reads that went to the object ask again. While stalled, as they come:
    * the copy applies them once the holder answers. And for one the copy
-   * can't take, whose rows the next catch-up brings.
+   * can't take, or that came while no tab here holds it, whose rows the next
+   * catch-up brings.
    */
   #noticeAlone(delta: Extract<LinkServerMessage, { t: "delta" }>) {
     if (Array.isArray(delta.changed)) {
@@ -1490,7 +1530,7 @@ export class ObjectLink<Caller> {
 
   /** A holder call failed: open the copy again if it closed, else count it, empty the copy after three, and sync again later. */
   async #failed(holder: Holder, id: number, error: unknown) {
-    if (this.#host.holder() !== holder || isHolderGone(error)) return;
+    if (this.#closed || this.#host.holder() !== holder || isHolderGone(error)) return;
     if (error instanceof Error && error.name === "CopyGoneError") {
       // Closed under the link (a wipe elsewhere): open it again.
       this.#copy = null;
@@ -1579,10 +1619,16 @@ export class ObjectLink<Caller> {
     this.#refresh.clear();
   }
 
+  #clearWholeTimer() {
+    if (this.#wholeTimer) clearTimeout(this.#wholeTimer);
+    this.#wholeTimer = null;
+  }
+
   #clearTimers() {
     this.#clearSocketTimers();
-    for (const timer of [this.#retryTimer, this.#resyncTimer, this.#idleTimer, this.#behindTimer]) if (timer) clearTimeout(timer);
-    this.#retryTimer = this.#resyncTimer = this.#idleTimer = this.#behindTimer = null;
+    this.#clearWholeTimer();
+    for (const timer of [this.#retryTimer, this.#resyncTimer, this.#idleTimer, this.#behindTimer, this.#readTimer]) if (timer) clearTimeout(timer);
+    this.#retryTimer = this.#resyncTimer = this.#idleTimer = this.#behindTimer = this.#readTimer = null;
   }
 }
 

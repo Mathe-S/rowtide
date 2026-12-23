@@ -142,8 +142,10 @@ answer the API and socket routes
 - **Writes.** Every transaction that writes a ruled table raises the
   version once, first (`raiseVersion`), so the triggers log its rows under a
   new version. A host that sees each statement can raise it only when needed:
-  before the first one for which `writesRuledTable` is true. After the
-  commit, call `afterCommit` before answering the writer.
+  before the first one for which `writesRuledTable` is true. Give it what
+  `tablesReachingRules` finds after the migrations: also the tables whose
+  foreign keys or triggers write a ruled one. After the commit, call
+  `afterCommit` before answering the writer.
 - **Pruning.** `pruneChanges(storage, now, windowMs)` deletes log entries
   older than the catch-up window (`CATCH_UP_WINDOW_MS`, seven days), at most
   5,000 a run, and records how far the log still reaches. Schedule it with

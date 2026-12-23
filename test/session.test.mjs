@@ -59,6 +59,20 @@ describe("a token source", () => {
     expect(await source.get({ force: true })).toBeNull();
     expect(await source.get()).toBeNull();
   });
+
+  it("told to forget, drops the ask that is out: the next one asks anew, and the late answer isn't kept", async () => {
+    const answers = [];
+    const source = new TokenSource(() => new Promise((resolve) => answers.push(resolve)), { now: () => Date.now(), expiryOf });
+    const before = source.get();
+    source.forget();
+    const after = source.get();
+    expect(answers).toHaveLength(2);
+    answers[1](issue("ben's", Date.now() + 3_600_000));
+    expect(await after).toBe("ben's");
+    answers[0](issue("ada's", Date.now() + 3_600_000));
+    expect(await before).toBe("ada's");
+    expect(await source.get()).toBe("ben's");
+  });
 });
 
 describe("a token refresh", () => {
@@ -127,6 +141,18 @@ describe("a token refresh", () => {
     cleared.refresh.clear();
     await vi.advanceTimersByTimeAsync(600_000);
     expect(cleared.state.asked).toEqual([]);
+  });
+
+  it("waits for the end of a token that is good for longer than a timer can wait", async () => {
+    const days = 24 * 3_600_000;
+    const { state, refresh } = connection(async () => issue(`t${state.asked.length}`, Date.now() + 60 * days));
+    refresh.schedule(issue("first", Date.now() + 60 * days));
+    await vi.advanceTimersByTimeAsync(60 * days - 60_001);
+    expect(state.asked).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.sent).toEqual(["t1"]);
+    await vi.advanceTimersByTimeAsync(days);
+    expect(state.asked).toEqual(["first"]);
   });
 
   it("pauses between refreshes when every token reads as about to expire, and skips one it can't read", async () => {

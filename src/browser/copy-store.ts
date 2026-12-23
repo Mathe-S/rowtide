@@ -1,7 +1,8 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { copyPath, memoryFiles, personFolder, savedOrMemoryFiles, type CopyFiles, type CopyLocation } from "./copy-files.js";
-import { createCopy, DeviceCopy, objectKey, readHeader, rebuildCopy, upgradeCopy, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
+import { createCopy, DeviceCopy, isLater, objectKey, readHeader, rebuildCopy, upgradeCopy, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
 import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
+import { setHostRules } from "./undo-log.js";
 import type { CopyWrite } from "../core/index.js";
 import type { Clock } from "../core/index.js";
 
@@ -32,11 +33,15 @@ export type OpenCopyInput = {
   afterOpen?: (copy: DeviceCopy, opened: { created: boolean }) => void;
 };
 
-/** How often a file that can't be read is tried before it is deleted and built again. */
+/** How often the disk may fail to read a file before that is deleted and built again. */
 const READS_BEFORE_REBUILD = 3;
 
+/** SQLite's code for what went wrong, or 0. */
+const codeOf = (error: unknown) => ((error as { resultCode?: number } | null)?.resultCode ?? 0) & 0xff;
 /** SQLite's own word that a file isn't a database, is damaged, or isn't laid out as a copy (`SQLITE_ERROR`: no such table or column). A failed read of the disk says nothing about the file. */
-const notACopy = (error: unknown) => [1, 11, 26].includes(((error as { resultCode?: number } | null)?.resultCode ?? 0) & 0xff);
+const notACopy = (error: unknown) => [1, 11, 26].includes(codeOf(error));
+/** The disk failed (`SQLITE_IOERR`). A full one, or one that gives no more files, says other things. Opening a copy and reading it writes nothing, so it failed to read. */
+const unreadable = (error: unknown) => codeOf(error) === 10;
 
 export class CopyStore {
   readonly #sqlite3: Sqlite3Static;
@@ -46,7 +51,7 @@ export class CopyStore {
   readonly fallback: string | null;
   readonly #open = new Map<string, DeviceCopy>();
   readonly #opening = new Map<string, Promise<DeviceCopy>>();
-  /** How often each file couldn't be read, since it last could. */
+  /** How often the disk failed to read each file, since it last could. */
   readonly #unread = new Map<string, number>();
   #closed = false;
 
@@ -185,18 +190,18 @@ export class CopyStore {
     let db: Database | null = null;
     let header: CopyHeader | null = null;
     let empty = false;
-    // The writes a copy of other code saved for this person and object: they go into the copy built in its place.
+    let later = false;
+    // The writes a copy of this person and object saved: they go into one built in its place. Read before anything is written to the file.
     let carried: { writes: CopyWrite<unknown>[]; ended: LateOutcome[] } | null = null;
     try {
       db = await this.#files.open(path);
-      upgradeCopy(db);
       header = readHeader(db);
+      later = header !== null && isLater(db);
       empty = !header && Number(db.selectValue("SELECT count(*) FROM sqlite_schema")) === 0;
-      if (header && header.person === input.person && header.object === object && header.schemaVersion !== input.schemaVersion)
-        carried = { writes: readSavedWrites(db), ended: readEndedWrites(db) };
+      if (header && header.person === input.person && header.object === object) carried = { writes: readSavedWrites(db), ended: readEndedWrites(db) };
     } catch (error) {
       // Not a database, or not a copy: built again below. A read that failed may work the next time, and the file may hold writes no server has: the link opens it again later.
-      const failures = (this.#unread.get(path) ?? 0) + 1;
+      const failures = (this.#unread.get(path) ?? 0) + (unreadable(error) ? 1 : 0);
       if (!notACopy(error) && failures < READS_BEFORE_REBUILD) {
         this.#unread.set(path, failures);
         if (db) this.#closeQuietly(path, db);
@@ -204,7 +209,19 @@ export class CopyStore {
       }
     }
     this.#unread.delete(path);
-    const usable = header && header.person === input.person && header.object === object && header.schemaVersion === input.schemaVersion;
+    let usable = carried !== null && !later && header?.schemaVersion === input.schemaVersion;
+    if (db && usable) {
+      try {
+        upgradeCopy(db);
+      } catch (error) {
+        // As it was, for the next opening: no room for it, say. One that SQLite can't upgrade is built again, with its writes.
+        if (!notACopy(error)) {
+          this.#closeQuietly(path, db);
+          throw error;
+        }
+        usable = false;
+      }
+    }
     let created = false;
     // The object already ran cascades; deltas carry every row they changed, and a copy lacks parents.
     const foreignKeysOff = "PRAGMA foreign_keys = OFF";
@@ -214,14 +231,16 @@ export class CopyStore {
       saved.replace(carried?.writes ?? []);
       for (const outcome of carried?.ended ?? []) saved.end(outcome);
     };
-    if (db && carried && carried.writes.length + carried.ended.length > 0) {
+    if (db && !usable && carried && carried.writes.length + carried.ended.length > 0) {
       const old = db;
       try {
         old.exec(foreignKeysOff);
+        // A copy in memory is the same connection, where they were turned off.
+        setHostRules(this.#sqlite3, old, true);
         rebuildCopy(old, made, input.migrations, () => carry(old));
         created = true;
       } catch (error) {
-        // As it was, with its writes, for the next opening. Only a damaged file is given up on, below.
+        // As it was, with its writes, for the next opening. One that is damaged, or that SQLite can't clear, makes way for a new file with its writes, below.
         if (!notACopy(error)) {
           this.#closeQuietly(path, old);
           throw error;
@@ -237,9 +256,8 @@ export class CopyStore {
       }
       try {
         db.exec(foreignKeysOff);
-        createCopy(db, made, input.migrations);
         const built = db;
-        if (carried) built.transaction(() => carry(built));
+        createCopy(built, made, input.migrations, () => carry(built));
       } catch (error) {
         this.#files.close(path, db);
         this.#files.remove(path);
@@ -255,6 +273,7 @@ export class CopyStore {
       opened.exec(foreignKeysOff);
       // A row an instant write replaces (`INSERT OR REPLACE`) fires its delete trigger too, so undo can put it back (undo-log.ts).
       opened.exec("PRAGMA recursive_triggers = ON");
+      setHostRules(this.#sqlite3, opened, false);
       copy = new DeviceCopy(this.#sqlite3, opened, {
         path,
         header: readHeader(opened)!,

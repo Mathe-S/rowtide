@@ -95,10 +95,13 @@ caller's role now, and answers a different one with a snapshot.
 No migration ever runs over an existing replica. When a replica opens,
 the store reads its header. If the person, object or schema version
 differs from the one being opened, the replica is built again. The
-same goes for a file that can't be read or has a replica format this build
-can't upgrade. When only the schema version differs, the writes saved in it are
-put into the new replica, in the same file and in one transaction: until that
-is whole, the old replica and its writes are there.
+same goes for a file that is damaged, that the disk failed to read three times
+in a row, or that has a replica format this build can't upgrade. When only the
+schema version differs, or a later release of Rowtide made the file, the writes
+saved in it are put into the new replica, in the same file and in one
+transaction: until that is whole, the old replica and its writes are there. A
+full disk, or a write to it that fails, deletes nothing: the replica stays as
+it was, and is opened again later.
 
 1. The device code's migrations run in order on an empty database, in one
    transaction. A statement containing `-- objects only` (`OBJECT_ONLY`) is
@@ -114,6 +117,34 @@ is whole, the old replica and its writes are there.
    than the device's, the hub stops every replica with `reload` and the tab
    calls `onReload`; pass it to `startDeviceSync` to ask the person to
    reload. Otherwise the replica tries again after ten minutes.
+
+### Triggers, CHECKs and generated columns
+
+A replica has everything your migrations make, but the object's rows arrive
+finished: its triggers and CHECKs have been over them.
+
+- **Triggers** of yours run on a device only while an instant write runs
+  there, each time it runs. They don't run when a snapshot or a change from
+  the server is applied, or when a waiting write is undone. What a trigger
+  writes comes from the server as rows, like any other. So a table that only a
+  trigger fills has rows on a device when it has a rule, and otherwise only
+  what waiting writes put there.
+- **CHECKs** hold for an instant write too: one that breaks a CHECK isn't
+  local and goes to the server, which decides. The server's rows aren't
+  checked again. A NOT NULL column without a default that the role isn't sent
+  holds a filler on a device (an empty text or 0, say), and a CHECK over it is
+  looked at when a write inserts a row or changes a column the CHECK names.
+  Such a write may run on the server only.
+- **Generated columns** (`GENERATED ALWAYS AS`) are worked out by the device's
+  own SQLite; the value the server sends is left out. When one is made of a
+  column that a role isn't sent, it is made of the filler there and differs
+  from the server's. Leave it out of that role's `columns` too. Otherwise the
+  device shows the wrong value, and [a check](./recovery.md#a-replica-that-differs-from-the-server)
+  finds a difference that no snapshot mends.
+- **Foreign keys** aren't enforced on a device, and don't cascade there.
+- **Virtual tables** (FTS5, say) can't have a rule, and nothing fills them from
+  the server's rows or takes back what a trigger put in them. Mark their
+  statements, and those of their triggers, `-- objects only`.
 
 Writes still waiting for the server when a replica stops this way settle
 with an `unavailable` error in the tab that made them. Saved writes that no
@@ -154,7 +185,8 @@ connection. Without it SQLite runs no delete trigger for the row that
 it. Triggers of your own run by the same setting: one that writes the table
 it watches now runs itself, and without a `WHEN` that ends it every such
 write fails ("too many levels of trigger recursion"). An `updated_at`
-trigger needs `WHEN NEW.updated_at IS OLD.updated_at`, say.
+trigger needs `WHEN NEW.updated_at IS OLD.updated_at`, say. It makes no
+difference to the log whether your triggers run before Rowtide's or after.
 
 ## Changing a rule
 

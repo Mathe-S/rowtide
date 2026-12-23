@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { copyPath } from "../../src/browser/index.ts";
-import { CLOSE_TOKEN_EXPIRED, LOCATION, runner } from "../support/transport/app.mjs";
-import { hubFixture } from "../support/transport/fixture.mjs";
-import { BOARD, FakeLocks, OTHER, PERSON, testHolder, tokenFor, until } from "../support/transport/test-hub.mjs";
+import { describe, expect, it, vi } from "vitest";
+import { IDLE_CLOSE_MS, openStoreRetrying, CopyHolder, CopyStore, copyPath } from "../../src/browser/index.ts";
+import { CLOSE_TOKEN_EXPIRED, LOCATION, runner, TRANSPORT_VERSION } from "../support/transport/app.mjs";
+import { fakeClock, hubFixture } from "../support/transport/fixture.mjs";
+import { BOARD, boardSpec, FakeLocks, HOUR, OTHER, PERSON, testHolder, tokenFor, until } from "../support/transport/test-hub.mjs";
 
 // A session that ends or changes with writes still waiting: nothing one
 // person wrote on the device reaches the object, a file or a message under
@@ -64,6 +64,114 @@ describe("a session that ends with a write waiting", () => {
     expect(ben.writes()?.pending ?? 0).toBe(0);
     expect(ben.messages.some((message) => JSON.stringify(message).includes("w-waiting"))).toBe(false);
   });
+});
+
+describe("a tab whose session ended, with the object still open", () => {
+  for (const [who, person] of [
+    ["another person", OTHER],
+    ["the same person", PERSON],
+  ])
+    for (const how of ["closes the object", "closes"])
+      it(`${how}, and ${who} signed in since goes on hearing of commits`, async () => {
+        fakeClock();
+        const old = await f.ready();
+        if (person === PERSON) {
+          old.send({ t: "sign-out", id: 1, person });
+          await until(() => expect(old.state()?.ended).toBe("signed-out"));
+        }
+        const now = f.tab(person);
+        f.hold(now);
+        now.open();
+        await f.current(now);
+        expect(old.state()?.ended).not.toBeNull();
+        if (how === "closes") old.send({ t: "bye" });
+        else old.close();
+        await vi.advanceTimersByTimeAsync(IDLE_CLOSE_MS + 1_000);
+        f.board.commit({ upsert: [["n", OTHER, "dog", 0]] });
+        await f.current(now);
+      });
+});
+
+describe("a token asked for before the session changed", () => {
+  /** The tab answers no token ask until `answer()`. */
+  function slowTokens(tab) {
+    const asks = [];
+    const handle = tab.port.onmessage;
+    tab.port.onmessage = (event) => (event.data.t === "token?" ? void asks.push(event) : handle(event));
+    const answer = () => {
+      tab.port.onmessage = handle;
+      for (const event of asks.splice(0)) handle(event);
+    };
+    return { asks, answer };
+  }
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  for (const [answer, token] of [
+    ["the earlier person's", () => tokenFor(PERSON)],
+    ["the new person's", () => tokenFor(OTHER)],
+    ["null", () => null],
+  ])
+    it(`says nothing of the person signed in since, when the answer is ${answer}`, async () => {
+      const ada = f.tab(PERSON, { token });
+      f.hold(ada);
+      const slow = slowTokens(ada);
+      ada.open();
+      await until(() => expect(slow.asks).toHaveLength(1));
+      const ben = f.tab(OTHER);
+      f.hold(ben);
+      ben.open();
+      await until(() => expect(ada.state()?.ended).toBe("replaced"));
+      slow.answer();
+      await f.current(ben);
+      await pause();
+      expect(ben.state()?.ended).toBeNull();
+      expect(ben.messages.filter((message) => message.t === "problem")).toEqual([]);
+    });
+
+  it("leaves a person's saved copy and its waiting write alone when a view of them starts", async () => {
+    const { ada: before } = await adaWithWaitingWrite();
+    expect(before.writes()).toMatchObject({ pending: 1 });
+    f.hub.close();
+    f.disk.files.release();
+    f.restart();
+    const ada = f.tab();
+    f.hold(ada);
+    const slow = slowTokens(ada);
+    ada.open();
+    await until(() => expect(slow.asks).toHaveLength(1));
+    const view = f.tab(PERSON, { viewAs: true });
+    view.open();
+    await until(() => expect(view.state()).toMatchObject({ saved: false }));
+    slow.answer();
+    await pause();
+    expect(view.state()?.ended).toBeNull();
+    expect(f.disk.disk.size).toBe(1);
+  });
+});
+
+describe("a snapshot asked for before another person signed in", () => {
+  for (const [how, answer] of [
+    ["is refused", () => Response.json({ error: { code: "forbidden" } }, { status: 403 })],
+    ["comes", () => Response.json(f.board.snapshot(PERSON))],
+  ])
+    it(`says nothing of the new person's copy when it ${how}`, async () => {
+      let give;
+      f.server.snapshotAnswers.push(new Promise((resolve) => (give = resolve)));
+      const ada = f.tab();
+      const holder = f.hold(ada);
+      const wipeCopy = vi.spyOn(holder, "wipeCopy");
+      ada.open();
+      await until(() => expect(f.server.fetches).toBe(1));
+      const ben = f.tab(OTHER);
+      ben.open();
+      await until(() => expect(ada.state()?.ended).toBe("replaced"));
+      const statuses = () => ben.messages.filter((message) => message.t === "status").map((message) => message.status);
+      give(answer());
+      await f.current(ben);
+      expect(statuses().map(({ phase }) => phase)).not.toContain("forbidden");
+      expect(statuses().filter(({ phase, version }) => phase === "catching-up" && version !== null)).toHaveLength(1);
+      expect(wipeCopy).not.toHaveBeenCalled();
+    });
 });
 
 describe("a view-as session", () => {
@@ -159,6 +267,42 @@ describe("a wipe still owed to a person", () => {
   });
 });
 
+describe("a sign-out with a holder whose copies are in memory", () => {
+  /** A visit whose holder can't save, over what an earlier visit left, and the hub's answer to its sign-out. */
+  async function signOutWith(openStore) {
+    await f.ready();
+    f.hub.close();
+    f.disk.files.release();
+    f.restart();
+    expect(f.disk.disk.size).toBe(1);
+    const ada = f.tab();
+    f.hold(ada, new CopyHolder({ openStore, fetch: f.server.fetch, loadRunner: async () => runner }));
+    ada.open();
+    await f.current(ada);
+    expect(ada.state()).toMatchObject({ holder: true, saved: false });
+    ada.send({ t: "sign-out", id: 9, person: PERSON });
+    await until(() => expect(ada.messages.some((message) => message.t === "signed-out")).toBe(true));
+    return ada;
+  }
+  const config = () => ({ location: LOCATION, loadSqlite: async () => f.sqlite3, unusedMs: HOUR });
+  const answered = (tab) => tab.messages.filter((message) => message.t === "signed-out" || message.t === "wiped");
+
+  it("stays owed when the files were busy, and the next holder that has them does it", async () => {
+    const ada = await signOutWith((mode) =>
+      openStoreRetrying(mode, async (options) => (options.mode === "saved" ? Promise.reject(new Error("busy")) : CopyStore.open({ ...options, sqlite3: f.sqlite3 }, config())), [1]),
+    );
+    expect(answered(ada)).toEqual([{ t: "signed-out", id: 9, wiped: false }]);
+    f.hold(ada);
+    await until(() => expect(answered(ada)).toContainEqual({ t: "wiped", persons: [PERSON] }));
+    expect(f.disk.disk.size).toBe(0);
+  });
+
+  it("is done where the browser has no private file system: nothing was saved", async () => {
+    const ada = await signOutWith((mode) => CopyStore.open({ mode, sqlite3: f.sqlite3 }, config()));
+    expect(answered(ada)).toContainEqual({ t: "signed-out", id: 9, wiped: true });
+  });
+});
+
 describe("a later visit while the object can't be reached", () => {
   it("tells the tab the saved copy's version, so its reads come from the copy", async () => {
     const ada = f.tab();
@@ -179,5 +323,67 @@ describe("a later visit while the object can't be reached", () => {
     await until(() => expect(later.status()?.version).toBe(f.board.version));
     expect(later.status()?.phase).not.toBe("current");
     expect(await later.query("cards.get", { id: "a" })).toMatchObject({ local: true, value: { body: "house" } });
+  });
+});
+
+const pause = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("a tab that isn't of the hub's session", () => {
+  /** Ada's write is refused after its tab closed: her other tab is to say so. */
+  async function withLate() {
+    const second = await f.ready();
+    const first = f.tab();
+    first.open();
+    await f.current(first);
+    f.board.holdMutations = true;
+    expect((await first.write("cards.setBody", { id: "a", body: "private" }, "w1")).local).toBe(true);
+    await until(() => expect(f.board.held).toHaveLength(1));
+    first.send({ t: "bye" });
+    await pause(50);
+    f.board.refuse.add("cards.setBody");
+    f.board.release();
+    await until(() => expect(second.late()).toMatchObject([{ id: "w1", outcome: "refused" }]));
+    return second;
+  }
+  /** Ben's page, of a build with another transport version, on the same shared worker. */
+  function bens() {
+    const channel = new MessageChannel();
+    f.hub.connect(channel.port1);
+    f.ports.push(channel.port1, channel.port2);
+    const heard = [];
+    channel.port2.onmessage = ({ data }) => heard.push(data);
+    const send = (message) => channel.port2.postMessage(message);
+    send({ t: "hello", v: TRANSPORT_VERSION + 1, tab: "ben's", person: OTHER, viewAs: false, wipes: [] });
+    send({ t: "open", object: boardSpec() });
+    return { heard, send };
+  }
+  const nothingIn = (phase) => [{ t: "status", object: "board/home", status: { phase, version: null } }];
+  const told = (heard) => heard.filter(({ t }) => !["hello?", "state", "step", "wiped"].includes(t));
+
+  it("another person's, of another build, hears nothing of the session", async () => {
+    await withLate();
+    const { heard } = bens();
+    f.board.commit({ upsert: [["secret", PERSON, "ada's card", 0]] });
+    await pause();
+    expect(heard.find(({ t }) => t === "state").state.ended).toBe("other-build");
+    expect(told(heard)).toEqual(nothingIn("waiting"));
+  });
+
+  it("can't dismiss the outcome of a write that its person hasn't seen", async () => {
+    const adas = await withLate();
+    bens().send({ t: "late-clear", object: { kind: "board", name: "home" }, ids: ["w1"] });
+    await pause();
+    expect(adas.late()).toHaveLength(1);
+  });
+
+  it("whose session another person replaced, hears nothing of theirs when it opens an object", async () => {
+    const old = f.tab(OTHER);
+    await until(() => expect(old.state()?.ended).toBe(null));
+    await withLate();
+    await until(() => expect(old.state()?.ended).toBe("replaced"));
+    old.open();
+    await until(() => expect(old.status()).toBeDefined());
+    await pause();
+    expect(told(old.messages)).toEqual(nothingIn("signed-out"));
   });
 });

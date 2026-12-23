@@ -48,6 +48,13 @@ receipts per `identity`, and after a commit it asks `callerOf` once per
 must stand for one person, and `callerOf` must not give two sockets with the
 same `identity` different roles.
 
+A person must also have one `identity`, whichever way they signed in. The
+device keeps replicas and waiting writes per `userId`, also when a session ran
+out and the person signs in another way. A write whose answer was lost is then
+sent again, and under another `identity` the object finds no receipt for it and
+runs it a second time. With several sign-in methods, use the account's own ID
+for both.
+
 A device never supplies a role. The replica label it sends in `sync` (schema
 version and role) only chooses between a snapshot and a catch-up; everything
 sent is filtered for the verified role.
@@ -129,15 +136,16 @@ A rule names, per role:
 - `scoped`: the role holds only rows whose scope column is the caller's,
   whatever `rows` says.
 - `masked`: sent columns that are sent as an expression instead of their
-  value.
+  value. It may read another table; name that one in `dependsOn`
+  ([what it costs](#masks-that-read-another-table)).
 
 and, for the whole table:
 
 - `scope`: the column that says whose a row is, and which caller ID it holds
   (`"userId"` or `"identity"`).
 - `dependsOn`: tables whose writes change which rows of this table a caller
-  sees. Wrap one in `own()` when its writes change visibility only for the
-  people its written rows belong to; that table needs a rule with a `scope`.
+  sees, or what a mask makes of them. Wrap one in `own()` when its writes
+  change visibility only for the people its written rows belong to; that table needs a rule with a `scope`.
 - `history`: a condition for rows kept out of every role's replicas.
 
 A role a rule doesn't name holds nothing of the table.
@@ -177,6 +185,20 @@ three replicas as three sets of rows: the owner gets all three, the assignee
 gets all three, and another member gets only the document. No member gets the
 owner's note ([the check](../examples/verify/workspace.mjs)).
 
+### Masks that read another table
+
+The change log knows which rows were written, not which values a mask now
+gives. So when a table that a mask reads is written, each device with that mask
+fetches again all the rows it may hold of the masked table: a commit there
+costs about what opening the table does. SQLite tells Rowtide which tables a mask
+reads, and a mask over the row's own columns costs nothing more.
+
+- **`own()` holds for masks too.** Use it only when a write to someone else's
+  row can't change what the mask gives.
+- **Give the other table a rule.** For one with `notSent` nothing says
+  whether it was written while a device was away, so every connection fetches
+  the rows again. A rule without roles (`roles: {}`) sends nothing and is logged.
+
 ### When a rule is applied again
 
 Rowtide applies a rule to the rows a commit wrote, and to the whole table
@@ -211,8 +233,9 @@ Rules keep rows and column values from a role. These still reach it:
 - **Some IDs of rows a role can't hold.** A row ID is the primary key, all
   parts of it. When a row changes, a role with `rows: all` can be told the
   ID of a `history` row, and a scoped role the ID of a row in the caller's
-  scope that its `rows` condition leaves out. Keep private data out of
-  primary keys.
+  scope that its `rows` condition leaves out. One whose ID differs from
+  theirs only in case or trailing spaces counts as the caller there, since a
+  scope column may compare without them. Keep private data out of primary keys.
 
 ## How rows reach a replica
 
@@ -318,7 +341,7 @@ socket's token goes to that host.
 - `TokenRefresh` sends a socket a fresh token (`auth`)
   `refreshBeforeExpiryMs` before expiry. When no tab answers, it asks again
   after `refreshAtLeastAfterMs`. When `expiryOf` returns null, no refresh is
-  scheduled.
+  scheduled. A token may be good for months.
 - A null token means signed out, and deletes the person's replicas. When
   `getToken` fails for another reason, such as the network, throw instead.
 - The close codes are yours, in `LinkWire.close`. `tokenExpired` reconnects
@@ -340,12 +363,22 @@ asks the hub's holder to delete the files. Without an answer from a holder it
 removes the pool's folder itself, which deletes everyone's replicas. It
 resolves `"holder"`, `"folder"` or `"later"`; with `"later"`, the next hub
 that gets a holder finishes the wipe from the record. Without `localStorage`
-there is no record, so nothing finishes it.
+there is no record, so nothing finishes it. Tabs of
+[another build](./recovery.md#two-builds-open-at-once) are told, and their
+session ends as well.
+
+From the call on, the tab opens no replica and starts no sync, also when it
+was still starting. When your `beforeWipe` fails, the replicas are deleted all
+the same, and `signOut()` then rejects with its error: catch it, and end your
+own session anyway. A person who signs in again before a `"later"` was
+finished keeps their replicas, and the record of it goes.
 
 The hub also deletes the person's replicas when your token source returns
 null, and when a tab or token for another person appears. With no holder at
 that moment it does so when one attaches, but only while that hub lives, so
-call `signOut()` as well. When sync starts for a different person than the
+call `signOut()` as well. A holder that couldn't open the files, because
+another worker still had them, doesn't count: the wipe stays owed until one
+can. When sync starts for a different person than the
 last one on this device, `notePerson` records the last one as owed a wipe,
 even if no hub saw the change.
 

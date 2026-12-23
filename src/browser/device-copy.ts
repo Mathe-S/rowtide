@@ -14,8 +14,9 @@ import {
   type SyncTableChanges,
   type VisibleMessage,
 } from "../core/index.js";
-import { quote, readShape, TableWriter, userTables, type TableShape } from "./copy-tables.js";
+import { clearTables, quote, readShape, TableWriter, type TableShape } from "./copy-tables.js";
 import { addClockOffset, installSavedWrites, SavedWrites } from "./saved-writes.js";
+import { savepoint, transaction } from "./transactions.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
 import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
 
@@ -80,7 +81,9 @@ export type VisibleResult =
 /**
  * The copy's own layout (`_copy`, `_undo`, `_undo_state`, the undo triggers,
  * and since 3 `_pending` and `_pending_ended`, `saved-writes.ts`). A copy of
- * layout 2 is upgraded in place when it opens (`upgradeCopy`); one of any
+ * layout 2 is upgraded in place when it opens (`upgradeCopy`). One of a later
+ * release (`isLater`), which a page meets after a rollback, or a tab left open
+ * across a deploy, is rebuilt with the writes that wait in it. One of any
  * other layout is rebuilt. A column that code of the same layout can do
  * without (`_pending.clock_offset`) is added without a new number.
  */
@@ -107,22 +110,27 @@ export function labelSchemaVersion(label: string): string {
   return at < 0 ? label : label.slice(0, at);
 }
 
+/** Whether a later release made the file: this one can't use it, and can read its header and the writes that wait in it. */
+export const isLater = (db: Database): boolean => Number(db.selectValue("PRAGMA user_version")) > COPY_FORMAT;
+
 /** Brings a copy of the layout before saved writes up to this one, in one transaction, and adds what this layout gained since; other layouts are left as they are. */
 export function upgradeCopy(db: Database) {
   const format = Number(db.selectValue("PRAGMA user_version"));
   if (format === COPY_FORMAT) return addClockOffset(db);
   if (format !== UPGRADABLE_FORMAT) return;
-  db.transaction(() => {
+  transaction(db, () => {
     installSavedWrites(db);
     db.exec(`PRAGMA user_version = ${COPY_FORMAT}`);
   });
 }
 
-/** The copy's header, or null when the database isn't a copy of this layout or of the one it upgrades from. */
+/** The copy's header, or null when the database isn't a copy of this layout, of the one it upgrades from or of a later one. */
 export function readHeader(db: Database): CopyHeader | null {
   const format = Number(db.selectValue("PRAGMA user_version"));
-  if (format !== COPY_FORMAT && format !== UPGRADABLE_FORMAT) return null;
-  const row = db.selectObject("SELECT person, object, schema_version, label, version, created_at, used_at FROM _copy WHERE id = 1") as
+  if (format < UPGRADABLE_FORMAT) return null;
+  // Layout 4 (0.3) has these columns in `_replica`, and later ones keep them there.
+  const table = format > COPY_FORMAT && db.selectValue("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_replica'") ? "_replica" : "_copy";
+  const row = db.selectObject(`SELECT person, object, schema_version, label, version, created_at, used_at FROM ${table} WHERE id = 1`) as
     | { person: string; object: string; schema_version: string; label: string | null; version: number | null; created_at: number; used_at: number }
     | undefined;
   if (!row) return null;
@@ -156,11 +164,16 @@ export class CopyMigrationError extends Error {
  * (`undo-log.ts`), then the header. Migrations run only on an empty
  * database: a copy built by other code is replaced, never migrated.
  *
+ * `carry` puts in the writes that waited in a file it takes the place of.
+ *
  * A statement marked `OBJECT_ONLY` writes to a table only objects have (a
  * job in `_jobs`, say) and is left out here.
  */
-export function createCopy(db: Database, header: NewCopyHeader, migrations: CopyMigrations) {
-  db.transaction(() => buildCopy(db, header, migrations));
+export function createCopy(db: Database, header: NewCopyHeader, migrations: CopyMigrations, carry?: () => void) {
+  transaction(db, () => {
+    buildCopy(db, header, migrations);
+    carry?.();
+  });
 }
 
 type NewCopyHeader = Omit<CopyHeader, "label" | "version" | "usedAt">;
@@ -171,7 +184,7 @@ type NewCopyHeader = Omit<CopyHeader, "label" | "version" | "usedAt">;
  * into the new) exist nowhere else, so there is no moment without them.
  */
 export function rebuildCopy(db: Database, header: NewCopyHeader, migrations: CopyMigrations, carry: () => void) {
-  db.transaction(() => {
+  transaction(db, () => {
     const named = (type: string) =>
       // Virtual tables first: those they keep their data in go with them.
       db.selectValues("SELECT name FROM sqlite_schema WHERE type = ? AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC", [type]) as string[];
@@ -291,7 +304,7 @@ export class DeviceCopy {
   /** The undo log of instant writes waiting for the object (`undo-log.ts`). */
   get undo(): UndoLog {
     this.#assertOpen();
-    this.#undo ??= new UndoLog(this.db, (table) => this.shape(table));
+    this.#undo ??= new UndoLog(this.db, (table) => this.shape(table), this.#sqlite3);
     return this.#undo;
   }
 
@@ -318,7 +331,7 @@ export class DeviceCopy {
       pending: new Map([...this.#pending].map(([table, ids]) => [table, new Set(ids)])),
     };
     try {
-      return this.db.transaction(() => run());
+      return transaction(this.db, run);
     } catch (error) {
       this.#label = saved.label;
       this.#saved = saved.saved;
@@ -328,6 +341,12 @@ export class DeviceCopy {
       this.#pending = saved.pending;
       throw error;
     }
+  }
+
+  /** Whether the transaction it was in is still open: SQLite ends one by itself when the disk fails. */
+  get inOpenTransaction(): boolean {
+    this.#assertOpen();
+    return this.#sqlite3.capi.sqlite3_get_autocommit(this.db.pointer!) === 0;
   }
 
   /** The database as the object's storage, for Drizzle's `durable-sqlite` driver. */
@@ -366,11 +385,7 @@ export class DeviceCopy {
     }
     const changed = new Set<string>();
     this.#write(() => {
-      if (this.#label !== null && this.#label !== snapshot.schema) {
-        for (const table of userTables(this.db)) {
-          if (new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear()) changed.add(table);
-        }
-      }
+      if (this.#label !== null && this.#label !== snapshot.schema) for (const table of clearTables(this.db)) changed.add(table);
       for (const incoming of snapshot.tables) {
         const writer = new TableWriter(this.#sqlite3, this.db, this.#shape(incoming.table));
         try {
@@ -503,7 +518,7 @@ export class DeviceCopy {
     this.#assertOpen();
     this.#write(() => {
       this.undo.clear();
-      for (const table of userTables(this.db)) new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear();
+      clearTables(this.db);
       this.#saveHeader(null, null);
     });
     this.#label = null;
@@ -546,7 +561,7 @@ export class DeviceCopy {
    * released; `inTransaction` puts them back if the whole rolls back.
    */
   #write(run: () => void) {
-    this.db.savepoint(() => run());
+    savepoint(this.db, run);
   }
 
   #applyChange(change: SyncTableChanges, changed: Set<string>, answered: Map<string, string[]>, rowsHeld: boolean) {

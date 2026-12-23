@@ -17,6 +17,8 @@ type Column = { name: string; type: string; notNull: boolean; hasDefault: boolea
 export type TableShape = {
   name: string;
   columns: Map<string, Column>;
+  /** Columns SQLite works out from others (`GENERATED ALWAYS AS`): read like any, never written. */
+  generated: ReadonlySet<string>;
   key: string[];
   /** SQL for a row's ID as the object writes it. */
   rowId: string;
@@ -50,7 +52,8 @@ function affinity(type: string): "integer" | "text" | "blob" | "real" | "numeric
  * the device reads a column its role isn't sent. A column in a UNIQUE index
  * gets the row's own ID instead (`TableWriter`): one shared filler there
  * would make two rows clash, and `OR REPLACE` would keep only the last
- * (two rows that are unique by a withheld column).
+ * (two rows that are unique by a withheld column). So does every one where a
+ * UNIQUE index is on something worked out: it may be from this column.
  */
 function filler(column: Column): string {
   switch (affinity(column.type)) {
@@ -80,20 +83,24 @@ export function rowIdSql(key: readonly string[], ref?: string): string {
 }
 
 export function readShape(db: Database, table: string): TableShape {
-  const info = db.selectArrays(`SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info(?)`, [table]) as [
+  const all = db.selectArrays(`SELECT name, type, "notnull", dflt_value, pk, hidden FROM pragma_table_xinfo(?)`, [table]) as [
     string,
     string,
     number,
     string | null,
     number,
+    number,
   ][];
+  // 2 and 3: generated, virtual or stored. 1: a virtual table's own.
+  const generated = new Set(all.filter(([, , , , , hidden]) => hidden > 1).map(([name]) => name));
+  const info = all.filter(([, , , , , hidden]) => hidden === 0);
   if (info.length === 0 || table.startsWith("_")) throw new CopyTableError(`The copy has no table "${table}"`);
   const key = info
     .filter(([, , , , pk]) => pk > 0)
     .sort((a, b) => a[4] - b[4])
     .map(([name]) => name);
   if (key.length === 0) throw new CopyTableError(`Table "${table}" has no primary key to name its rows by`);
-  const unique = uniqueColumns(db, table, key);
+  const unique = uniqueColumns(db, table, key, generated) ?? new Set(info.map(([name]) => name));
   const columns = new Map(
     info.map(([name, type, notNull, defaultValue]) => [
       name,
@@ -103,21 +110,39 @@ export function readShape(db: Database, table: string): TableShape {
   const rowId = rowIdSql(key);
   const [only] = key;
   const converts = key.length === 1 && only !== undefined && ["integer", "text", "real", "numeric"].includes(affinity(columns.get(only)!.type));
-  return { name: table, columns, key, rowId, match: converts ? quote(only) : rowId };
+  return { name: table, columns, generated, key, rowId, match: converts ? quote(only) : rowId };
 }
 
-/** The columns of the table's UNIQUE indexes, the key's own index left out. */
-function uniqueColumns(db: Database, table: string, key: readonly string[]): Set<string> {
+/** The columns of the table's UNIQUE indexes, the key's own index left out. Null when one is on an expression or a generated column, which any column may be part of. */
+function uniqueColumns(db: Database, table: string, key: readonly string[], generated: ReadonlySet<string>): Set<string> | null {
   const indexes = db.selectArrays(`SELECT name, origin FROM pragma_index_list(?) WHERE "unique" = 1`, [table]) as [string, string][];
   const columns = new Set<string>();
   for (const [index, origin] of indexes) {
     if (origin === "pk") continue;
     const names = db.selectValues(`SELECT name FROM pragma_index_info(?)`, [index]) as (string | null)[];
-    // An expression index names no column; the key's own (a WITHOUT ROWID table's) adds nothing.
+    // The key's own (a WITHOUT ROWID table's) adds nothing.
     if (names.length === key.length && names.every((name, at) => name === key[at])) continue;
-    for (const name of names) if (name) columns.add(name);
+    for (const name of names) {
+      if (name === null || generated.has(name)) return null;
+      columns.add(name);
+    }
   }
   return columns;
+}
+
+/**
+ * Empties every table a copy holds rows in, also one without a key, which no
+ * message names. Virtual tables and those they keep their data in are left
+ * alone: emptying these breaks them, and no rule can name one. Returns the
+ * tables that had rows.
+ */
+export function clearTables(db: Database): string[] {
+  const plain = new Set(db.selectValues("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table'"));
+  return userTables(db).filter((table) => {
+    if (!plain.has(table)) return false;
+    db.exec(`DELETE FROM ${quote(table)}`);
+    return db.changes() > 0;
+  });
 }
 
 /** Rows to write: column names, then each row's values in that order. */
@@ -145,15 +170,19 @@ export class TableWriter {
   /**
    * Inserts or replaces rows by key. `OR REPLACE` also drops a held row that
    * clashes on another unique index: the object's rows are the truth, so a
-   * clashing row is one the copy hasn't heard leave yet.
+   * clashing row is one the copy hasn't heard leave yet. A generated
+   * column's value is left out: SQLite works it out here too.
    */
-  upsert({ columns, ids, rows }: IncomingRows): number {
+  upsert({ columns: sent, ids, rows }: IncomingRows): number {
     if (ids.length !== rows.length) throw new CopyTableError(`Table "${this.#shape.name}": ${ids.length} IDs for ${rows.length} rows`);
     if (rows.length === 0) return 0;
+    const { generated } = this.#shape;
+    const columns = sent.filter((column) => !generated.has(column));
     const { statement, idFilled } = this.#insert(columns);
     rows.forEach((row, at) => {
-      if (row.length !== columns.length) throw new CopyTableError(`Table "${this.#shape.name}": a row of ${row.length} values for ${columns.length} columns`);
-      bindAll(this.#sqlite3, statement, [...row.map(bindable), ...Array.from({ length: idFilled }, () => ids[at]!)]);
+      if (row.length !== sent.length) throw new CopyTableError(`Table "${this.#shape.name}": a row of ${row.length} values for ${sent.length} columns`);
+      const values = columns.length === sent.length ? row : row.filter((_, column) => !generated.has(sent[column]!));
+      bindAll(this.#sqlite3, statement, [...values.map(bindable), ...Array.from({ length: idFilled }, () => ids[at]!)]);
       statement.stepReset();
     });
     return rows.length;

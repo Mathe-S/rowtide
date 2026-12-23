@@ -12,12 +12,12 @@ import {
   writesRuledTable,
 } from "@rowtide/sync/cloudflare";
 import { all, CATCH_UP_WINDOW_MS, notSent, SyncRefusal, tablesDependingOn } from "@rowtide/sync/core";
-import { eq } from "drizzle-orm";
+import { eq, sql as statement } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { defineSync, drizzleSql, syncCallerFor, visibility } from "../../examples/shared/define";
-import { cardsSchema, cardsSync } from "./definitions.mjs";
+import { cardComments, cards, cardsSchema, cardsSync, cardTags, roleOf } from "./definitions.mjs";
 import { call, EDITOR, inObject, objectOf, OTHER, READER, seedCards, testObject } from "./support.mjs";
 
 /**
@@ -80,8 +80,26 @@ describe("visibility rules", () => {
         expect([asked("cards", ["n7", "n8", "N9", "gone"]), read < 40]).toEqual([["n7", "n8"], true]);
         expect([asked("card_comments", ["107", "0107", "x"]), read < 40]).toEqual([["107"], true]);
         expect([asked("card_tags", ['["n8","t7"]', '["n8","t8"]']), read < 40]).toEqual([['["n8","t7"]'], true]);
-        // What the key can't tell is still answered, by reading them all.
-        expect(asked("card_tags", ['["n8","t7"]', '["n8",null]', "not json"])).toEqual(['["n8","t7"]']);
+        // IDs no row can have: none is read for them, and the others are found as fast.
+        const impossible = ["not json", "7", "{}", '["n8"]', '["n8","t7","x"]', '["n8",null]', "[null,null]", '["n8",7]', "[1.5,2.5]", '["n8",["t7"]]', "[true,false]"];
+        expect([asked("card_tags", ['["n8","t7"]', ...impossible]), read < 40]).toEqual([['["n8","t7"]'], true]);
+        expect([asked("card_tags", impossible), read < 5]).toEqual([[], true]);
+      });
+    });
+
+    it("finds rows whose keys hold nulls, fractions and large numbers", async () => {
+      await object.inObject((state) => {
+        const { sql } = state.storage;
+        sql.exec("CREATE TABLE marks (place TEXT, at REAL, PRIMARY KEY (place, at))");
+        for (const [place, at] of [["a", 1], ["a", 0.1], ["a", 0.30000000000000004], ["a", null], [null, 2], ["b", 1e300], ["b", 2 ** 53]]) sql.exec("INSERT INTO marks VALUES (?, ?)", place, at);
+        const marks = sqliteTable("marks", { place: text("place"), at: real("at") }, (table) => [primaryKey({ columns: [table.place, table.at] })]);
+        const rules = defineSync({ marks }, { roles: ["reader"], roleOf: () => "reader", tables: { marks: visibility(marks, { roles: { reader: { rows: all } } }) } });
+        const source = { db: drizzle(state.storage, { schema: { marks } }), sql, rules, build: drizzleSql };
+        const read = (ids) => visibleRows(source, { identity: "x", userId: "x", role: "reader" }, "marks", { ids }).ids;
+        const every = read(undefined);
+        expect(every).toHaveLength(7);
+        expect(read(every)).toEqual(every);
+        for (const id of every) expect(read([id])).toEqual([id]);
       });
     });
 
@@ -144,6 +162,25 @@ describe("visibility rules", () => {
         });
         expect(refused).toBe("invalid_args");
       }
+    });
+  });
+
+  describe("a condition written as SQL with an OR", () => {
+    // Card a is READER's and c OTHER's: each half admits one of them.
+    const either = () => statement`${cards.body} = 'dog' OR ${cards.body} = 'house'`;
+    const rulesOf = (rule) =>
+      defineSync(cardsSchema, {
+        roles: ["editor", "reader"],
+        roleOf,
+        tables: { members: notSent("test"), notes: notSent("test"), cards: visibility(cards, { scope: { column: cards.owner, is: "identity" }, ...rule }), cardTags: visibility(cardTags, { roles: {} }), cardComments: visibility(cardComments, { roles: {} }) },
+      });
+    const reading = (rules, read) =>
+      object.inObject((state) => read({ db: drizzle(state.storage, { schema: cardsSchema }), sql: state.storage.sql, rules, build: drizzleSql }, { ...callerOf(READER), role: "reader" }));
+
+    it("leaves a scoped role its own rows and history on the server", async () => {
+      expect(await reading(rulesOf({ roles: { reader: { rows: either, scoped: true } } }), (source, caller) => visibleRows(source, caller, "cards").ids)).toEqual(["a"]);
+      const history = () => statement`${cards.owner} = ${OTHER} OR ${cards.archived} = 1`;
+      expect(await reading(rulesOf({ roles: { reader: { rows: either } }, history }), (source, caller) => visibleRows(source, caller, "cards").ids)).toEqual(["a"]);
     });
   });
 
@@ -381,6 +418,19 @@ describe("the change log", () => {
         tags: ["card_tags", "cards"],
         comments: ["card_comments", "cards"],
         writes: [true, false, true, false],
+      });
+    });
+
+    it("names those whose triggers write one, and parents however a foreign key spells them", async () => {
+      await object.inObject(({ storage: { sql } }) => {
+        sql.exec(`CREATE TABLE "of""all" (id TEXT PRIMARY KEY)`);
+        sql.exec(`CREATE TRIGGER counted AFTER INSERT ON "of""all" BEGIN /* INSERT INTO nothing */ INSERT INTO Notes VALUES ('1', 'update members', 'y'); END`);
+        sql.exec("CREATE TRIGGER noted AFTER INSERT ON notes BEGIN SELECT * FROM members; UPDATE OR IGNORE [Cards] SET body = NEW.body WHERE id = 'a'; END");
+        sql.exec("CREATE TABLE folders (id TEXT PRIMARY KEY); CREATE TABLE files (id TEXT PRIMARY KEY, folder TEXT REFERENCES Folders(id) ON DELETE CASCADE)");
+        expect([...tablesReachingRules(sql, ["cards"])].sort()).toEqual(["cards", "notes", 'of"all']);
+        const files = tablesReachingRules(sql, ["files"]);
+        expect([...files].sort()).toEqual(["files", "folders"]);
+        expect(writesRuledTable(files, "Folders", "DELETE FROM Folders")).toBe(true);
       });
     });
 

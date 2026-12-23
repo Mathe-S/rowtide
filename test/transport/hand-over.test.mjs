@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CopyHolder, CopyStore, HOLDER_IMMEDIATE_OPS, serveRpc, startDeviceSync } from "../../src/browser/index.ts";
 import { HOLDER_LOCK, LOCATION, runner, tabApp } from "../support/transport/app.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
-import { boardSpec, PERSON, testHub, TestTab, tokenFor, until } from "../support/transport/test-hub.mjs";
+import { boardSpec, BrowserLocks, PERSON, testHub, TestTab, tokenFor, until } from "../support/transport/test-hub.mjs";
 
 // After a deploy, tabs of two builds are open, each build with its own hub,
 // and one tab holds the copies for its own build alone. The build whose page
@@ -345,41 +345,6 @@ describe("a hub asked to let its holder go", () => {
   });
 });
 
-/** Web Locks as the browser grants them, requests withdrawn by their signal included. */
-class BrowserLocks {
-  #queues = new Map();
-
-  request = (name, optionsOrRun, given) => {
-    const run = given ?? optionsOrRun;
-    const signal = given ? optionsOrRun.signal : undefined;
-    const queue = this.#queues.get(name) ?? [];
-    this.#queues.set(name, queue);
-    return new Promise((resolve, reject) => {
-      const entry = { granted: false, start: () => void Promise.resolve().then(run).then(resolve, reject).finally(() => this.#next(name, entry)) };
-      signal?.addEventListener("abort", () => {
-        if (entry.granted) return;
-        queue.splice(queue.indexOf(entry), 1);
-        reject(new Error("aborted"));
-      });
-      queue.push(entry);
-      this.#grant(name);
-    });
-  };
-
-  #next(name, entry) {
-    const queue = this.#queues.get(name);
-    queue.splice(queue.indexOf(entry), 1);
-    this.#grant(name);
-  }
-
-  #grant(name) {
-    const [first] = this.#queues.get(name);
-    if (!first || first.granted) return;
-    first.granted = true;
-    first.start();
-  }
-}
-
 describe("tabs of two builds", () => {
   /** An SQLite worker as a tab starts it, on the fixture's files. */
   function sqliteWorker() {
@@ -567,6 +532,20 @@ describe("tabs of two builds", () => {
     expect([letGo, starts.mock.calls.length]).toEqual([1, 1]);
     await ready(a);
     await waiting(b);
+    await close();
+  });
+
+  it("ends the person's session in both builds when they sign out in the one without the copies", async () => {
+    const { build, open, close } = scene();
+    const a = open(build(), 1_000);
+    await ready(a);
+    const b = open(build(), 2_000);
+    await ready(b);
+    await waiting(a);
+    await a.sync.signOut();
+    await until(() => expect(b.sync.state).toMatchObject({ status: "ended", ended: "signed-out" }));
+    expect((await b.copy.query("cards.mine", {})).local).toBe(false);
+    await until(() => expect(f.disk.disk.size).toBe(0));
     await close();
   });
 

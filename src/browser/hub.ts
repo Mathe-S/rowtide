@@ -233,6 +233,15 @@ export class SyncHub<Caller> {
 
   // ---- Tabs -------------------------------------------------------------------
 
+  /**
+   * Whether the tab belongs to the session: it speaks this build's messages, its
+   * page isn't over, and its person is the session's. No other tab is told what
+   * an object holds, or can read, write or clear there.
+   */
+  #ofSession(tab: Tab): boolean {
+    return tab.id !== null && !tab.ended && this.#session !== null && tab.person === this.#session.person;
+  }
+
   #onTab(tab: Tab, message: TabMessage, event: MessageEvent) {
     switch (message.t) {
       case "hello":
@@ -263,7 +272,7 @@ export class SyncHub<Caller> {
       case "call": {
         const link = this.#links.get(objectKeyOf(message.object));
         // A call posted before the session became another person's would run as them.
-        if (!link || tab.person !== this.#session?.person) return this.#post(tab, { t: "answer", id: message.id, error: "The object isn't open" });
+        if (!link || !this.#ofSession(tab)) return this.#post(tab, { t: "answer", id: message.id, error: "The object isn't open" });
         const work =
           message.op === "query"
             ? this.#caller().then((caller) => link.query(message.method, message.args, caller))
@@ -277,13 +286,15 @@ export class SyncHub<Caller> {
       }
       case "resend": {
         const link = this.#links.get(objectKeyOf(message.object));
-        if (link && tab.person === this.#session?.person) void this.#runWrite(() => this.#caller().then((caller) => link.resend(message.write, caller, tab.id)));
+        if (link && this.#ofSession(tab)) void this.#runWrite(() => this.#caller().then((caller) => link.resend(message.write, caller, tab.id)));
         return;
       }
       case "forget":
-        return this.#links.get(objectKeyOf(message.object))?.forgetUnanswered(message.ids);
+        if (this.#ofSession(tab)) this.#links.get(objectKeyOf(message.object))?.forgetUnanswered(message.ids);
+        return;
       case "late-clear":
-        return this.#links.get(objectKeyOf(message.object))?.clearLate(message.ids);
+        if (this.#ofSession(tab)) this.#links.get(objectKeyOf(message.object))?.clearLate(message.ids);
+        return;
       case "sign-out":
         return void this.#signOut(message.person).then((wiped) => this.#post(tab, { t: "signed-out", id: message.id, wiped }));
       case "live-open":
@@ -316,7 +327,7 @@ export class SyncHub<Caller> {
           },
         });
       case "wake":
-        if (!tab.ended) for (const key of tab.objects.keys()) this.#links.get(key)?.wake();
+        if (this.#ofSession(tab)) for (const key of tab.objects.keys()) this.#links.get(key)?.wake();
         return;
       case "bye":
         return this.#tabGone(tab);
@@ -336,8 +347,9 @@ export class SyncHub<Caller> {
     for (const person of message.wipes) this.#wipes.add(person);
     const mode: CopyMode = message.viewAs ? "memory" : "saved";
     const session = this.#session;
-    if (this.#reloading) tab.ended = "reload";
-    else if (!session) this.#startSession(message.person, mode);
+    // A page loaded since: the objects say again whether its code will do.
+    this.#reloading = false;
+    if (!session) this.#startSession(message.person, mode);
     else if (session.person !== message.person) {
       // The newest tab speaks for the browser's cookie: the earlier person signed out or switched.
       this.#endSession("replaced", true);
@@ -354,10 +366,10 @@ export class SyncHub<Caller> {
     const key = objectKeyOf(spec);
     if (!tab.objects.has(key)) {
       tab.objects.set(key, spec);
-      if (this.#session && tab.person === this.#session.person && !tab.ended) this.#link(spec).want();
+      if (this.#ofSession(tab)) this.#link(spec).want(tab.id!);
     }
-    const link = this.#links.get(key);
-    const status: CopyStatus = link?.status ?? { phase: tab.ended === "reload" ? "reload" : "signed-out", version: null };
+    const link = this.#ofSession(tab) ? this.#links.get(key) : undefined;
+    const status: CopyStatus = link?.status ?? { phase: tab.id === null ? "waiting" : tab.ended === "reload" ? "reload" : "signed-out", version: null };
     this.#post(tab, { t: "status", object: key, status });
     if (link && (link.pending.size || link.lost)) this.#post(tab, { t: "writes", object: key, pending: link.pending.size, lost: link.lost });
     if (link?.late.length) this.#post(tab, { t: "late", object: key, outcomes: [...link.late] });
@@ -367,7 +379,7 @@ export class SyncHub<Caller> {
     const key = objectKeyOf(object);
     if (!tab.objects.delete(key)) return;
     this.#closeLive(tab, key);
-    this.#links.get(key)?.unwant();
+    if (tab.id) this.#links.get(key)?.unwant(tab.id);
   }
 
   /**
@@ -377,9 +389,8 @@ export class SyncHub<Caller> {
    * and the tab opens its own socket.
    */
   #liveOpen(tab: Tab, channel: number, key: string) {
-    const session = this.#session;
     const link = this.#links.get(key);
-    if (!tab.id || tab.ended || !session || tab.person !== session.person || !tab.objects.has(key) || !link || link.stopped) {
+    if (!tab.id || !this.#ofSession(tab) || !tab.objects.has(key) || !link || link.stopped) {
       return this.#post(tab, { t: "live-closed", channel, code: 1000, reason: "not carried" });
     }
     tab.live.set(channel, key);
@@ -409,7 +420,7 @@ export class SyncHub<Caller> {
     tab.alive = false;
     this.#tabs.delete(tab);
     this.#closeLive(tab);
-    for (const key of tab.objects.keys()) this.#links.get(key)?.unwant();
+    if (tab.id) for (const key of tab.objects.keys()) this.#links.get(key)?.unwant(tab.id);
     tab.objects.clear();
     for (const [id, ask] of this.#asks) {
       if (ask.tab !== tab) continue;
@@ -465,6 +476,8 @@ export class SyncHub<Caller> {
     for (const link of this.#links.values()) link.close();
     this.#links.clear();
     this.#session = { ...session, mode };
+    // What was asked before the switch is refused (`#askToken`): the new links ask for themselves.
+    this.#tokens.forget();
     this.#relink();
     void this.#queueHolderWork(() => (this.#holder ? this.#prepare(this.#holder) : Promise.resolve()));
   }
@@ -475,7 +488,7 @@ export class SyncHub<Caller> {
     if (!session) return;
     for (const tab of this.#tabs) {
       if (tab.person !== session.person || tab.ended) continue;
-      for (const spec of tab.objects.values()) this.#link(spec).want();
+      for (const spec of tab.objects.values()) this.#link(spec).want(tab.id!);
     }
   }
 
@@ -500,14 +513,20 @@ export class SyncHub<Caller> {
    * Runs the wipe list on a holder. The current session's person is left
    * out: a record from before they signed in again, whose copies are theirs.
    * A view of them is no sign-in: their saved copies go, and its own stay.
+   * A wipe that fails (the files are busy) stays owed, and doesn't hold up the others.
    */
   async #wipeWith(holder: Holder) {
-    const persons = [...this.#wipes];
-    for (const person of persons) {
+    const persons: string[] = [];
+    for (const person of [...this.#wipes]) {
       const session = this.#session?.person === person ? this.#session : null;
       const modes: CopyMode[] = session ? ["saved"] : ["saved", "memory"];
-      if (!session?.saved) await holder.call("wipePerson", { person, modes });
+      try {
+        if (!session?.saved) await holder.call("wipePerson", { person, modes });
+      } catch {
+        continue;
+      }
       this.#wipes.delete(person);
+      persons.push(person);
     }
     if (persons.length) for (const tab of this.#tabs) this.#post(tab, { t: "wiped", persons });
   }
@@ -641,6 +660,7 @@ export class SyncHub<Caller> {
   }
 
   #linkHost(key: string): LinkHost {
+    const made = this.#session;
     const tell = (id: string, message: HubMessage) => {
       let told = false;
       for (const tab of this.#tabs) {
@@ -676,19 +696,20 @@ export class SyncHub<Caller> {
       tell,
       hasTab: (id) => [...this.#tabs].some((tab) => tab.alive && tab.id === id),
       notify: (message) => {
-        for (const tab of this.#tabs) if (tab.objects.has(key) && !tab.ended) this.#post(tab, message);
+        for (const tab of this.#tabs) if (tab.objects.has(key) && this.#ofSession(tab)) this.#post(tab, message);
         if (message.t === "writes") this.#yieldWhenIdle();
       },
       wipeCopy: async (spec) => {
         const session = this.#session;
-        if (!session) return;
+        if (!session || session !== made) return;
         // With no holder now, the copy stays until the object refuses again; it is unreachable meanwhile, since the link stopped.
         await this.#queueHolderWork(async () => {
           await this.#holder?.call("wipeCopy", { person: session.person, object: { kind: spec.kind, name: spec.name }, modes: [session.mode] });
         }).catch(() => undefined);
       },
-      signedOut: () => this.#endSession("signed-out", true),
-      otherPerson: () => this.#endSession("replaced", true),
+      // A link outlives its session while something it awaits is still out, and says nothing of the next one.
+      signedOut: () => this.#session === made && this.#endSession("signed-out", true),
+      otherPerson: () => this.#session === made && this.#endSession("replaced", true),
       reload: () => this.#reload(),
       schemaMismatch: (objectSchema, deviceSchema) => {
         // An object with more migrations than this code knows: this code is older, so the app asks to reload.
@@ -715,7 +736,8 @@ export class SyncHub<Caller> {
   /**
    * Asks the session's tabs for a token, newest first: the next one too when
    * a tab fails or is slow (frozen in the background), so a few frozen tabs
-   * don't hold up every read and write. The first answer is taken.
+   * don't hold up every read and write. The first answer is taken. Null means
+   * signed out and nothing else: once the session is another, the ask rejects.
    */
   async #askToken(forceRefresh: boolean): Promise<string | null> {
     const session = this.#session;
@@ -748,7 +770,7 @@ export class SyncHub<Caller> {
       };
       askNext();
     });
-    if (this.#session !== session) return null;
+    if (this.#session !== session) throw new Error("The session changed");
     return this.#checkToken(session, token);
   }
 
@@ -776,7 +798,7 @@ export class SyncHub<Caller> {
     const facts = this.#app.tokenFacts(token);
     if (facts.person !== null && facts.person !== session.person) {
       this.#endSession("replaced", true);
-      return null;
+      throw new Error("The session changed");
     }
     if (facts.viewAs && session.mode === "saved") this.#switchMode("memory");
     return token;

@@ -44,9 +44,10 @@ not kept:
   `unavailable` and are dropped, unless the server is of an older release than
   the page and the replica is saved;
 - when the replica is deleted: sign-out, another person signing in, access
-  lost, or the browser evicting its files;
-- when a page of an older version of Rowtide opens the replica: it rebuilds
-  it without them.
+  lost, the browser evicting its files, or a file that is damaged or that the
+  disk failed to read three times in a row;
+- when a page of 0.1 opens a replica of 0.2, or one of 0.2.0-beta.6 or earlier
+  a replica of 0.3: it rebuilds it without them.
 
 A refusal counts as told once it was sent to the tab that made the write. If
 that tab closes or crashes in the moment before it reads it, no other tab
@@ -71,6 +72,22 @@ A write sent days later runs over whatever was written since. The host's
 methods must be right then, or refuse
 ([days later](./writes.md#days-later)).
 
+Receipts are kept per `identity`. When a person's `identity` changes while
+their `userId` stays, a write whose answer was lost may run twice
+([give each person one](./auth-and-visibility.md#the-trust-model)).
+
+## Your schema on a device
+
+[Triggers, CHECKs and generated columns](./schema-and-migrations.md#triggers-checks-and-generated-columns)
+says how each works there.
+
+- Your triggers run with instant writes only, not over the server's rows.
+- A generated column made of a column the role isn't sent has another value than
+  on the server.
+- A CHECK over a column the role isn't sent can keep an instant write from
+  running on the device. It runs on the server then.
+- Virtual tables, such as FTS5's, aren't kept.
+
 ## Local retention
 
 - A replica unused for longer than `unusedMs` is deleted the next time a
@@ -78,6 +95,10 @@ methods must be right then, or refuse
 - `DeviceSync.signOut()` deletes the person's replicas. A sign-out that
   can't finish at once is finished by the next hub with a holder. Another
   person signing in on the device deletes them too.
+- While a tab of a build before 0.2.0-beta.7 has the replicas, a sign-out in
+  a newer build's tab doesn't reach it: it shows them until it is closed or
+  its token source returns null. The same goes for a sign-out from a page
+  where sync doesn't run.
 - Browsers may evict the private file system's data, and WebKit refuses it
   in a private window. Rowtide then builds the replica again from a snapshot,
   or keeps it in memory and reports `saved: false` with a `fallback` reason.
@@ -171,7 +192,9 @@ shared worker from either build.
   once none of their instant writes waits. From then on those tabs read
   `waiting`, and their queries and instant writes answer `not-ready`, until
   the tabs of the other build have closed or a page of their own build is
-  opened. See [recovery](./recovery.md#two-builds-open-at-once).
+  opened. In a tab of a build before 0.2.0-beta.7 a watched query says
+  nothing then and keeps its last answer. See
+  [recovery](./recovery.md#two-builds-open-at-once).
 - **When the other build doesn't let go.** The newer tab reads `waiting` and
   uses the server until the older tabs close when one of them runs
   0.2.0-alpha.1 or earlier, which don't know the request, is frozen by the
@@ -192,6 +215,11 @@ shared worker from either build.
   closed near the end of a catch-up of over 500 rows, in tables whose rule
   has a `dependsOn` or a condition for the role. The server has the fix from
   0.2.0-beta.3 on. A new `revision` mends the replicas here too.
+- **0.2.0-beta.6 and earlier could keep rows or values a person may no longer
+  see,** with a rule in raw SQL that has an `OR`, triggers of the host's, a
+  scope column that compares loosely, or a mask that reads another table
+  ([the changelog](../CHANGELOG.md)). The server has the fixes from
+  0.2.0-beta.7 on. A new `revision` mends the replicas here too.
 
 Keep these stable across upgrades, or replicas and sign-out records are
 orphaned:
