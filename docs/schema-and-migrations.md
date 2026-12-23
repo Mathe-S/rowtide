@@ -141,6 +141,9 @@ finished: its triggers and CHECKs have been over them.
   device shows the wrong value, and [a check](./recovery.md#a-replica-that-differs-from-the-server)
   finds a difference that no snapshot mends.
 - **Foreign keys** aren't enforced on a device, and don't cascade there.
+- **Virtual tables** (FTS5, say) can't have a rule, and nothing fills them from
+  the server's rows or takes back what a trigger put in them. Mark their
+  statements, and those of their triggers, `-- objects only`.
 
 Writes still waiting for the server when a replica stops this way settle
 with an `unavailable` error in the tab that made them. Saved writes that no

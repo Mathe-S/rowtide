@@ -130,6 +130,21 @@ function uniqueColumns(db: Database, table: string, key: readonly string[], gene
   return columns;
 }
 
+/**
+ * Empties every table a copy holds rows in, also one without a key, which no
+ * message names. Virtual tables and those they keep their data in are left
+ * alone: emptying these breaks them, and no rule can name one. Returns the
+ * tables that had rows.
+ */
+export function clearTables(db: Database): string[] {
+  const plain = new Set(db.selectValues("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table'"));
+  return userTables(db).filter((table) => {
+    if (!plain.has(table)) return false;
+    db.exec(`DELETE FROM ${quote(table)}`);
+    return db.changes() > 0;
+  });
+}
+
 /** Rows to write: column names, then each row's values in that order. */
 export type IncomingRows = SyncRows;
 

@@ -146,3 +146,27 @@ describe("a generated column", () => {
     for (const table of ["notes", "tags"]) expect(copy.db.selectValues(`SELECT id FROM ${table} ORDER BY id`)).toEqual(["a", "b"]);
   });
 });
+
+describe("a virtual table", () => {
+  it("is left alone by a snapshot, one for another role and a copy emptied", async () => {
+    const notes = (...ids) => [rows("notes", ["id"], ...ids.map((id) => [id]))];
+    await opened(["CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL)", "CREATE VIRTUAL TABLE words USING fts5(word)", "INSERT INTO words VALUES ('tea')"], notes("a"));
+    const found = () => copy.db.selectValues("SELECT word FROM words WHERE words MATCH 'tea'");
+    expect([held("notes"), found()]).toEqual([[["a"]], ["tea"]]);
+    writes.applySnapshot(runner, { schema: "v1:owner", version: 2, tables: notes("b") });
+    expect([held("notes"), found()]).toEqual([[["b"]], ["tea"]]);
+    copy.reset();
+    expect([held("notes"), found()]).toEqual([[], ["tea"]]);
+  });
+});
+
+describe("a table without a key", () => {
+  it("doesn't stop a snapshot for another role, nor a copy from being emptied", async () => {
+    const notes = (...ids) => [rows("notes", ["id"], ...ids.map((id) => [id]))];
+    await opened(["CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL)", "CREATE TABLE uses (day TEXT)", "INSERT INTO uses VALUES ('monday')"], notes("a"));
+    writes.applySnapshot(runner, { schema: "v1:owner", version: 2, tables: notes("b") });
+    expect([held("notes"), held("uses")]).toEqual([[["b"]], []]);
+    copy.reset();
+    expect([held("notes"), copy.version]).toEqual([[], null]);
+  });
+});

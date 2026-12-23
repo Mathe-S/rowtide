@@ -14,7 +14,7 @@ import {
   type SyncTableChanges,
   type VisibleMessage,
 } from "../core/index.js";
-import { quote, readShape, TableWriter, userTables, type TableShape } from "./copy-tables.js";
+import { clearTables, quote, readShape, TableWriter, type TableShape } from "./copy-tables.js";
 import { addClockOffset, installSavedWrites, SavedWrites } from "./saved-writes.js";
 import { savepoint, transaction } from "./transactions.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
@@ -378,11 +378,7 @@ export class DeviceCopy {
     }
     const changed = new Set<string>();
     this.#write(() => {
-      if (this.#label !== null && this.#label !== snapshot.schema) {
-        for (const table of userTables(this.db)) {
-          if (new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear()) changed.add(table);
-        }
-      }
+      if (this.#label !== null && this.#label !== snapshot.schema) for (const table of clearTables(this.db)) changed.add(table);
       for (const incoming of snapshot.tables) {
         const writer = new TableWriter(this.#sqlite3, this.db, this.#shape(incoming.table));
         try {
@@ -515,7 +511,7 @@ export class DeviceCopy {
     this.#assertOpen();
     this.#write(() => {
       this.undo.clear();
-      for (const table of userTables(this.db)) new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear();
+      clearTables(this.db);
       this.#saveHeader(null, null);
     });
     this.#label = null;
