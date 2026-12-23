@@ -6,9 +6,12 @@ with how to add a table or column and ship it while old pages are open.
 
 ## Declaring the schema
 
-Rowtide imports no schema library. The host hands it four things. The
-examples build them with one module that the Durable Object and the browser
-both import ([`shared/define.ts`](../examples/shared/define.ts)):
+With [the kit](./kit.md#describe-the-object), `defineObject` takes your Drizzle
+tables, their migrations and who sees what, and the Durable Object and the browser
+both import the result. The rest of this section is what it hands to the engine.
+
+The engine imports no schema library. A host without the kit gives it these four
+things itself, best from one module that both sides import:
 
 - **A `SchemaReader`** (core): whether a value is a table, its SQL name, its
   primary key's SQL column names (exactly one key per table) and its
@@ -19,7 +22,8 @@ both import ([`shared/define.ts`](../examples/shared/define.ts)):
 - **Migrations** (`ReplicaMigrations`): a journal of `{ idx, tag }` entries and
   the SQL of each, keyed `m0000`, `m0001` and so on. Statements within one
   entry are separated by `--> statement-breakpoint`. This is drizzle-kit's
-  layout; the examples build it with their `migrations([...])` helper. The
+  layout. `defineObject` takes it as drizzle-kit wrote it, or as a list of
+  `{ tag, sql }`. The
   device code carries them too, so put no private data in one.
 - **Visibility rules**, compiled by `compileVisibility(schema, roles,
   entries, reader)`. Every table of the schema needs an entry: a rule, or
@@ -31,7 +35,8 @@ key; all when omitted), whether the role holds only its own rows
 expression (`masked`). It may also name `dependsOn` tables, whose writes
 change which rows are visible, and `history` rows kept out of replicas
 ([visibility rules](./auth-and-visibility.md#visibility-rules)). Two of the
-rules in [the workspace example](../examples/workspace/definition.ts):
+rules in [the workspace example](../examples/workspace/workspace.ts), written out
+with the kit's `visibility`:
 
 <!-- excerpt: examples/excerpts/worker/auth-and-visibility.ts#some-rules -->
 ```ts
@@ -175,7 +180,7 @@ revision):
 | `_sync_version` | One row: the current version `v`, when it was raised, and `pruned`, the version through which the log may be gone |
 | `_changes` | One entry per written row of a ruled table per version: table, row ID, deleted, time, and scope before and after |
 | `_mutations` | Receipts: caller, mutation ID, result, time and version |
-| `_sync_meta` | The rules' revision the object last ran |
+| `_sync_meta` | The object's life, the rules' revision it last ran and, with the kit, the SQL of its rules |
 
 The first version is the time in milliseconds, not 0, and versions rise by
 one from there. An object whose storage is deleted and used again is then
@@ -183,6 +188,9 @@ past every version a device holds from before, as long as it had fewer than
 one commit per millisecond, and that device drops the rows of the first
 life. Don't start `_sync_version` at 0 in migrations of your own, and
 don't read anything but order into a version.
+
+The kit's object makes these tables by itself, and keeps which of your migrations have
+run in a table `_migrations`.
 
 Call `reconcileTriggers(storage, rules)` on every start, after the
 migrations and `createSyncTables`. It creates the three `_log_<table>_*`
@@ -213,7 +221,8 @@ const rules = { ...definition.sync, revision: "members see shared documents only
 export const start = (storage: DurableObjectStorage) => reconcileTriggers(storage, rules);
 ```
 
-(`rulesRevision` in the examples' `defineSync`.) The first time an object
+(`rulesRevision` in the kit, whose object also
+[notices when you forget it](./kit.md#when-you-change-a-rule).) The first time an object
 starts with another revision, `reconcileTriggers` raises the version and has
 every device compare its rows with the ones it may hold at its next `sync`:
 rows no longer allowed leave the replica, and the rest are fetched again,

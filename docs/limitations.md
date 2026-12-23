@@ -19,7 +19,8 @@ version.
   over the server's changes ([writes](./writes.md)). There are no merge
   semantics and no conflict-free data types.
 - **One application runs it in production, and one person maintains it.**
-  Its API is what that application needed.
+  Its API is what that application needed. [The kit](./kit.md) is newer than that:
+  it came in 0.3.0-alpha.1.
 - **The repository has no history before its first release.** The guides
   say why things are as they are.
 
@@ -95,7 +96,7 @@ methods must be right then, or refuse
 ## Local retention
 
 - A replica unused for longer than `unusedMs` is deleted the next time a
-  saved store opens. You choose the period; the examples use 30 days.
+  saved store opens. You choose the period; the kit's is 30 days.
 - `DeviceSync.signOut()` deletes the person's replicas. A sign-out that
   can't finish at once is finished by the next hub with a holder. Another
   person signing in on the device deletes them too.
@@ -103,6 +104,21 @@ methods must be right then, or refuse
   in a private window. Rowtide then builds the replica again from a snapshot,
   or keeps it in memory and reports `saved: false` with a `fallback` reason.
   Don't treat a replica as the only copy of anything.
+
+## The kit
+
+- It is for Drizzle tables, addresses under `/live` and one socket protocol. An
+  application that needs another uses [the low-level entries](./kit.md#when-to-use-it).
+- Methods, conditions and migrations are in the browser's code. Only `guard` isn't.
+- A confirmed write whose answer is lost is sent once more. When that answer is lost
+  too, it ends with `unavailable` though it may have run.
+- In a tab that no hub serves, a query is asked again after the page's own writes and
+  when the tab is looked at again, not after a change by someone else.
+- A migration that drops a table with cascading references to it is refused while
+  they have rows.
+- The check for a forgotten `rulesRevision` doesn't see every change.
+
+[The kit's own page](./kit.md#limits) says more of each.
 
 ## Authorization is yours
 
@@ -114,9 +130,9 @@ replica. See [auth and visibility](./auth-and-visibility.md#who-does-what).
 ## Transactions stop at one object
 
 Each object is one Durable Object, and each write is one of its
-transactions. No transaction spans two objects. On the server Rowtide never
+transactions. No transaction spans two objects. On the server the engine never
 opens a write's transaction: the host does, and records the write's receipt
-inside it.
+inside it. The kit's object is such a host.
 
 ## Platform requirements
 
@@ -134,7 +150,8 @@ In the browser:
 - `localStorage` and `BroadcastChannel` are used for the sign-out record and
   for sign-out without a shared worker. Without storage, a wipe happens at
   once or not at all.
-- React 19 is an optional peer, for `@rowtide/sync/react` only.
+- React 19 is an optional peer, for `@rowtide/sync/react` and
+  `@rowtide/sync/drizzle/react` only.
 
 On the server:
 
@@ -145,7 +162,7 @@ On the server:
 The package's unit tests run in Node with Vitest, and its server tests in
 the Workers runtime. Its browser checks run in Chromium, WebKit and Firefox:
 the workers in a harness, a deploy and a rollback with tabs of both builds
-open, and both examples against local Durable Objects. What differs by
+open, and the examples against local Durable Objects. What differs by
 browser:
 
 - **WebKit on macOS** (Safari) restarts a shared worker when the tab that
@@ -163,9 +180,9 @@ browser:
 
 - Any 0.x minor release may break the API.
 - 1.0 waits for a review of the API's stability.
-- The public API is the four entry points: `@rowtide/sync/core`,
-  `@rowtide/sync/browser`, `@rowtide/sync/cloudflare` and
-  `@rowtide/sync/react`. Deep imports into the package are not supported,
+- The public API is the eight entry points: `@rowtide/sync/core`, `/browser`,
+  `/cloudflare` and `/react`, and the kit's `@rowtide/sync/drizzle`,
+  `/drizzle/browser`, `/drizzle/cloudflare` and `/drizzle/react`. Deep imports into the package are not supported,
   and the package's `exports` don't allow them.
 
 ## Upgrades and deploys
@@ -226,15 +243,17 @@ orphaned:
 - The sign-out record's `localStorage` keys and `poolDirectory`
   (`SignOutConfig`).
 
+With the kit all of these but the person come from `app`: never change it.
+
 The other names (the tab and hub lock prefixes, the fallback channel) must
 be unique to your application on its origin.
 
 ## Not included
 
 - **Authentication.** Bring your own sign-in and tokens.
-- **A schema library or ORM.** Rowtide reads your tables through a
-  `SchemaReader` and builds SQL with your `SqlBuilder`. The examples adapt
-  Drizzle.
+- **A schema library or ORM of its own.** The engine reads your tables through a
+  `SchemaReader` and builds SQL with your `SqlBuilder`. The kit does that for
+  Drizzle, which you install yourself. For another library you write both.
 - **Conflict-free data types.** Writes are replayed in the server's commit
   order. When two people change the same row, the write the server committed
   last wins.

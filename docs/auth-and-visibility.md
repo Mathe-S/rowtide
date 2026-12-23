@@ -6,7 +6,7 @@ Rowtide then filters the rows and columns it sends by that role. The filter
 is as good as the caller you give it.
 
 The examples below come from the
-[workspace example](../examples/workspace/definition.ts): an owner, members,
+[workspace example](../examples/workspace/workspace.ts): an owner, members,
 a private column, tasks a member sees only while assigned, and a member who
 is removed.
 
@@ -54,11 +54,17 @@ sent is filtered for the verified role.
 
 ## Who does what
 
+With [the kit](./kit.md) you do five things of this list, and its object, Worker
+and hub do the others: give it a `verify` that checks the token
+([how](./kit.md#tokens)), derive the role in `roleOf`, authorize each write
+in its method, authorize and filter each query in its method, and call `signOut`.
+Keep row data out of the messages of your refusals too: the caller gets them.
+
 What you must do:
 
 - Verify the token on the socket upgrade, on every `auth` message with a
-  fresh token, and on the snapshot, catch-up and call routes. The examples do
-  this in [sync-object.ts](../examples/shared/sync-object.ts).
+  fresh token, and on the snapshot, catch-up and call routes. The kit does
+  this in [sync-object.ts](../src/drizzle/cloudflare/sync-object.ts).
 - Put only a verified caller in the socket's attachment (`caller`).
   `SocketSync` reads it from there and trusts it.
 - Close a socket whose fresh token names another person.
@@ -144,8 +150,9 @@ and, for the whole table:
 
 A role a rule doesn't name holds nothing of the table.
 
-The workspace rules, written with the examples' `visibility()` helper
-([define.ts](../examples/shared/define.ts)):
+The workspace rules, written with the kit's `visibility()`
+([rules.ts](../src/drizzle/rules.ts)). In `defineObject` a rule that only names rows and
+columns has [a shorter form](./kit.md#who-sees-what):
 
 <!-- excerpt: examples/excerpts/worker/auth-and-visibility.ts#rules -->
 ```ts
@@ -278,7 +285,7 @@ Rules keep rows and column values from a role. These still reach it:
 - **History.** Sync never sends a row that `history` matches. A query that
   reads such a table can't be sure the replica has every row, so the device
   code's `verdict` returns `history`, the query answers `local: false`, and
-  the host asks the server ([device.ts](../examples/shared/device.ts)). A
+  the host asks the server ([device.ts](../src/drizzle/device.ts)). A
   method that can tell its value is whole says so with `complete`. Instant
   writes may still touch these tables, since the server runs them again.
 
@@ -312,8 +319,8 @@ The workspace's `removeMember` deletes the member's assignments and
 membership in one transaction. The removed member's page shows no access,
 their replica holds no rows, and the server answers their calls with 403
 ([the check](../examples/verify/workspace.mjs)). A replica stopped for
-`forbidden` stays stopped, so the example opens it again, with a new
-`attempt`, after the person creates the workspace.
+`forbidden` stays stopped, so the example opens it again, with the kit's
+[`reopen`](./kit.md#after-access-changed), after the person creates the workspace.
 
 ## Paths, tokens and the wire
 
@@ -366,8 +373,8 @@ socket's token goes to that host.
 - The close codes are yours, in `LinkWire.close`. `tokenExpired` reconnects
   at once with a forced fresh token. `otherPerson` ends the session and
   deletes that person's replicas. `noKeepalive` is a dropped socket. The
-  examples use 4001, 4002 and 4000
-  ([protocol.ts](../examples/shared/protocol.ts)).
+  kit uses 4001, 4002 and 4000
+  ([caller.ts](../src/drizzle/caller.ts)).
 - A `token_expired` error on the socket reconnects the same way, at most once
   every 10 seconds. A second one sooner is handled as any other error, so
   nothing loops.

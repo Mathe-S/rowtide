@@ -48,7 +48,7 @@ and where to look when a replica doesn't behave.
 
 The phase becomes `retrying` and the link reconnects with `Backoff`: half a
 second, doubling to 30 seconds, with 20% jitter either way. When the host's
-`TabApp.onWake` fires (in the examples, a tab becoming visible or the
+`TabApp.onWake` fires (in the kit, a tab becoming visible or the
 network coming back), the link retries at once and probes an open socket. A
 socket that stops answering its keepalive counts as dropped; the keepalive
 is the host's (`LinkWire.keepalive`). On the new socket the link sends
@@ -58,7 +58,13 @@ write under its first ID.
 While the socket is down the replica keeps answering reads. Online, after
 five seconds (`BEHIND_READS_MS`) in `connecting` or `retrying`, it reads as
 `stalled`, and reads and new writes go to the server. Offline it keeps
-answering: that is what it is for.
+answering: that is what it is for. `navigator.onLine` says only that there is a
+network, so with `HubApp.reachable` the hub first asks whether the server
+answers at all. While it doesn't, the replica goes on as if offline, and the hub
+asks again: every five seconds, or every 30 once it reads as `stalled`. When the
+server is back the link retries its socket at once, and reads as `stalled` only if
+that fails too. The kit has
+it; a host that leaves it out believes `navigator.onLine`.
 
 Reads and instant writes run as the person the session's token names, also
 offline. The hub reuses a token with more than 90 seconds left. After that,

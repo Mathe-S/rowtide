@@ -7,14 +7,17 @@ writes onto the server's changes, how retries stay idempotent, and how each
 write ends.
 
 For the API itself see the [README](../README.md#optimistic-writes). The
-[notes example](../examples/notes/definition.ts) has instant writes that the
-replica refuses, that the server refuses, and that are made offline.
+[notes example](../examples/notes/notes.ts) has instant writes that the
+replica refuses, that the server refuses, and that are made offline. With
+[the kit](./kit.md#how-a-write-ends), `useWrite` chooses between the two ways and
+its object keeps the receipts. What this page asks of your methods holds with it
+too.
 
 ## Confirmed and instant writes
 
 - **Confirmed.** The host sends the write to the server, for example over
-  HTTP with a client-chosen mutation ID, as the examples' `callServer` does
-  ([react.tsx](../examples/shared/browser/react.tsx)). The replica changes
+  HTTP with a client-chosen mutation ID, as the kit does with `POST` to
+  `/live/<kind>/<name>/call` ([client.ts](../src/drizzle/react/client.ts)). The replica changes
   only when the commit's delta arrives. `ReplicaReader.reached(version)` waits
   for the replica to show the version the server answered with. It gives up
   after ten seconds (`REACHED_TIMEOUT_MS`), or when the replica stops
@@ -154,8 +157,8 @@ socketSync.afterCommit(tables.written, version, tables.changed);
 return { ok: true, value, version };
 ```
 
-This is a shortened form of the examples'
-[`#mutate`](../examples/shared/sync-object.ts). A write runs once as long as
+This is a shortened form of the `#mutate` in the kit's
+[object](../src/drizzle/cloudflare/sync-object.ts). A write runs once as long as
 all of this holds:
 
 - **The receipt is recorded in the write's own transaction**, so there is
@@ -167,10 +170,10 @@ all of this holds:
 - **A write with no receipt that was made longer ago than that is refused**
   (`writeTooOld`), not run: it may have run already and its receipt be gone.
   The client's own limit doesn't replace this check
-  ([below](#writes-that-outlive-the-browser)). The examples refuse with
+  ([below](#writes-that-outlive-the-browser)). The kit refuses with
   `conflict`. The check goes by the device's time, so a clock that runs
   ahead makes a write look newer than it is. A write sent without a time, as
-  the examples' confirmed writes are, passes it.
+  the kit's confirmed writes are, passes it.
 - **A write made in another life of the object is refused**
   (`writeOfAnotherLife`), not run: the object was wiped since, and its
   receipts with it ([more](./recovery.md#an-object-that-started-over)). The
@@ -178,7 +181,8 @@ all of this holds:
 
 Receipts are per caller. Pass the verified identity, so another person's
 write under the same ID is their own. Confirmed writes use the same receipts
-when the host sends a mutation ID with them, as the examples do.
+when the host sends a mutation ID with them, as the kit does. The kit sends such
+a write once more, under the same ID, when the answer is lost.
 
 A device learns that a write was committed in one of two ways:
 
@@ -375,7 +379,7 @@ A confirmed write leaves no record: the person sees its rows.
   if the browser closes before anyone has seen them.
 - **A file the browser evicted or that can't be read.** The replica is built
   again from a snapshot, without them.
-- **`unusedMs` without use** deletes the replica (30 days in the examples).
+- **`unusedMs` without use** deletes the replica (30 days in the kit).
 - **An older build.** A page running 0.1 treats a 0.2 replica as unreadable
   and rebuilds it, without its saved writes. This happens while pages of
   both versions are open after a deploy, and after rolling back.
@@ -424,8 +428,8 @@ A schema change does keep them
 - **`lost`** means new writes answer `lost`: they are neither run nor kept.
   Those already waiting stay, and `lost` clears once they have gone out on a
   new socket. The `InstantWrite` type says the tab sends a `lost` write as a
-  confirmed write instead; the examples refuse it and say the connection has
-  been down too long.
+  confirmed write instead; the kit doesn't send it, and its write ends with
+  `unavailable`.
 - **A restarted hub.** A tab keeps its own writes until they settle and
   sends them again to a hub that restarted. That hub doesn't know what kind
   of replica it has until a tab opens one. If that takes two minutes, the
@@ -445,8 +449,8 @@ A schema change does keep them
 - One object is one Durable Object, and one write is one of its
   transactions. No transaction spans two objects. A change to two objects is
   two writes, each confirmed or refused on its own.
-- On the server Rowtide never opens a write's transaction. The host opens
-  it, raises the version (`raiseVersion`, or `writesRuledTable` then
+- On the server the engine never opens a write's transaction. The host opens
+  it (the kit's object does it for you), raises the version (`raiseVersion`, or `writesRuledTable` then
   `raiseVersion`), runs the method, records the receipt inside it, and calls
   `afterCommit` after it commits and before it answers the writer.
 - In the replica, `ReplicaRunner.write` runs in whatever transaction the caller
@@ -461,16 +465,17 @@ give the same rows:
 - Take new row IDs from the arguments, chosen by the tab. The notes example's
   `add` takes the note's `id` from `args`, so the replica's row and the
   server's are the same row.
-- Read time from the context's `now`, never from `Date.now()`. The examples
-  pass the device's corrected `now` to the server for instant writes when it
+- Read time from the context's `now`, never from `Date.now()`. The kit's object
+  passes the device's corrected `now` to the method for instant writes when it
   is within two minutes of the server's clock, and the server's own time
   otherwise.
 - Don't use random values or anything outside the database.
 - Check access inside the method with the caller. The server's check is the
   one that counts.
-- Keep server-only checks behind a flag such as the examples'
-  `ctx.onServer`: the replica accepts, and the server's refusal undoes the
-  write.
+- Keep checks that only the server can make behind a flag such as the kit's
+  `onServer`: the replica accepts, and the server's refusal undoes the
+  write. The code is still in the browser. A rule that must stay secret goes into the
+  kit's [`guard`](./kit.md#rules-only-the-server-has).
 
 ### Days later
 
@@ -483,7 +488,7 @@ instant method against that:
   that sets a whole row from stale arguments overwrites newer work: send
   only what the person changed.
 - The server uses its own clock once the device's `now` is no longer
-  believable (the examples allow two minutes), so a row's time may differ
+  believable (the kit allows two minutes), so a row's time may differ
   from what the replica showed. The rebase takes the server's.
 - A lower `maxAgeMs`, with receipts and `writeTooOld` to match, is the blunt
   tool for methods that can't be made safe.

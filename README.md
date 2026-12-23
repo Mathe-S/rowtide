@@ -21,16 +21,18 @@ in any 0.x minor version. Read [the limitations](docs/limitations.md) first.
   visit. Your methods must be right when replayed late
   ([writes](docs/writes.md#days-later)).
 - **One application in production, one maintainer.** The API is what that
-  application needed.
+  application needed. The kit for Drizzle is newer: it came in 0.3.0-alpha.1.
 - **No history.** The repository starts from the extraction. Why a thing
   is as it is lives in the [guides](#guides), not in the log.
 
 ```sh
 pnpm add @rowtide/sync@next @sqlite.org/sqlite-wasm@3.54.1-build1
+pnpm add drizzle-orm react react-dom
 ```
 
 The SQLite version is the one Rowtide is built and tested against; a newer
-one may not type-check.
+one may not type-check. Drizzle and React are optional peers: the second line is
+for [the kit](#with-the-kit).
 
 - Reads come from SQLite in the browser (WASM, on the origin private file
   system). Where the browser has `SharedWorker`, every tab shares one
@@ -40,16 +42,152 @@ one may not type-check.
   and are undone and run again over the server's changes.
 - Visibility is a rule per table: which rows and columns each role holds.
   Nothing is sent by default.
-- The host application keeps authentication, authorization, its schema,
-  its methods and its transactions. Rowtide never opens the transaction a
-  write runs in on the server, and trusts nothing a device says about who
-  it is.
+- Your application keeps authentication, authorization, its schema and its
+  methods. Rowtide trusts nothing a device says about who it is.
+
+There are two ways to use it. [The kit](#with-the-kit) is for applications whose
+tables are [Drizzle](https://orm.drizzle.team) tables: you describe an object, and
+it brings the Durable Object, the Worker's routes, the browser's workers and the
+hooks. [The low-level entries](#the-low-level-entries) are the engine under it,
+for an application that has these parts already or uses another library.
+
+## With the kit
+
+The [notes example](examples/README.md) is a board that people write on together,
+offline too. It is four files, about 120 lines, beside its sign-in and the
+configuration of Vite and Wrangler.
+
+[notes.ts](examples/notes/notes.ts) says what a board is. The Durable Object and the
+browser both load it, and an instant write runs the same method in each:
+
+<!-- excerpt: examples/notes/notes.ts -->
+```ts
+import { all, defineObject, Refusal, text } from "@rowtide/sync/drizzle";
+import { and, asc, eq } from "drizzle-orm";
+import { integer, sqliteTable, text as textColumn } from "drizzle-orm/sqlite-core";
+
+const table = sqliteTable("notes", {
+  id: textColumn("id").primaryKey(),
+  author: textColumn("author").notNull(),
+  body: textColumn("body").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+const id = text(36, /^[a-z0-9-]{8,36}$/);
+const body = text(500);
+
+/** A board of notes. The Durable Object and the browser both load this file: a write runs the same method in each. */
+export const notes = defineObject({
+  kind: "notes",
+  schema: { notes: table },
+  migrations: [{ tag: "0000_notes", sql: "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)" }],
+  roles: ["writer"],
+  roleOf: () => "writer", // Anyone signed in.
+  visibility: { notes: { writer: all } },
+  methods: ({ query, mutation }) => ({
+    list: query(({ db }) => db.select().from(table).orderBy(asc(table.createdAt), asc(table.id)).all()),
+    add: mutation({
+      instant: true,
+      args: { id, body },
+      run: ({ db, caller, now }, note) => void db.insert(table).values({ ...note, author: caller.userId, createdAt: now }).run(),
+    }),
+    edit: mutation({
+      instant: true,
+      args: { id, body },
+      run({ db }, note) {
+        if (!db.update(table).set({ body: note.body }).where(eq(table.id, note.id)).returning().get()) throw new Refusal("not_found", "That note is gone.");
+      },
+    }),
+    remove: mutation({
+      instant: true,
+      args: { id },
+      run({ db, caller }, note) {
+        const mine = and(eq(table.id, note.id), eq(table.author, caller.userId));
+        if (!db.delete(table).where(mine).returning().get()) throw new Refusal("forbidden", "Only its author removes a note.");
+      },
+    }),
+  }),
+});
+```
+
+[worker.ts](examples/notes/worker.ts) is the server. `verify` says whose token it
+is, and is yours to write
+([with your sign-in, or with a service's JWTs](docs/kit.md#tokens)):
+
+<!-- excerpt: examples/notes/worker.ts -->
+```ts
+import { Refusal } from "@rowtide/sync/drizzle";
+import { syncObject, syncWorker } from "@rowtide/sync/drizzle/cloudflare";
+import { login, verify, type SignInEnv } from "../sign-in/server";
+import { notes } from "./notes";
+
+type Env = SignInEnv & { NOTES: DurableObjectNamespace };
+
+export const NotesObject = syncObject(notes, {
+  verify,
+  // Only the server has this rule: the replica shows the note at once, and the refusal undoes it.
+  guard(_ctx, { args }) {
+    if (/\bspam\b/i.test(JSON.stringify(args))) throw new Refusal("invalid_args", "The board doesn't take that word.");
+  },
+});
+
+export default syncWorker<Env>({ notes: "NOTES" }, { verify, fetch: login });
+```
+
+[sync.ts](examples/notes/sync.ts) is the worker file for the browser:
+
+<!-- excerpt: examples/notes/sync.ts -->
+```ts
+import { serveSync } from "@rowtide/sync/drizzle/browser";
+
+serveSync({ notes: () => import("./notes").then((module) => module.notes) });
+```
+
+The page gets hooks that are typed from the methods. This is a shorter one than the
+example's [page.tsx](examples/notes/page.tsx):
+
+<!-- excerpt: examples/excerpts/browser/readme.tsx#readme-kit -->
+```tsx
+import { createClient } from "@rowtide/sync/drizzle/react";
+
+const { SyncProvider, useQuery, useReplica, useWrite } = createClient(notes, {
+  app: "my-notes",
+  getToken, // Yours: a token for the person signed in, or null.
+  workers: {
+    shared: (name) => new SharedWorker(new URL("./sync.ts", import.meta.url), { type: "module", name }),
+    sqlite: (name) => new Worker(new URL("./sync.ts", import.meta.url), { type: "module", name }),
+  },
+});
+
+function Board() {
+  const board = useReplica("board");
+  const { value: list } = useQuery(board, "list");
+  const write = useWrite(board);
+  return (
+    <>
+      <button onClick={() => void write("add", { id: crypto.randomUUID(), body: "Buy milk" })}>Add</button>
+      <ul>{list?.map((note) => <li key={note.id}>{note.body}</li>)}</ul>
+    </>
+  );
+}
+
+const App = ({ person }: { person: string | null }) => <SyncProvider person={person}>{person && <Board />}</SyncProvider>;
+```
+
+`useQuery` reads the replica, and asks the server when the replica can't answer.
+`useWrite` says how each write ended.
+
+What the kit doesn't do: sign anyone in, decide what a role may do in a method,
+or hide the code of a method, which is in the browser too. The
+[quickstart](docs/quickstart.md) builds this application, and
+[the guide](docs/kit.md) explains each part, how to use one alone, and the
+[limits](docs/kit.md#limits).
 
 ## Guides
 
 | Guide | What it covers |
 |---|---|
 | [Quickstart](docs/quickstart.md) | One synced table, from install to a React list |
+| [The kit](docs/kit.md) | Describing an object, its server, tokens and page, and each part alone |
 | [Setup](docs/setup.md) | React, Vite, Workers and browser storage |
 | [Architecture](docs/architecture.md) | The pieces, and the life of a read and a write |
 | [Schema and migrations](docs/schema-and-migrations.md) | Schema versions and changing a schema |
@@ -60,12 +198,37 @@ one may not type-check.
 | [Limitations](docs/limitations.md) | Limits, supported browsers, stability and upgrades |
 | [Protocol](docs/protocol.md) | The messages and the files, and [why](docs/decisions/README.md) |
 | [Moving to 0.3](docs/migrating-to-0.3.md) | What a host on 0.2 changes |
-| [Examples](examples/README.md) | Two applications that run from the tarball |
+| [Examples](examples/README.md) | Three applications that run from the tarball |
 
 [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) ·
 [Releasing](RELEASING.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
-## The four entries
+## The entries
+
+| Import | May depend on | Environment |
+|---|---|---|
+| `@rowtide/sync/core` | Local core only | ES2022, no platform globals |
+| `@rowtide/sync/browser` | Core and SQLite WASM types | Browser |
+| `@rowtide/sync/cloudflare` | Core and `cloudflare:workers` | Cloudflare Workers |
+| `@rowtide/sync/react` | Core, browser and optional React peer | Browser |
+| `@rowtide/sync/drizzle` | Core and optional Drizzle peer | Cloudflare Workers and browser |
+| `@rowtide/sync/drizzle/cloudflare` | Core, cloudflare, drizzle and `cloudflare:workers` | Cloudflare Workers |
+| `@rowtide/sync/drizzle/browser` | Core, browser, drizzle and SQLite WASM | Browser |
+| `@rowtide/sync/drizzle/react` | Core, browser, react, drizzle and its browser entry | Browser |
+
+These eight entries are the whole public API; the last four are the kit. Inside
+this repository they
+point to TypeScript, so a fresh install needs no build step; the published
+package points them to `dist/`. Cross-layer imports use a relative public
+entry such as `../core/index.js`, and private helpers stay inside their
+layer. The package uses NodeNext resolution so the same import works after
+emission.
+
+## The low-level entries
+
+From here to [the examples](#examples-and-the-tarball), this page is for a host that
+owns its Durable Object, its workers and its hooks. The kit is written on these
+entries and does all of it for you.
 
 - [Core](src/core/index.ts) defines sync v1, parses decoded sync requests
   and describes replica runners, storage and clocks. `createReplicaRunner` turns
@@ -81,20 +244,7 @@ one may not type-check.
   defines the tab and worker messages. What a tab reads from a token only
   selects local state. Only the host server authenticates callers and
   authorizes access.
-
-| Import | May depend on | Environment |
-|---|---|---|
-| `@rowtide/sync/core` | Local core only | ES2022, no platform globals |
-| `@rowtide/sync/browser` | Core and SQLite WASM types | Browser |
-| `@rowtide/sync/cloudflare` | Core and `cloudflare:workers` | Cloudflare Workers |
-| `@rowtide/sync/react` | Core, browser and optional React peer | Browser |
-
-These four entries are the whole public API. Inside this repository they
-point to TypeScript, so a fresh install needs no build step; the published
-package points them to `dist/`. Cross-layer imports use a relative public
-entry such as `../core/index.js`, and private helpers stay inside their
-layer. The package uses NodeNext resolution so the same import works after
-emission.
+- [React](src/react/index.ts) has hooks that read a replica and write to it.
 
 ## Opening a replica store
 
@@ -171,7 +321,7 @@ belong to one person, the tables its rows depend on and the rows kept out
 as history. The server derives a caller's role from its own data with
 `syncCallerOf`. A device never supplies it.
 
-The package imports no schema library. Pass a `SchemaReader` that reads
+These entries import no schema library. Pass a `SchemaReader` that reads
 table names, keys and columns, and a `SqlBuilder` that builds fragments
 with bound values. Drizzle's `sql`, `sql.raw`, `sql.join` and `and` fit
 the builder as they are.
@@ -265,8 +415,8 @@ import { ReplicaHolder, deviceCode, HOLDER_IMMEDIATE_OPS, holdReplicas, openStor
   and the registry's loader, then `serveRpc(port, holder.handlers(), other, HOLDER_IMMEDIATE_OPS)`.
   The worker file and its name are yours, so your bundler emits them.
   The worker also answers `hello` and `close` and takes that port from a
-  `{ t: "serve" }` message, as the examples'
-  [holder.ts](examples/shared/browser/holder.ts) does.
+  `{ t: "serve" }` message, as the kit's `serveHolder` does
+  ([serve.ts](src/drizzle/browser/serve.ts)).
 - `holdReplicas({ lock, locks, createWorker, attach, release, onHolding })`
   waits for the lock, starts the worker and hands your coordinator its
   port. Stopping releases the coordinator, closes the stores, then lets the
@@ -340,9 +490,9 @@ function Items({ list }: { list: string }) {
 
 ## Examples and the tarball
 
-[Two example applications](examples/README.md) use the package and no other
+[Three example applications](examples/README.md) use the package and no other
 application's code: a notes board, and a workspace with roles, a private column
-and revocation. They install the package from a tarball in a directory
+and revocation. Both are made with the kit. They install the package from a tarball in a directory
 outside this repository.
 
 ```sh
@@ -352,13 +502,13 @@ pnpm digest
 ```
 
 - `pack:candidate` builds `dist/`, packs it, then installs the tarball in an
-  empty project and imports the four entries
+  empty project and imports every entry
   ([check-tarball.mjs](scripts/check-tarball.mjs)). `npm pack` is refused: it
   leaves the entries on the sources. The tarball holds
-  `dist/`, this README, the licence, the notice and the changelog; `publishConfig.exports` points the four entries
+  `dist/`, this README, the licence, the notice and the changelog; `publishConfig.exports` points the entries
   at `dist/`. Inside the workspace the entries stay TypeScript sources.
 - `verify:examples` packs, installs outside the repository, type-checks and
-  builds both examples, searches the tarball and the built files for
+  builds the examples, searches the tarball and the built files for
   anything `ROWTIDE_FORBIDDEN` names, and runs both against local Durable
   Objects in Chromium, or in the browsers `--browser` names (`webkit`,
   `firefox`, `all`).
@@ -368,7 +518,7 @@ pnpm digest
   release can be matched to the build that was reviewed.
 - `createSyncTables(sql)` from the Cloudflare entry creates the tables
   Rowtide keeps in a Durable Object. An application with its own
-  migrations for them doesn't call it.
+  migrations for them doesn't call it, and with the kit you don't either.
 
 ## Verification
 
@@ -383,7 +533,7 @@ pnpm test:two-builds
 pnpm build
 ```
 
-The check compiles three TypeScript projects into a fresh temporary
+The check compiles the TypeScript projects into a fresh temporary
 directory. It checks source and emitted declarations for dependency
 violations, including type references, re-exports and dynamic imports. It
 also fails when a code block in a guide differs from the file it came from;

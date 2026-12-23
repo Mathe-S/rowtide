@@ -6,11 +6,44 @@ such change is listed here with what to do about it.
 
 ## 0.3.0-alpha.1 (not released yet)
 
-What becomes of a write, whatever happens while it waits
+What becomes of a write, whatever happens while it waits, and a kit that writes
+most of the host for you
 ([#18](https://github.com/Mathe-S/rowtide/issues/18)). Under the npm tag
 `next`. **Read [Moving from 0.2 to 0.3](docs/migrating-to-0.3.md)**, points 5
-to 8.
+to 11.
 
+- **The kit: four new entries for applications on Drizzle**
+  ([the guide](docs/kit.md)). `@rowtide/sync/drizzle` describes an object once, for
+  the server and the browser: its tables, roles, who sees what, and methods with checked
+  arguments (`defineObject`). `/drizzle/cloudflare` has its Durable Object, a
+  Worker and signed tokens (`syncObject`, `syncWorker`, `routeSync`,
+  `signedTokens`), `/drizzle/browser` the two workers in one file (`serveSync`),
+  and `/drizzle/react` typed hooks (`createClient`, `createSync`). Nothing changes
+  for a host that has these parts of its own: the other four entries still import no
+  schema library.
+- **The kit's migrations refuse to lose rows by accident.** drizzle-kit changes a
+  column by dropping the table and renaming a copy. In a Durable Object that also
+  deletes the rows of every table that points at it with `ON DELETE CASCADE`. The
+  kit stops such a migration and says what to do.
+- **`drizzle-orm` is an optional peer dependency** (0.44 or later, before 1.0), for
+  those four entries only.
+- **The kit's object notices a rule that changed without a new `rulesRevision`**,
+  which would leave rows on devices that may no longer hold them. On `localhost` it
+  answers every request with a 500 that names the rule; elsewhere it reports it at
+  every start ([how](docs/kit.md#when-you-change-a-rule)).
+  It does the same for a column or table that the Drizzle schema has and no
+  migration made.
+- **A server that is down is like being offline**, for a host that gives the new
+  `HubApp.reachable`; the kit does. A device that says it is online used to send
+  its reads and new writes to the server five seconds after the connection went,
+  so with the server down lists went empty and new writes failed. Now the replica
+  keeps answering and taking writes until the server is back
+  ([how](docs/recovery.md)).
+- **`examples/shared/` is gone**, and the examples run on the kit. If your
+  application began as a copy of that folder, see
+  [what became of each file](docs/migrating-to-0.3.md#from-a-copy-of-examplesshared).
+  The examples' calls moved from `/api/<kind>/<name>/call` to
+  `/live/<kind>/<name>/call`, beside the object's other addresses.
 - **`settled` has an `outcome`**: `confirmed`, `refused`, `expired`, `kept` or
   `unknown`, instead of `ok`
   ([what each says](docs/writes.md#how-a-write-ends)). A page asked to reload

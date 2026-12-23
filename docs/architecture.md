@@ -4,7 +4,7 @@ How Rowtide is split into entries and pieces, and how a read, a write and a
 sync session move through them. It also draws the line between what
 Rowtide owns and what the host application owns.
 
-## The four entries
+## The entries
 
 | Import | May depend on | Runs in |
 | --- | --- | --- |
@@ -12,6 +12,15 @@ Rowtide owns and what the host application owns.
 | `@rowtide/sync/browser` | core, and SQLite WASM types only | browser tabs and workers |
 | `@rowtide/sync/cloudflare` | core and `cloudflare:workers` | Workers and Durable Objects |
 | `@rowtide/sync/react` | core, types of browser, optional React peer | browser tabs |
+| `@rowtide/sync/drizzle` | core and `drizzle-orm` | Workers and browsers |
+| `@rowtide/sync/drizzle/cloudflare` | core, cloudflare, drizzle and `cloudflare:workers` | Workers and Durable Objects |
+| `@rowtide/sync/drizzle/browser` | core, browser, drizzle and SQLite WASM | browser workers, and tabs that start them |
+| `@rowtide/sync/drizzle/react` | core, browser, react, the other drizzle entries for browsers, React | browser tabs |
+
+The first four are the engine, and know no schema library. The four under `drizzle`
+are [the kit](./kit.md): a host written on the engine, for Drizzle tables. It
+reaches the engine only through its entries, as your code would. `drizzle-orm` is
+an optional peer.
 
 The package's check enforces the import rules on source and emitted
 declarations, including type references and dynamic imports. It doesn't
@@ -19,7 +28,7 @@ check that the React entry's browser imports are types only. Core holds
 the protocol, visibility compiler, schema version and `createReplicaRunner`,
 so the server and the device read the same rules. The browser entry never
 imports SQLite itself: the host's SQLite worker does, through
-`createSqliteLoader`.
+`createSqliteLoader`. With the kit that is `serveSync`.
 
 ## The pieces
 
@@ -103,8 +112,8 @@ A watched query runs again when a change can matter to its answer:
   statement compared them to. Say it only for `column = value` and
   `column IN (values)` joined by `AND`; leave the table out for anything else,
   and any change to it runs the query again. A table's entry has one filter per
-  statement, and a row that fits one of them counts. The examples take it from
-  the SQL that Drizzle writes ([tracking.ts](../examples/shared/tracking.ts)).
+  statement, and a row that fits one of them counts. The kit takes it from
+  the SQL that Drizzle writes ([tracking.ts](../src/drizzle/tracking.ts)).
 
 The holder's side comes from the replica itself
 ([row-changes.ts](../src/browser/row-changes.ts)). SQLite tells of each row
@@ -192,6 +201,11 @@ A replica's phase is one of `waiting`, `connecting`, `catching-up`,
 `schema-mismatch`, `too-large`, `reload`, `signed-out`.
 
 ## Host and Rowtide
+
+"Rowtide" here is the engine. With [the kit](./kit.md#who-brings-what), the kit is most
+of the host: what stays yours is signing people in and checking their tokens,
+`roleOf`, the checks inside each method, and the tables, rules and methods
+themselves.
 
 | The host owns | Rowtide owns |
 | --- | --- |

@@ -15,6 +15,10 @@ query on the server spans them, and that grow without end.
 
 ## Say what the parts are
 
+These rules are made with the kit's `defineSync`. In
+[`defineObject`](kit.md#parts-of-a-large-object), `scopes` takes the same, and
+`needs` gets arguments that are checked and typed.
+
 <!-- excerpt: examples/excerpts/worker/scopes.ts#define -->
 ```ts
 import { and, eq, gte, inArray, isNull, lt } from "drizzle-orm";
@@ -72,6 +76,7 @@ The names of the scopes of each table are part of the
 [schema version](schema-and-migrations.md#the-schema-version): adding or
 removing one replaces every replica. Changing a condition isn't; change
 `rulesRevision` with it, as for [a rule](schema-and-migrations.md#changing-a-rule).
+The kit's [rule check](kit.md#when-you-change-a-rule) doesn't notice such a change.
 
 ## Say what each method needs
 
@@ -138,7 +143,8 @@ function Project({ replica, id }: { replica: ReplicaReader | null; id: string })
 
 `useScope` fetches the part when the component mounts, unless the device has it,
 and lets it go when it unmounts. Several components and tabs may use the same
-part; it is fetched once. Outside React it is `ReplicaHandle.holdScope`.
+part; it is fetched once. Outside React it is `ReplicaHandle.holdScope`. The kit's
+client has a `useScope` too, and its `useQuery` asks the server until the part is here.
 
 **A part stays for seven days after its last use** (`HubApp.scopeMs`), so that
 coming back shows it at once and offline. Then it goes, with the rows that no

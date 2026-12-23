@@ -25,13 +25,15 @@ pnpm test
 pnpm verify:examples
 ```
 
-- `check` type-checks the three TypeScript projects and the import
-  boundaries between the entries ([the table](README.md)).
+- `check` type-checks the TypeScript projects, one for each place the code runs
+  in, and the import boundaries between the entries
+  ([the table](README.md#the-entries)). It also compiles
+  [test/types/](test/types/kit.ts): what the kit's types let through and what they don't.
 - `test` runs the package's tests in Node: the replica, the hub, links,
-  holder and tabs over fakes, and the React bindings.
+  holder and tabs over fakes, the React bindings, and the kit.
 - `verify:examples` packs the tarball, installs it in a copy of
-  [examples/](examples/README.md) outside the repository, builds both
-  examples and runs them against local Durable Objects, in Chromium unless
+  [examples/](examples/README.md) outside the repository, builds them
+  and runs them against local Durable Objects, in Chromium unless
   `--browser webkit`, `firefox` or `all` says otherwise.
 
 Four more, for a change that touches what they cover:
@@ -133,7 +135,7 @@ works without an account too ([test/live/](test/live/README.md)).
 
 Every `ts` and `tsx` block in the README and `docs/` is a region of a file
 that is type-checked: one under [examples/excerpts/](examples/excerpts/), or
-an example itself. Change the file, not the block:
+an example itself, whole or in part. Change the file, not the block:
 
 ```sh
 pnpm excerpts
@@ -149,7 +151,9 @@ pnpm excerpts:types
   `verify:examples` checks them again against the packed tarball.
 
 The line before a block names its region
-(`<!-- excerpt: examples/excerpts/worker/writes.ts#receipt -->`).
+(`<!-- excerpt: examples/excerpts/worker/writes.ts#receipt -->`), or a whole file
+(`<!-- excerpt: examples/notes/worker.ts -->`). Code of the kit under `src/` isn't
+shown in guides: write a file in `examples/excerpts/` that uses it.
 [scripts/excerpts.mjs](scripts/excerpts.mjs) says how regions are marked and
 how to hide lines that must compile but aren't shown.
 
@@ -159,7 +163,8 @@ how to hide lines that must compile but aren't shown.
   caller sees, not how the code is laid out.
 - An entry in [CHANGELOG.md](CHANGELOG.md) when a caller can notice it.
 - The guide in [docs/](docs/) updated when behaviour changes.
-- No new runtime dependency without discussion. `core` has none.
+- No new runtime dependency without discussion. `core` has none. Only files
+  under `src/drizzle/` may import `drizzle-orm`.
 - The wire protocol, the replica's file format and the server's tables
   are compatibility surfaces ([limitations](docs/limitations.md)). A change
   to one says how old devices and old servers meet it.

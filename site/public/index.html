@@ -70,16 +70,14 @@
   <section class="step" id="rule">
     <div class="stay"><div class="wrap"><div class="text">
       <h2>One rule decides who gets what</h2>
-      <!-- From examples/workspace/definition.ts. -->
-      <pre tabindex="0" role="region" aria-label="The visibility rule for documents"><code>documents: visibility(documents, {
-  roles: {
-    <b class="owner">owner</b>: { rows: all },
-    <b class="member">member</b>: {
-      rows: () =&gt; eq(documents.shared, true),
-      columns: ["id", "title", "shared"],
-    },
+      <!-- From examples/workspace/workspace.ts. -->
+      <pre tabindex="0" role="region" aria-label="The visibility rule for documents"><code>documents: {
+  <b class="owner">owner</b>: all,
+  <b class="member">member</b>: {
+    rows: () =&gt; eq(documents.shared, true),
+    columns: ["id", "title", "shared"],
   },
-}),</code></pre>
+},</code></pre>
       <p>Private rows and the note column never reach the member’s browser.</p>
       <div class="actions">
         <button class="button" id="share" type="button">Share the hiring plan</button>
@@ -101,36 +99,35 @@
     <section class="light">
       <div class="wrap">
         <h2>Your method runs in the browser, then on the server</h2>
-        <!-- Shortened from examples/notes/definition.ts. -->
+        <!-- From examples/notes/notes.ts and worker.ts. -->
         <div class="runs">
           <div class="run">
             <h3>In the browser, at once</h3>
-            <pre tabindex="0" role="region" aria-label="The method in the browser"><code>add: {
-  type: "mutation",
+            <pre tabindex="0" role="region" aria-label="The method in the browser"><code>add: mutation({
   <b class="member">instant: true,</b>
-  run: (ctx, args) =&gt; {
-    const id = text(args, "id", 40);
-    const body = text(args, "body", 500);
-    <span class="skipped">moderate(ctx, body);</span>
-    ctx.db.insert(notes).values({ … }).run();
-    return id;
-  },
-},</code></pre>
+  args: { id, body },
+  run: ({ db, caller, now }, note) =&gt;
+    void db.insert(table).values({
+      ...note,
+      author: caller.userId,
+      createdAt: now,
+    }).run(),
+}),</code></pre>
             <p>The write lands in SQLite and the page updates without a request.</p>
           </div>
           <div class="run">
             <h3>On the server, for good</h3>
-            <pre tabindex="0" role="region" aria-label="The check only the server runs"><code>function moderate(ctx: Ctx, body: string) {
-  if (<b class="owner">ctx.onServer</b> &amp;&amp; /\bspam\b/i.test(body))
+            <pre tabindex="0" role="region" aria-label="The check only the server runs"><code><b class="owner">guard</b>(_ctx, { args }) {
+  if (/\bspam\b/i.test(JSON.stringify(args)))
     throw new Refusal(
       "invalid_args",
       "The board doesn't take that word.",
     );
-}</code></pre>
-            <p>The same method runs in one transaction. If it refuses, the replica undoes the write.</p>
+},</code></pre>
+            <p>The same method runs in one transaction, after your guard. If either refuses, the replica undoes the write.</p>
           </div>
         </div>
-        <p class="more"><a href="https://github.com/Mathe-S/rowtide/blob/main/examples/notes/definition.ts">Read the whole notes example</a></p>
+        <p class="more"><a href="https://github.com/Mathe-S/rowtide/blob/main/examples/notes/notes.ts">Read the whole notes example</a></p>
       </div>
     </section>
 
@@ -142,8 +139,8 @@
           <tbody>
             <tr><td>Sign-in, and the check on every token</td><td>Filters rows by the role you derive</td></tr>
             <tr><td>Your schema and migrations</td><td>Keeps the change log and sends snapshots</td></tr>
-            <tr><td>Your methods and their transactions</td><td>Keeps receipts, so a retry runs once</td></tr>
-            <tr><td>Your Durable Object and routes</td><td>Delivers changes to every open socket</td></tr>
+            <tr><td>Your methods</td><td>Runs each in a transaction, and a retry only once</td></tr>
+            <tr><td>Your Worker’s other routes</td><td>Is the Durable Object, and delivers changes to every open socket</td></tr>
           </tbody>
         </table>
       </div>
@@ -163,9 +160,9 @@
 
   <section class="install">
     <div class="wrap">
-      <h2>Install the 0.2 beta</h2>
+      <h2>Install the 0.3 beta</h2>
       <div class="command">
-        <code id="command" tabindex="0">pnpm add @rowtide/sync @sqlite.org/sqlite-wasm@3.54.1-build1</code>
+        <code id="command" tabindex="0">pnpm add @rowtide/sync@next drizzle-orm react react-dom</code>
         <button class="button" id="copy" type="button">Copy command</button>
         <span class="heard" id="copied" role="status"></span>
       </div>

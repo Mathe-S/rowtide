@@ -27,13 +27,10 @@ for (const [, file] of html.matchAll(/github\.com\/Mathe-S\/rowtide\/(?:blob|tre
 
 // Layout and comments aside, the code on the page is the examples' code.
 const bare = (code) => code.replace(/^\s*\/\/.*$/gm, "").replace(/\s+/g, "").replace(/,(?=[)}\]])/g, "");
-const examples = bare(read("examples/workspace/definition.ts")) + bare(read("examples/notes/definition.ts"));
-const [rule, add, moderate] = [...html.matchAll(/<pre[^>]*><code>(.*?)<\/code><\/pre>/gs)].map((block) => decoded(block[1]));
-assert.ok(examples.includes(bare(rule).replace(/,$/, "")), "The visibility rule differs from examples/workspace");
-assert.ok(examples.includes(bare(moderate)), "moderate() differs from examples/notes");
-for (const line of add.split("\n").filter((one) => !one.includes("…"))) {
-  assert.ok(examples.includes(bare(line).replace(/,$/, "")), "This line isn't in examples/notes: " + line);
-}
+const examples = ["workspace/workspace.ts", "notes/notes.ts", "notes/worker.ts"].map((file) => bare(read("examples/" + file))).join("");
+const blocks = [...html.matchAll(/<pre[^>]*><code>(.*?)<\/code><\/pre>/gs)].map((block) => decoded(block[1]));
+assert.equal(blocks.length, 3);
+for (const block of blocks) assert.ok(examples.includes(bare(block).replace(/,$/, "")), "This isn't in the examples: " + block);
 console.log("The page's command, version, links and code match the repository.");
 
 // The page.

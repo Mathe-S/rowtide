@@ -19,8 +19,8 @@ Rowtide is in beta. This is what stands between it and 1.0, in order.
    - named scopes, so an object can hold more than a device takes: the
      server decides which rows each one holds;
    - row filters for live queries, and an adapter for TanStack DB;
-   - a server and browser kit for Drizzle, so a host writes its tables,
-     rules and methods and little else;
+   - [a server and browser kit](docs/kit.md) for Drizzle, so a host writes its
+     tables, rules and methods and little else: 0.3.0-alpha.1;
    - an inspector, and a public demo.
 
 ## What 1.0 needs

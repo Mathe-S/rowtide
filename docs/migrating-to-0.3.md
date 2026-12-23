@@ -65,6 +65,29 @@ are sure of it.
    rules you give `SocketSync`, and pass `scopes` and `needs` to
    `createReplicaRunner`. A page of 0.2 can't read an object with scopes: it
    is asked to reload for the new schema version.
+11. **Optional: [the kit](kit.md)**, four new entries for Drizzle tables. A host with
+   its own object needn't move to it.
+
+### From a copy of `examples/shared/`
+
+That folder is gone, and [the kit](kit.md) does its job. If your application began
+as a copy of it, you can keep the copy, with the changes above, or replace it:
+
+| The copy | The kit |
+| --- | --- |
+| `define.ts`, `tokens.ts`, `protocol.ts`, `device.ts`, `tracking.ts` | `@rowtide/sync/drizzle`. `defineObject` has shorter forms; `defineSync` and `visibility` are still there. |
+| `sync-object.ts`, `worker.ts`, `auth.ts` | `syncObject`, `syncWorker` or `routeSync`, `signedTokens` |
+| `browser/hub.ts`, `holder.ts`, `tab.ts`, `names.ts`, `wire.ts` | `serveSync`, in one worker file |
+| `browser/react.tsx`, `session.ts` | `createClient` and your own `getToken` |
+| `browser/shell.tsx` | nothing: it was the examples' page |
+
+- Give `createClient` the same `app` you gave `appNames`. The files and locks then
+  have the names they had, and saved replicas stay.
+- Migrations that ran are remembered in the same table, `_migrations`. Keep their
+  tags.
+- The socket's subprotocol is another, and `/api/<kind>/<name>/call` is now
+  `/live/<kind>/<name>/call`. A page of the old build that is still open can't
+  connect to the new object until it is reloaded, and nothing tells it to.
 
 ## Names
 
