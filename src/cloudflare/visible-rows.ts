@@ -130,7 +130,7 @@ function select<Sql>(
   rule: TableRule<Sql, unknown, unknown>,
   columns: readonly string[],
   where: Sql[],
-  among?: { ids: readonly string[]; key: string | null },
+  among?: Asked | null,
   masked?: ReadonlyMap<string, Sql>,
 ): Sql {
   const table = quote(rule.name);
@@ -149,33 +149,56 @@ function select<Sql>(
   return sql`SELECT ${list} FROM ${raw(table)}${filter} ORDER BY ${raw(order)}`;
 }
 
-/** By rule, whether its key is one INTEGER or TEXT column. */
-const plainKeys = new WeakMap<object, boolean>();
+/** What a rule's column can hold: `plain` when it is an INTEGER or TEXT one, `text` when a number in it becomes text. */
+type KeyColumn = { plain: boolean; text: boolean; nullable: boolean };
+/** By rule, its columns looked at. */
+const keyColumns = new WeakMap<object, Map<string, KeyColumn>>();
 
-/** The start of a condition on the key's own columns for rows with these IDs, up to their JSON, or null when only the row ID can tell. */
-function keyAmong(storage: SqlStorage, rule: { name: string; key: readonly string[] }, ids: readonly string[]): string | null {
-  const { name, key } = rule;
-  const columns = key.map((column) => `${quote(name)}.${quote(column)}`);
-  if (key.length === 1) {
-    // An ID is text; an INTEGER or TEXT column compares it as its own values, another might not.
-    let plain = plainKeys.get(rule);
-    if (plain === undefined) {
-      const [column] = storage.exec<{ type: string }>("SELECT type FROM pragma_table_info(?) WHERE name = ?", name, key[0]!).toArray();
-      plain = column !== undefined && /INT|CHAR|CLOB|TEXT/i.test(column.type);
-      plainKeys.set(rule, plain);
-    }
-    return plain ? `${columns[0]} IN (SELECT value FROM json_each(` : null;
+function keyColumn(storage: SqlStorage, rule: { name: string }, name: string): KeyColumn {
+  let known = keyColumns.get(rule);
+  if (!known) keyColumns.set(rule, (known = new Map()));
+  let column = known.get(name);
+  if (!column) {
+    const [{ type, required } = { type: "", required: 0 }] = storage
+      .exec<{ type: string; required: number }>('SELECT type, "notnull" AS required FROM pragma_table_info(?) WHERE name = ?', rule.name, name)
+      .toArray();
+    column = { plain: /INT|CHAR|CLOB|TEXT/i.test(type), text: !/INT/i.test(type) && /CHAR|CLOB|TEXT/i.test(type), nullable: !required };
+    known.set(name, column);
   }
-  // Null equals nothing, and a fraction may not survive its JSON.
-  const whole = ids.every((id) => {
-    try {
-      const parts: unknown = JSON.parse(id);
-      return Array.isArray(parts) && parts.length === key.length && parts.every((part) => typeof part === "string" || Number.isSafeInteger(part));
-    } catch {
-      return false;
-    }
+  return column;
+}
+
+/** Row IDs to read the rows of, and the start of a condition on the key's own columns for them, up to their JSON, or null when only the row ID can tell. */
+type Asked = { ids: readonly string[]; key: string | null };
+
+/** Of these IDs, which a device may have made up, those that can be a row's: one that can't be costs no reading, and doesn't keep the others from the key's index. */
+function keyAmong(storage: SqlStorage, rule: { name: string; key: readonly string[] }, ids: readonly string[]): Asked {
+  const { name, key } = rule;
+  const columns = key.map((column) => keyColumn(storage, rule, column));
+  const names = key.map((column) => `${quote(name)}.${quote(column)}`);
+  // SQLite compares such a column with an ID given as text by the column's own values, so its index is used.
+  if (key.length === 1) return { ids, key: columns[0]!.plain ? `${names[0]} IN (SELECT value FROM json_each(` : null };
+  let sure = key.length;
+  const possible = ids.filter((id) => {
+    const parts = keyParts(id);
+    if (parts?.length !== key.length) return false;
+    if (!parts.every((part, at) => typeof part === "string" || (typeof part === "number" && !columns[at]!.text) || (part === null && columns[at]!.nullable))) return false;
+    // Null equals nothing, and a fraction may not survive its JSON: the key is looked up by the columns before one.
+    const unsure = parts.findIndex((part) => typeof part !== "string" && !Number.isSafeInteger(part));
+    if (unsure !== -1) sure = Math.min(sure, unsure);
+    return true;
   });
-  return whole ? `(${columns.join(", ")}) IN (SELECT ${key.map((_, at) => `json_extract(value, '$[${at}]')`).join(", ")} FROM json_each(` : null;
+  const first = names.slice(0, sure);
+  return { ids: possible, key: sure ? `(${first.join(", ")}) IN (SELECT ${first.map((_, at) => `json_extract(value, '$[${at}]')`).join(", ")} FROM json_each(` : null };
+}
+
+function keyParts(id: string): unknown[] | null {
+  try {
+    const parts: unknown = JSON.parse(id);
+    return Array.isArray(parts) ? parts : null;
+  } catch {
+    return null;
+  }
 }
 
 function toJson(value: unknown, table: string): Json {
@@ -198,8 +221,8 @@ export function visibleRows<Sql, Db extends AnyDb<Sql>>(
   const rule = ruleOf(rules, table);
   const { version } = syncState(storage);
   const visible = caller ? conditions(build, rule, caller, db) : null;
-  if (!visible || options.ids?.length === 0) return { table, version, columns: visible ? [...visible.columns] : [], ids: [], rows: [] };
-  const among = options.ids && { ids: options.ids, key: keyAmong(storage, rule, options.ids) };
+  const among = visible && options.ids && keyAmong(storage, rule, options.ids);
+  if (!visible || among?.ids.length === 0) return { table, version, columns: visible ? [...visible.columns] : [], ids: [], rows: [] };
   const found = db.values<unknown[]>(select(build, rule, visible.columns, visible.where, among, visible.masked));
   return {
     table,
