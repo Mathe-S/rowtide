@@ -129,15 +129,16 @@ A rule names, per role:
 - `scoped`: the role holds only rows whose scope column is the caller's,
   whatever `rows` says.
 - `masked`: sent columns that are sent as an expression instead of their
-  value.
+  value. It may read another table; name that one in `dependsOn`
+  ([what it costs](#masks-that-read-another-table)).
 
 and, for the whole table:
 
 - `scope`: the column that says whose a row is, and which caller ID it holds
   (`"userId"` or `"identity"`).
 - `dependsOn`: tables whose writes change which rows of this table a caller
-  sees. Wrap one in `own()` when its writes change visibility only for the
-  people its written rows belong to; that table needs a rule with a `scope`.
+  sees, or what a mask makes of them. Wrap one in `own()` when its writes
+  change visibility only for the people its written rows belong to; that table needs a rule with a `scope`.
 - `history`: a condition for rows kept out of every role's replicas.
 
 A role a rule doesn't name holds nothing of the table.
@@ -176,6 +177,20 @@ One commit that adds a shared document, a task and its assignment reaches
 three replicas as three sets of rows: the owner gets all three, the assignee
 gets all three, and another member gets only the document. No member gets the
 owner's note ([the check](../examples/verify/workspace.mjs)).
+
+### Masks that read another table
+
+The change log knows which rows were written, not which values a mask now
+gives. So when a table that a mask reads is written, each device with that mask
+fetches again all the rows it may hold of the masked table: a commit there
+costs about what opening the table does. SQLite tells Rowtide which tables a mask
+reads, and a mask over the row's own columns costs nothing more.
+
+- **`own()` holds for masks too.** Use it only when a write to someone else's
+  row can't change what the mask gives.
+- **Give the other table a rule.** For one with `notSent` nothing says
+  whether it was written while a device was away, so every connection fetches
+  the rows again. A rule without roles (`roles: {}`) sends nothing and is logged.
 
 ### When a rule is applied again
 

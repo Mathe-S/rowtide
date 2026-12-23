@@ -63,6 +63,42 @@ export function seesWholeTable(rule: TableRule<unknown, unknown, unknown>, role:
   return entry !== undefined && entry.rows === all && !entry.scoped && entry.masked.size === 0 && !rule.history;
 }
 
+/** By a role's masks, the tables they read besides the row itself, in lower case; null when that can't be told. */
+const maskTables = new WeakMap<object, ReadonlySet<string> | null>();
+
+/**
+ * Whether a mask of the role reads one of `tables`, so that a write there may
+ * change what is sent of rows that weren't written. SQLite says which tables
+ * the masks' own SQL opens; when it can't, the answer is yes.
+ */
+export function masksRead<Sql, Db extends AnyDb<Sql>>(
+  { db, sql: storage, build: { sql, raw, join } }: SyncSource<Sql, Db>,
+  rule: TableRule<Sql, unknown, unknown>,
+  role: string,
+  tables: readonly string[],
+): boolean {
+  const masked = rule.roles.get(role)?.masked;
+  if (!masked?.size || !tables.length) return false;
+  let read = maskTables.get(masked);
+  if (read === undefined) {
+    try {
+      const pages = new Map(storage.exec<{ rootpage: number; tbl_name: string }>("SELECT rootpage, tbl_name FROM sqlite_master WHERE rootpage > 0").toArray().map((row) => [row.rootpage, row.tbl_name.toLowerCase()]));
+      const steps = db.values<[addr: number, opcode: string, p1: number, p2: number]>(sql`EXPLAIN SELECT ${join([...masked.values()], raw(", "))} FROM ${raw(quote(rule.name))}`);
+      // A table or an index of it, named by the page it starts at.
+      const opened = steps.filter(([, opcode]) => opcode === "OpenRead" || opcode === "ReopenIdx").map(([, , , page]) => pages.get(page));
+      // The rows themselves are read once: a second time is a mask that looks at others of them.
+      const own = opened.indexOf(rule.name.toLowerCase());
+      // A virtual table (full-text search) is opened another way, and doesn't say its name.
+      if (own < 0 || opened.includes(undefined) || steps.some(([, opcode]) => opcode === "VOpen")) throw new Error("Not a plan this can read");
+      read = new Set(opened.filter((_, at) => at !== own) as string[]);
+    } catch {
+      read = null;
+    }
+    maskTables.set(masked, read);
+  }
+  return read === null || tables.some((table) => read!.has(table.toLowerCase()));
+}
+
 /** The WHERE conditions for the caller, or null when their role may hold none of the table. */
 function conditions<Sql, Db>(
   { sql, raw }: SqlBuilder<Sql>,
@@ -174,17 +210,24 @@ export function visibleRows<Sql, Db extends AnyDb<Sql>>(
   };
 }
 
-/** The caller's visible row IDs of `table` with each row's version (`VisibleIds`). */
+/**
+ * The caller's visible row IDs of `table` with each row's version
+ * (`VisibleIds`). `again`: what the device holds of these rows may be old
+ * though they weren't written (`masksRead`). Their version is then past the
+ * object's own, which has every device ask for them.
+ */
 export function visibleIds<Sql, Db extends AnyDb<Sql>>(
   { db, sql: storage, rules, build }: SyncSource<Sql, Db>,
   caller: SyncCaller | null,
   table: string,
+  { again }: { again?: boolean } = {},
 ): VisibleIds {
   const rule = ruleOf(rules, table);
   const { version, pruned } = syncState(storage);
   const visible = caller ? conditions(build, rule, caller, db) : null;
   if (!visible) return { table, version, pruned, rows: [] };
   const ids = db.values<[unknown]>(select(build, rule, [], visible.where)).map((row) => String(row[0]));
+  if (again) return { table, version, pruned, rows: ids.map((id) => [id, version + 1]) };
   const logged = loggedVersions(storage, rule.name);
   return { table, version, pruned, rows: ids.map((id) => [id, Math.max(logged.get(id) ?? pruned, pruned)]) };
 }
