@@ -484,7 +484,7 @@ export const MUTANTS = [
   {
     name: "a reopened replica isn't told of",
     file: "src/browser/object-link.ts",
-    from: "if (reopened && !toldOfRows && opened.version !== null)",
+    from: "if (!toldOfRows && opened.version !== null)",
     to: "if (false)",
     caught: ["shown"],
     seed: 1949,

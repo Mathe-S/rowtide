@@ -1127,7 +1127,6 @@ export class ObjectLink<Caller> {
       this.#saves = opened.saved !== false;
       if (opened.lastCaller) this.#host.remembered?.(opened.lastCaller);
       this.#remember();
-      const reopened = this.#opened;
       this.#opened = true;
       this.#writes.limitsChanged();
       this.#takeUp(opened);
@@ -1139,11 +1138,12 @@ export class ObjectLink<Caller> {
       let toldOfRows = false;
       this.#status = { ...this.#status, version: opened.version };
       const sayVersion = () => {
-        if (this.#handedOff || this.#replica?.id !== opened.id) return;
-        // The holder before may have gone between a commit and its answer, and what it saved isn't told by the version.
-        if (reopened && !toldOfRows && opened.version !== null) this.#host.notify({ t: "changed", object: this.key, tables: opened.tables ?? [], version: null, notice: [] });
+        if (this.#replica?.id !== opened.id) return;
+        // The holder or the hub before may have gone between a commit and its notice, and what was saved isn't told by the version.
+        // Also while the replica reads as stalled: whoever asks then is told so, and asks again after it.
+        if (!toldOfRows && opened.version !== null) this.#host.notify({ t: "changed", object: this.key, tables: opened.tables ?? [], version: null, notice: [] });
         toldOfRows = true;
-        if (said) return;
+        if (this.#handedOff || said) return;
         said = true;
         this.#host.notify({ t: "status", object: this.key, status: this.#status });
       };

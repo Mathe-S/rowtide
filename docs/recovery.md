@@ -210,7 +210,8 @@ undone.
 Where the hub runs in a shared worker, a worker the browser restarts asks
 every tab to introduce itself again, and tabs resend the writes they made. A
 crashed shared worker is noticed through the Web Lock it held: if no new hub
-speaks up within a second, the tabs start one and resend the same way.
+speaks up within a second, the tabs start one and resend the same way. What
+the hub before may have saved and not told is read again then.
 
 ### Storage refused or evicted
 
