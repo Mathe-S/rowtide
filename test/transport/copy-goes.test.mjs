@@ -179,3 +179,42 @@ describe("a hub that dies between a commit and its notice", () => {
       expect(shown).toEqual(now);
     }, 15_000);
 });
+
+describe("a hub that restarts", () => {
+  it("doesn't leave a tab counting writes that are gone", async () => {
+    // Memory copies (a private window): the write lives in the hub and the holder alone.
+    const real = new QueuedLocks();
+    const living = (options) => {
+      const id = crypto.randomUUID();
+      void real.request(`${TAB_LOCK_PREFIX}${id}`, () => new Promise(() => undefined));
+      return f.tab(PERSON, { id, ...options });
+    };
+    f.hub.close();
+    f.hub = testHub(f.server, { locks: real });
+    const hosting = living({ viewAs: true });
+    f.hold(hosting);
+    hosting.open();
+    const sync = tabSync(() => f.hub, f.ports, { locks: real });
+    const copy = sync.open({ ...boardSpec(), instant: runner.instant });
+    await until(() => expect(copy.status.phase).toBe("current"));
+    f.board.holdMutations = true;
+    expect((await hosting.write("cards.setBody", { id: "a", body: "x" })).local).toBe(true);
+    await until(() => expect(sync.state.pendingWrites).toBe(1));
+    const phases = [];
+    copy.subscribe(({ phase }) => phases.push(phase));
+    // That tab closes, and the shared worker with it.
+    for (const port of f.ports.splice(0)) port.close();
+    f.hub.close();
+    f.disk.files.release();
+    f.hub = testHub(f.server, { locks: real });
+    const next = living({ viewAs: true });
+    f.hold(next);
+    next.open();
+    await until(() => expect([phases[0], phases.at(-1)]).toEqual(["waiting", "current"]), 6_000);
+    await pause(300);
+    const [told, waits] = [sync.state.pendingWrites, (await copy.inspect()).link.pending];
+    await sync.stop();
+    expect(waits).toEqual([]);
+    expect(told).toBe(0);
+  }, 15_000);
+});

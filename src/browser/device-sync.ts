@@ -704,7 +704,19 @@ class TabSync implements DeviceSync {
       viewAs: this.#options.viewAs,
       wipes: this.#app.signOuts.signOutRecord(),
     });
-    for (const entry of this.#entries.values()) this.#send({ t: "open", object: entry.spec });
+    for (const entry of this.#entries.values()) {
+      this.#send({ t: "open", object: entry.spec });
+      // A new hub says only what it has.
+      entry.writes = { pending: 0, lost: false };
+      this.#setLate(entry, NO_LATE);
+    }
+    this.#update();
+  }
+
+  #setLate(entry: Entry, outcomes: readonly LateOutcome[]) {
+    if (entry.late === outcomes) return;
+    entry.late = outcomes;
+    for (const listener of [...entry.lateListeners]) listener(outcomes);
   }
 
   #attach(port: MessagePort, generation: string) {
@@ -807,8 +819,7 @@ class TabSync implements DeviceSync {
       case "late": {
         const entry = this.#entries.get(message.object);
         if (!entry) return;
-        entry.late = message.outcomes.length ? message.outcomes : NO_LATE;
-        for (const listener of [...entry.lateListeners]) listener(entry.late);
+        this.#setLate(entry, message.outcomes.length ? message.outcomes : NO_LATE);
         return;
       }
       case "reload":
