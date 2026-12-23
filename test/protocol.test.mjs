@@ -14,6 +14,11 @@ describe("v1 requests", () => {
     expect(parseSyncClientMessage({ ...rows, ids: Array(5000).fill(id) }).ids).toEqual([id]);
   });
 
+  it("takes any table's name, and every ID a list may name", () => {
+    const message = { t: "rows", table: "order lines", ids: ["", "x".repeat(1_001)] };
+    expect(parseSyncClientMessage(message)).toEqual(message);
+  });
+
   it.each([0, 1, 2, Number.MAX_SAFE_INTEGER])("leaves protocol %i for negotiation by the server", (protocol) => {
     const message = { ...sync, protocol, version: 0 };
     expect(parseSyncClientMessage(message)).toEqual(message);
@@ -25,9 +30,9 @@ describe("v1 requests", () => {
     [{ ...sync, schema: "v".repeat(201) }, "bad schema"],
     [{ ...sync, version: undefined }, "bad version"],
     [{ ...sync, version: Number.MAX_SAFE_INTEGER + 1 }, "bad version"],
-    [{ ...rows, table: "_changes" }, "bad table"],
+    [{ ...rows, table: 3 }, "bad table"],
     [{ ...rows, ids: Array(5001).fill("a") }, "bad ids"],
-    [{ ...rows, ids: ["x".repeat(1001)] }, "bad ids"],
+    [{ ...rows, ids: ["a", 1] }, "bad ids"],
     [{ t: "mut" }, "not a sync message"],
   ])("preserves refusal %#", (input, message) => {
     expect(() => parseSyncClientMessage(input)).toThrow(new Error(message));

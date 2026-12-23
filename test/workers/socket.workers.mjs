@@ -965,6 +965,15 @@ describe("rows", () => {
     expect(await reader.next("error")).toEqual({ t: "error", error: { code: "invalid_args" } });
   });
 
+  it("bring every row a list named, however long its ID", async () => {
+    const id = "x".repeat(1_001);
+    await mutate("cards.add", { id: "short", body: "x", owner: READER });
+    await object.inObject((state) => state.storage.sql.exec("UPDATE cards SET id = ? WHERE id = 'short'", id));
+    const reader = await synced(READER, "reader");
+    reader.send({ t: "rows", table: "cards", ids: [id] });
+    expect((await reader.next("delta")).tables[0].upsert.ids).toEqual([id]);
+  });
+
   it("are ignored once the socket stopped being synced: the device hears why, and asks again after", async () => {
     const reader = await synced(READER, "reader");
     await object.setMember(READER, "editor");

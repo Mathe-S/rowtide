@@ -81,8 +81,6 @@ export type ReplicaCheck = { version: number; tables: ({ table: string; columns:
 
 /** Row IDs a single `rows` message may ask for. */
 export const MAX_SYNC_ROW_IDS = 5_000;
-const MAX_ROW_ID_LENGTH = 1_000;
-const TABLE_NAME = /^[A-Za-z][\w]{0,99}$/;
 const SCHEMA_VERSION = /^[\w.:-]{1,200}$/;
 
 const isVersion = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -104,9 +102,11 @@ export function parseSyncClientMessage(message: Record<string, unknown>): SyncCl
     }
     case "rows": {
       const { table, ids } = message;
-      if (typeof table !== "string" || !TABLE_NAME.test(table)) throw new Error("bad table");
+      // Any name: a table without a rule is refused when it is looked up.
+      if (typeof table !== "string") throw new Error("bad table");
       if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_SYNC_ROW_IDS) throw new Error("bad ids");
-      if (!ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= MAX_ROW_ID_LENGTH)) throw new Error("bad ids");
+      // However long: an ID the object lists and won't be asked for would keep its device asking for ever.
+      if (!ids.every((id) => typeof id === "string")) throw new Error("bad ids");
       return { t: "rows", table, ids: [...new Set(ids as string[])] };
     }
     case "check":
