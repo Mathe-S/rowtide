@@ -2,6 +2,7 @@ import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { replicaPath, memoryFiles, personFolder, savedOrMemoryFiles, type ReplicaFiles, type ReplicaLocation } from "./replica-files.js";
 import { createReplica, rebuildReplica, Replica, objectKey, readHeader, upgradeReplica, type ReplicaHeader, type ReplicaMigrations, type ReplicaObject } from "./replica.js";
 import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
+import { setHostRules } from "./undo-log.js";
 import type { ReplicaWrite } from "../core/index.js";
 import type { Clock } from "../core/index.js";
 
@@ -232,6 +233,7 @@ export class ReplicaStore {
       const old = db;
       try {
         old.exec(foreignKeysOff);
+        setHostRules(this.#sqlite3, old, true);
         rebuildReplica(this.#sqlite3, old, made, input.migrations, () => carry(old));
         created = true;
       } catch (error) {
@@ -268,6 +270,7 @@ export class ReplicaStore {
       opened.exec(foreignKeysOff);
       // A row an instant write replaces (`INSERT OR REPLACE`) fires its delete trigger too, so undo can put it back (undo-log.ts).
       opened.exec("PRAGMA recursive_triggers = ON");
+      setHostRules(this.#sqlite3, opened, false);
       replica = new Replica(this.#sqlite3, opened, {
         path,
         header: readHeader(opened)!,

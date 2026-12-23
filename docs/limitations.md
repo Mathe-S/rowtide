@@ -94,6 +94,15 @@ methods must be right then, or refuse
 - A write outside a device's parts still sends the row's ID to the devices of
   every role that may see it.
 
+## Your schema on a device
+
+[Triggers and CHECKs](./schema-and-migrations.md#triggers-and-checks)
+says how each works there.
+
+- Your triggers run with instant writes only, not over the server's rows.
+- A CHECK over a column the role isn't sent can keep an instant write from
+  running on the device. It runs on the server then.
+
 ## Local retention
 
 - A replica unused for longer than `unusedMs` is deleted the next time a

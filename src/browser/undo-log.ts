@@ -1,5 +1,6 @@
 import type { Database } from "@sqlite.org/sqlite-wasm";
 import { quote, rowIdSql, userTables, type TableShape } from "./replica-tables.js";
+import type { SqliteCalls } from "./transactions.js";
 
 /**
  * The undo log of instant writes in a replica: how to take back each write still waiting for the
@@ -15,6 +16,8 @@ import { quote, rowIdSql, userTables, type TableShape } from "./replica-tables.j
  * - `_undo_state`: one row naming the write being recorded, or none. The
  *   triggers record only while it names one, so applying snapshots and
  *   deltas records nothing.
+ * - The host's own triggers and CHECKs work in that time alone too
+ *   (`setHostRules`).
  * - Triggers: `AFTER INSERT/UPDATE/DELETE` on every table of the replica, made
  *   with its tables (`installUndoLog`, from `createReplica`). A write to a table
  *   without a rule for the replica's role is refused by the device code
@@ -75,21 +78,50 @@ export function installUndoLog(db: Database, shapeOf: (table: string) => TableSh
   }
 }
 
+/**
+ * Turns the triggers and CHECKs of the host's migrations on or off. In a
+ * replica they are on only while a write runs there. The object's rows have
+ * been through both: a trigger run again over them, or over rows that are
+ * put back, would change what the object sent. And a CHECK may refuse a row
+ * for a column its role isn't sent, which holds a filler.
+ */
+export function setHostRules({ capi }: SqliteCalls, db: Database, on: boolean) {
+  db.checkRc(capi.sqlite3_db_config(db.pointer!, capi.SQLITE_DBCONFIG_ENABLE_TRIGGER, on ? 1 : 0, 0));
+  db.checkRc(capi.sqlite3_exec(db.pointer!, `PRAGMA ignore_check_constraints = ${on ? "OFF" : "ON"}`, 0, 0, 0));
+}
+
 /** A replica's undo log; the replica owns the transaction around each call. */
 export class UndoLog {
+  readonly #sqlite3: SqliteCalls;
   readonly #db: Database;
   readonly #shapeOf: (table: string) => TableShape;
+  /** Whether they are on. */
+  #hostRules = false;
 
-  constructor(db: Database, shapeOf: (table: string) => TableShape) {
+  constructor(sqlite3: SqliteCalls, db: Database, shapeOf: (table: string) => TableShape) {
+    this.#sqlite3 = sqlite3;
     this.#db = db;
     this.#shapeOf = shapeOf;
   }
 
-  /** Runs `write` with its changes recorded under `writeId`. */
+  /** Runs `run` with the host's triggers and CHECKs on. Around several writes, they are turned on and off once. */
+  withHostRules<T>(run: () => T): T {
+    if (this.#hostRules) return run();
+    this.#hostRules = true;
+    try {
+      setHostRules(this.#sqlite3, this.#db, true);
+      return run();
+    } finally {
+      this.#hostRules = false;
+      setHostRules(this.#sqlite3, this.#db, false);
+    }
+  }
+
+  /** Runs `write` with its changes recorded under `writeId`, by the host's rules. */
   record<T>(writeId: string, write: () => T): T {
     this.#db.exec({ sql: "INSERT OR REPLACE INTO _undo_state (id, write_id) VALUES (1, ?)", bind: [writeId] });
     try {
-      return write();
+      return this.withHostRules(write);
     } finally {
       this.#db.exec("DELETE FROM _undo_state");
     }

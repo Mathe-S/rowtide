@@ -417,7 +417,7 @@ export class Replica {
   /** The undo log of instant writes waiting for the object (`undo-log.ts`). */
   get undo(): UndoLog {
     this.#assertOpen();
-    this.#undo ??= new UndoLog(this.db, (table) => this.shape(table));
+    this.#undo ??= new UndoLog(this.#sqlite3, this.db, (table) => this.shape(table));
     return this.#undo;
   }
 

@@ -123,6 +123,25 @@ stays as it was, and is opened again later.
    calls `onReload`; pass it to `startDeviceSync` to ask the person to
    reload. Otherwise the replica tries again after ten minutes.
 
+### Triggers and CHECKs
+
+A replica has everything your migrations make, but the object's rows arrive
+finished: its triggers and CHECKs have been over them.
+
+- **Triggers** of yours run on a device only while an instant write runs
+  there, each time it runs. They don't run when a snapshot or a change from
+  the server is applied, or when a waiting write is undone. What a trigger
+  writes comes from the server as rows, like any other. So a table that only a
+  trigger fills has rows on a device when it has a rule, and otherwise only
+  what waiting writes put there.
+- **CHECKs** hold for an instant write too: one that breaks a CHECK isn't
+  local and goes to the server, which decides. The server's rows aren't
+  checked again. A CHECK over a column the role isn't sent sees that column's
+  filler value ([below](#adding-a-table-or-a-column)), and SQLite looks at it
+  when a write inserts a row or changes a column the CHECK names. Such a write
+  may run on the server only.
+- **Foreign keys** aren't enforced on a device, and don't cascade there.
+
 ## Writes that wait across a deploy
 
 Someone writes on a train, you deploy, and they come back online. Their page

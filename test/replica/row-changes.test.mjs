@@ -277,8 +277,8 @@ describe("a replica's changes", () => {
 
   it("name the tables a trigger reached", async () => {
     const { replica, writes, close } = await open();
-    replica.db.exec("CREATE TRIGGER tags_go AFTER DELETE ON cards BEGIN DELETE FROM card_tags WHERE card_id = OLD.id; END");
-    const { tables, changedRows } = writes.drain(runner, [delta(1, [], ["a"])]);
+    replica.db.exec("CREATE TRIGGER tags_go AFTER UPDATE ON cards BEGIN DELETE FROM card_tags WHERE card_id = OLD.id; END");
+    const { tables, changedRows } = writes.write(runner, setBody("a", "house!"));
     expect(tables.sort()).toEqual(["card_tags", "cards"]);
     expect(changedRows.tables).toEqual({ cards: { owner: ["mia"], id: ["a"] }, card_tags: {} });
     close();
