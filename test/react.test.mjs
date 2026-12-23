@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { replicaReader, useReplicaQuery, useReplicaStatus, useReplicaWrite, useHeldTooLong, useLateOutcomes, useLeaveWarning, useSyncState } from "../src/react/index.ts";
+import { replicaReader, useReplicaQuery, useReplicaStatus, useReplicaWrite, useHeldTooLong, useLateOutcomes, useLeaveWarning, useScope, useSyncState } from "../src/react/index.ts";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -74,6 +74,67 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   vi.useRealTimers();
+});
+
+describe("useScope", () => {
+  /** Parts as a tab hands them out: one state each, told to whoever listens. */
+  const parts = () => {
+    const uses = [];
+    return {
+      uses,
+      holdScope(ref) {
+        const use = { ref, released: 0, listeners: new Set(), state: { ready: false, refused: null } };
+        uses.push(use);
+        return {
+          get state() {
+            return use.state;
+          },
+          subscribe(listener) {
+            use.listeners.add(listener);
+            return () => use.listeners.delete(listener);
+          },
+          release: () => void use.released++,
+        };
+      },
+      tell(use, state) {
+        use.state = state;
+        for (const listener of use.listeners) listener(state);
+      },
+    };
+  };
+
+  it("uses the part while the component is there, and says when it is ready or refused", () => {
+    const replica = parts();
+    render(() => useScope(replica, "project", { id: "p" }));
+    expect(replica.uses.map(({ ref }) => ref)).toEqual([{ scope: "project", args: { id: "p" } }]);
+    expect(last()).toEqual({ ready: false, refused: null });
+    act(() => replica.tell(replica.uses[0], { ready: true, refused: null }));
+    expect(last()).toEqual({ ready: true, refused: null });
+    // New arguments of the same worth are the same part.
+    render(() => useScope(replica, "project", { id: "p" }));
+    expect(replica.uses).toHaveLength(1);
+    act(() => root.render(null));
+    expect(replica.uses[0]).toMatchObject({ released: 1, listeners: new Set() });
+  });
+
+  it("moves to other arguments without a moment of the old part's state", () => {
+    const replica = parts();
+    render(() => useScope(replica, "project", "p"));
+    act(() => replica.tell(replica.uses[0], { ready: true, refused: null }));
+    const before = seen.length;
+    render(() => useScope(replica, "project", "q"));
+    expect(seen.slice(before).every(({ ready }) => !ready)).toBe(true);
+    expect(replica.uses.map(({ ref, released }) => [ref.args, released])).toEqual([["p", 1], ["q", 0]]);
+    act(() => replica.tell(replica.uses[1], { ready: false, refused: "invalid_args" }));
+    expect(last()).toEqual({ ready: false, refused: "invalid_args" });
+  });
+
+  it("waits for a replica, and on the server is still loading", () => {
+    render(() => useScope(null, "project"));
+    expect(last()).toEqual({ ready: false, refused: null });
+    const Show = () => String(useScope(parts(), "project").ready);
+    expect(renderToString(createElement(Show))).toBe("false");
+  });
 });
 
 describe("a replica's reader", () => {

@@ -48,6 +48,14 @@ to 8.
 - **`outcome(id)`** on `ReplicaHandle` asks the server whether a write ran.
   Rowtide asks by itself before it tells of a write that can't be sent again.
   New in the protocol: the message `outcome`.
+- **Scopes: an object too large to hold whole is sent in parts**
+  ([the guide](docs/scopes.md)). The rules name the parts, a page uses one with
+  `useScope` (or `ReplicaHandle.holdScope`), and a query or instant write says
+  which it `needs`. Two more reasons for an answer that isn't local: `not-held`
+  and `unscoped`. A part stays for seven days after its last use
+  (`HubApp.scopeMs`). `follow` and `followed` are no longer refused, and
+  `unfollow` and `unfollowed` are new: let both device messages through.
+  Without `scopes` nothing changes, and no replica is replaced.
 - **`pendingWrites()` and `cancelWrite(id)`** on `ReplicaHandle`.
 - Replica format 4 has three more columns, added to a file of alpha.0 in place.
 - The messages between tabs, hub and holder changed: raise your

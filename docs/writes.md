@@ -197,7 +197,7 @@ A device learns that a write was committed in one of two ways:
 | --- | --- |
 | `{ local: true, value, settled }` | Ran in the replica and was sent, or waits for the socket. |
 | `{ local: true, error }` | Refused by the replica. Nothing was written or sent. |
-| `{ local: false, reason }` | Not run here: `not-ready`, `no-method`, `unruled`, `unavailable`, `lost` or `too-large`. |
+| `{ local: false, reason }` | Not run here: `not-ready`, `no-method`, `unruled`, `not-held` or `unscoped` ([parts](scopes.md#say-what-each-method-needs)), `unavailable`, `lost` or `too-large`. |
 
 `settled` resolves once, with an `outcome`:
 

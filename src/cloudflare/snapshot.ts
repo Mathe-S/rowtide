@@ -29,6 +29,8 @@ import { visiblePage, visibleRows, type SyncSource } from "./visible-rows.js";
  *   is exact.
  *
  * A table the role holds nothing of is listed empty, so the device clears it.
+ * So is one sent in parts: the device asks for its parts on its socket
+ * (`follow`), so an object of many rows opens with those alone.
  */
 type Db<Sql> = { values<T extends unknown[]>(query: Sql): T[] };
 

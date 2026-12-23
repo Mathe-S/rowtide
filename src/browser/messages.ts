@@ -1,4 +1,4 @@
-import type { ReplicaMigrations, ReplicaObject, Json, NotLocalReason, WireError, WriteOutcome } from "../core/index.js";
+import type { ReplicaMigrations, ReplicaObject, Json, NotLocalReason, SyncErrorCode, WireError, WriteOutcome } from "../core/index.js";
 import type { CheckMismatch } from "./replica.js";
 import type { LateOutcome } from "./saved-writes.js";
 
@@ -101,6 +101,14 @@ export type WaitingWrite = {
   sent: boolean;
 };
 
+/**
+ * One part of an object's rows, as a tab that uses it sees it. `ready`: the
+ * replica holds it. `refused`: the object doesn't give it, and why:
+ * `invalid_args` for a scope or arguments it doesn't know, `too_large` when
+ * the device uses as many as it may hold already.
+ */
+export type ScopeState = { ready: boolean; refused: SyncErrorCode | null };
+
 /** The holder's `query` operation: one client query over one open replica, as the person. */
 export type ReplicaQueryArgs<Caller> = { id: number; method: string; args: Json; caller: Caller | null };
 
@@ -134,6 +142,8 @@ export type TabMessage =
   | ({ t: "hello"; v: number; tab: string; wipes: string[] } & SessionHint)
   | { t: "open"; object: DeviceObjectSpec }
   | { t: "close"; object: ReplicaObject }
+  /** Every part of the object's rows this tab uses now (`scopeKey`), on each change. */
+  | { t: "scopes"; object: ReplicaObject; used: string[] }
   /** The answer to `token?`: null when signed out; `error` when the request failed (not signed out). */
   | { t: "token"; id: number; token: string | null; error?: string }
   /** This tab took the holder lock: the port (transferred with it) reaches its SQLite worker. */
@@ -203,6 +213,8 @@ export type HubMessage =
    * write run in the replica alone, rows asked for).
    */
   | { t: "changed"; object: string; tables: string[]; version: number | null; notice?: string[] }
+  /** The parts of the object's rows the replica holds (`scopeKey`), and those in use that the object doesn't give: all of them, on each change. */
+  | { t: "scopes"; object: string; held: string[]; refused: [key: string, code: SyncErrorCode][] }
   /** To the tab that made it: how the write ended for it. */
   | ({ t: "settled"; object: string; id: string } & WriteOutcome)
   /** Every write of the object's replica that ended without being confirmed and that no tab heard of: the whole list, on each change. */
@@ -237,6 +249,8 @@ export type ReplicaInspection = {
   label: string | null;
   version: number | null;
   savedVersion: number | null;
+  /** The parts it holds of the tables the object sends in parts (`scopeKey`). */
+  scopes: string[];
   /** Rows per table. */
   tables: Record<string, number>;
   /** Instant writes whose effects the replica shows (its undo log), oldest first. */

@@ -39,6 +39,8 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
     kind: definition.kind,
     schemaVersion: schemaVersionOf(definition),
     migrations: definition.migrations,
+    scopes: rules.scopes,
+    needs: (name, args) => definition.methods[name]?.needs?.(args),
     verdict: (role, read) => {
       for (const table of read) if (!rules.tables.get(table)?.roles.has(role)) return "unruled";
       for (const table of read) if (rules.tables.get(table)!.history) return "history";

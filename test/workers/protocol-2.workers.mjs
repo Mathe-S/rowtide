@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineSync, drizzleSql, on, own, schemaVersionOf, syncCallerFor, visibility } from "../../examples/shared/define";
 import { wireError } from "../../examples/shared/sync-object";
 import { cardComments, cards, cardsDefinition, cardsSchema, cardsSync, cardTags, roleOf } from "./definitions.mjs";
-import { call, drain, EDITOR, label, OTHER, READER, seedCards, testObject, tokenFor, value } from "./support.mjs";
+import { call, drain, EDITOR, label, OTHER, READER, seedCards, serving, testObject, tokenFor, value } from "./support.mjs";
 
 /**
  * What protocol 2 adds, on the object's side: dependencies on single rows
@@ -44,55 +44,7 @@ const rulesOf = ({ tags, comments = [on(own(cards), "cardId")], commentColumns, 
     },
   });
 
-/** The object's rows served by `rules` to sockets of `people`, each synced; `run` commits, and what each was sent since comes back. */
-const served = (rules, people, run, { protocol = 2, limits, from } = {}) =>
-  object.inObject((state) => {
-    const { sql } = state.storage;
-    reconcileTriggers(state.storage, rules);
-    const db = drizzle(state.storage, { schema: cardsSchema });
-    const definition = { ...cardsDefinition, sync: rules };
-    const sockets = people.map((userId, index) => {
-      let attachment = { socketId: `s${index}`, caller: { userId, identity: userId, exp: Date.now() / 1000 + 600 }, path: "/live/cards/x" };
-      const ws = { readyState: 1, sent: [], take: () => true, deserializeAttachment: () => structuredClone(attachment), serializeAttachment: (next) => void (attachment = structuredClone(next)) };
-      ws.send = (text) => {
-        const message = JSON.parse(text);
-        if (!ws.take(message)) throw new Error("too large");
-        ws.sent.push(message);
-      };
-      return ws;
-    });
-    const sync = new SocketSync({
-      ctx: { getWebSockets: (id) => sockets.filter((ws) => id === undefined || ws.deserializeAttachment().socketId === id) },
-      source: { db, sql, rules, build: drizzleSql },
-      schemaVersion: () => schemaVersionOf(definition),
-      kind: "cards",
-      objectName: () => "x",
-      callerOf: (caller) => syncCallerFor(rules, { db, caller, objectName: "x" }),
-      isExpired: () => false,
-      closeExpired: () => undefined,
-      wireError,
-      report: (error, phase) => {
-        if (!/couldn't be sent/.test(error.message)) throw error;
-        void phase;
-      },
-      limits,
-    });
-    const role = (ws) => syncCallerFor(rules, { db, caller: ws.deserializeAttachment().caller, objectName: "x" }).role;
-    const ask = (ws, version, more = {}) =>
-      sync.receive(ws, { t: "sync", protocol, schema: syncReplicaSchema(schemaVersionOf(definition), role(ws)), version, n: 1, life: objectLife(sql), ...more });
-    for (const ws of sockets) ask(ws, from ?? syncState(sql).version);
-    if (from === undefined) for (const ws of sockets) ws.sent.length = 0;
-    const commit = (table, text, ...bindings) => {
-      const at = state.storage.transactionSync(() => {
-        const raised = raiseVersion(sql, Date.now());
-        sql.exec(text, ...bindings);
-        return raised;
-      });
-      sync.afterCommit(new Map([[table, { table }]]), at, [table]);
-    };
-    run?.({ commit, sql, state, sockets, sync, ask });
-    return { sent: sockets.map((ws) => ws.sent), counters: sync.counters };
-  });
+const served = serving(object);
 
 const listsOf = (sent) => sent.filter((message) => message.t === "visible").map(({ table, rows, among }) => ({ table, ids: rows.map(([id]) => id), ...(among ? { among } : {}) }));
 const cardsIn = (sent) => sent.filter((message) => message.t === "delta").flatMap((delta) => delta.tables).filter(({ table }) => table === "cards").map(({ upsert, remove }) => [upsert.ids, remove]);
@@ -338,15 +290,12 @@ describe("the object's life", () => {
   });
 });
 
-it("answers a scope with a refusal: an object isn't given in parts yet", async () => {
+it("answers a scope it doesn't have with a refusal, and a device that held one starts over", async () => {
   const { sent } = await served(rulesOf({ tags: [], comments: [] }), [READER], ({ sockets: [ws], sync, ask, sql }) => {
-    ask(ws, syncState(sql).version, { scopes: [{ scope: "month", args: "2026-12" }] });
     sync.receive(ws, { t: "follow", scope: "month", args: null });
+    ask(ws, syncState(sql).version, { scopes: [{ scope: "month", args: "2026-12" }] });
   });
-  expect(sent[0].filter((message) => message.t === "followed")).toEqual([
-    { t: "followed", scope: "month", args: "2026-12", refused: "invalid_args", n: 1 },
-    { t: "followed", scope: "month", args: null, refused: "invalid_args", n: 1 },
-  ]);
+  expect(sent[0]).toEqual([{ t: "followed", scope: "month", args: null, refused: "invalid_args", n: 1 }, expect.objectContaining({ t: "snapshot" })]);
 });
 
 describe("a snapshot in pages", () => {

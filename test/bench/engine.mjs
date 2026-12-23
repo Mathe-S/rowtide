@@ -3,7 +3,7 @@ import { asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { ReplicaStore, ReplicaWrites, deviceStorage } from "../../src/browser/index.ts";
 import { createSyncTables, raiseVersion, readSnapshot, reconcileTriggers, SocketSync, syncState } from "../../src/cloudflare/index.ts";
-import { all, notSent, syncReplicaSchema } from "../../src/core/index.ts";
+import { all, notSent, scope, syncReplicaSchema } from "../../src/core/index.ts";
 import { defineSync, drizzleSql, schemaVersionOf, visibility } from "../../examples/shared/define";
 import { deviceRunner } from "../../examples/shared/device";
 import { cards, cardsDefinition, cardsSchema } from "../workers/definitions.mjs";
@@ -20,25 +20,24 @@ const PERSON = "ann";
 const caller = { userId: PERSON, identity: PERSON };
 const none = notSent("not measured");
 
+const tables = () => ({
+  cards: visibility(cards, { roles: { editor: { rows: all }, reader: { rows: all, scoped: true } }, scope: { column: cards.owner, is: "identity" } }),
+  members: none,
+  notes: none,
+  cardTags: none,
+  cardComments: none,
+});
 const definition = {
   ...cardsDefinition,
-  sync: defineSync(cardsSchema, {
-    roles: ["editor", "reader"],
-    roleOf: () => "editor",
-    tables: {
-      cards: visibility(cards, { roles: { editor: { rows: all }, reader: { rows: all, scoped: true } }, scope: { column: cards.owner, is: "identity" } }),
-      members: none,
-      notes: none,
-      cardTags: none,
-      cardComments: none,
-    },
-  }),
+  sync: defineSync(cardsSchema, { roles: ["editor", "reader"], roleOf: () => "editor", tables: tables() }),
   methods: {
     "cards.get": { type: "query", run: (ctx, args) => ctx.db.select().from(cards).where(eq(cards.id, args.id)).get() ?? null },
     "cards.page": { type: "query", run: (ctx) => ctx.db.select().from(cards).orderBy(asc(cards.id)).limit(50).all() },
     "cards.edit": { type: "mutation", instant: true, run: (ctx, args) => (ctx.db.update(cards).set({ body: args.body }).where(eq(cards.id, args.id)).run(), null) },
   },
 };
+/** The same cards by owner: a device holds those of the owners it follows. */
+const inParts = { ...definition, sync: defineSync(cardsSchema, { roles: ["editor", "reader"], roleOf: () => "editor", tables: tables(), scopes: { owner: { args: (who) => typeof who === "string", tables: { cards: (who) => eq(cards.owner, who) } } } }) };
 const SCHEMA = schemaVersionOf(definition);
 const runner = deviceRunner(definition);
 const idOf = (at) => `card-${String(at).padStart(6, "0")}`;
@@ -48,7 +47,8 @@ let sqlite3;
 
 // ---- The server ---------------------------------------------------------------------
 
-function server(rows, { changed = 0, sockets = [] } = {}) {
+function server(rows, { changed = 0, sockets = [], definition: its = definition } = {}) {
+  const schema = schemaVersionOf(its);
   const db = new sqlite3.oo1.DB(":memory:", "c");
   const storage = deviceStorage(sqlite3, db);
   const { sql } = storage;
@@ -61,7 +61,7 @@ function server(rows, { changed = 0, sockets = [] } = {}) {
     bind: [rows],
   });
   createSyncTables(sql);
-  reconcileTriggers(storage, definition.sync);
+  reconcileTriggers(storage, its.sync);
   const from = syncState(sql).version;
   const commit = (count) =>
     storage.transactionSync(() => {
@@ -70,11 +70,11 @@ function server(rows, { changed = 0, sockets = [] } = {}) {
       return version;
     });
   if (changed) commit(changed);
-  const source = { db: drizzle(storage, { schema: cardsSchema }), sql, rules: definition.sync, build: drizzleSql };
+  const source = { db: drizzle(storage, { schema: cardsSchema }), sql, rules: its.sync, build: drizzleSql };
   const sync = new SocketSync({
     ctx: { getWebSockets: (tag) => sockets.filter((ws) => tag === undefined || ws.attachment.socketId === tag) },
     source,
-    schemaVersion: () => SCHEMA,
+    schemaVersion: () => schema,
     kind: "cards",
     objectName: () => "home",
     callerOf: ({ identity, role = "editor" }) => ({ identity, userId: identity, role }),
@@ -85,8 +85,8 @@ function server(rows, { changed = 0, sockets = [] } = {}) {
       throw error;
     },
   });
-  const ask = (role, version = from) => ({ t: "sync", protocol: 1, schema: syncReplicaSchema(SCHEMA, role), version });
-  return { db, from, commit, source, sync, ask };
+  const ask = (role, version = from) => ({ t: "sync", protocol: 1, schema: syncReplicaSchema(schema, role), version });
+  return { db, from, commit, source, sync, ask, schema };
 }
 
 function socket(at, role) {
@@ -122,10 +122,10 @@ function snapshotOf(rows) {
 }
 
 let made = 0;
-async function replica(rows) {
+async function replica(rows, schemaVersion = SCHEMA) {
   const config = { location: { root: "bench", folder: "bench", poolName: "bench" }, loadSqlite: async () => sqlite3, unusedMs: 1e12 };
   const store = await ReplicaStore.open({ mode: "memory", sqlite3 }, config);
-  const replica = await store.openReplica({ person: PERSON, object: { kind: "cards", name: `n${++made}` }, schemaVersion: SCHEMA, migrations: definition.migrations });
+  const replica = await store.openReplica({ person: PERSON, object: { kind: "cards", name: `n${++made}` }, schemaVersion, migrations: definition.migrations });
   if (rows) replica.applySnapshot(snapshotOf(rows));
   return { replica, writes: new ReplicaWrites(replica), close: () => store.close() };
 }
@@ -194,6 +194,33 @@ const CASES = [
     name: "replica: a delta of 500 rows",
     setup: () => replica(10_000),
     run: ({ writes, replica }) => must(writes.drain(runner, [delta(replica, Array.from({ length: 500 }, (_, at) => at))]).status === "applied", "a delta"),
+  },
+  // The whole of a first opening but the network: the snapshot, which has no cards, and the part the page uses.
+  {
+    name: "opening: an object of 100000 rows, with one part of 100 rows",
+    setup: () => {
+      const sockets = [socket(1, "editor")];
+      return { ...server(100_000, { sockets, definition: inParts }), ws: sockets[0] };
+    },
+    before: async (state) => {
+      await state.at?.close();
+      state.at = await replica(0, state.schema);
+      state.ws.attachment = socket(1, "editor").attachment;
+    },
+    run: ({ at, source, sync, ask, schema, ws }) => {
+      const sent = [];
+      ws.send = (text) => sent.push(text);
+      const snapshot = JSON.stringify(readSnapshot(source, { ...caller, role: "editor" }, () => schema));
+      must(at.replica.applySnapshot(JSON.parse(snapshot)).status === "applied", "a snapshot");
+      sync.receive(ws, { ...ask("editor", at.replica.version), protocol: 2, n: 1 });
+      sync.receive(ws, { t: "follow", ...scope("owner", "other-1") });
+      must(at.writes.drain(runner, sent.map((text) => JSON.parse(text)).filter(({ t }) => t === "delta" || t === "followed")).status === "applied", "a part");
+      must(at.replica.scopes.size === 1 && at.replica.storage().sql.exec("SELECT count(*) AS n FROM cards").toArray()[0].n === 100, "a part");
+    },
+    close: async ({ at, db }) => {
+      await at.close();
+      db.close();
+    },
   },
   ...[1, 500, 5_000, 5_001].map((changed) => ({
     name: `server: catch-up over ${changed} changes among 10000 rows`,

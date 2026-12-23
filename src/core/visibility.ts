@@ -1,5 +1,6 @@
 import type { VerifiedCaller } from "./replica-runner.js";
 import type { SyncErrorCode } from "./protocol.js";
+import type { CompiledScope, ScopeInput } from "./scopes.js";
 
 /**
  * Visibility rules decide which rows and columns leave the server for a
@@ -96,8 +97,11 @@ export type CompiledRole<Sql, Condition> = {
   masked: ReadonlyMap<string, Sql>;
 };
 
-/** A ruled table, compiled: SQL names, its key and each role's columns. */
-export type TableRule<Sql, Condition, Table> = {
+/**
+ * A ruled table, compiled: SQL names, its key and each role's columns.
+ * `Part` is the application's condition for a part of the table (`ScopeInput`).
+ */
+export type TableRule<Sql, Condition, Table, Part = never> = {
   /** The table's SQL name, as the change log holds it. */
   readonly name: string;
   readonly table: Table;
@@ -114,12 +118,15 @@ export type TableRule<Sql, Condition, Table> = {
   /** Those marked `on()`, each with the SQL names of this table's columns that hold the ID of a row it depends on. */
   readonly onDependsOn: ReadonlyMap<string, readonly string[]>;
   readonly history: Condition | null;
+  /** For a table sent in parts, the condition of each scope that has rows of it, by the scope's name; null for one held whole. */
+  readonly parts?: ReadonlyMap<string, Part> | null;
 };
 
-/** The ruled tables by SQL name, and the tables never sent with their reasons. */
-export type CompiledTables<Sql, Condition, Table> = {
-  readonly tables: ReadonlyMap<string, TableRule<Sql, Condition, Table>>;
+/** The ruled tables by SQL name, the tables never sent with their reasons, and the scopes by name. */
+export type CompiledTables<Sql, Condition, Table, Part = never> = {
+  readonly tables: ReadonlyMap<string, TableRule<Sql, Condition, Table, Part>>;
   readonly notSent: ReadonlyMap<string, string>;
+  readonly scopes: ReadonlyMap<string, CompiledScope>;
 };
 
 /** Seven days: a device unused for longer reconciles by visible IDs instead of deltas. */
@@ -194,18 +201,50 @@ function compileRule<Sql, Condition, Table>(
   return { name, table: rule.table, key: primaryKey, roles, scope, dependsOn, ownDependsOn, onDependsOn, history: rule.history };
 }
 
+const SCOPE_NAME = /^[A-Za-z]\w{0,49}$/;
+
+/** Each scope's tables and conditions, by the tables' SQL names. */
+function compileScopes<Sql, Condition, Table, Part>(
+  schema: Readonly<Record<string, unknown>>,
+  scopes: Readonly<Record<string, ScopeInput<Part>>>,
+  tables: ReadonlyMap<string, TableRule<Sql, Condition, Table>>,
+  reader: SchemaReader<Table>,
+): { scopes: Map<string, CompiledScope>; parts: Map<string, Map<string, Part>> } {
+  const compiled = new Map<string, CompiledScope>();
+  const parts = new Map<string, Map<string, Part>>();
+  for (const [name, input] of Object.entries(scopes)) {
+    if (!SCOPE_NAME.test(name)) throw new Error(`"${name}" can't name a scope: letters, digits and underscores, up to 50`);
+    const named = new Set<string>();
+    for (const [key, part] of Object.entries(input.tables)) {
+      if (!part) continue;
+      const table = schema[key];
+      if (!reader.isTable(table)) throw new Error(`Scope ${name} names ${key}, which isn't a table of the schema`);
+      const sqlName = reader.name(table);
+      if (!tables.has(sqlName)) throw new Error(`Scope ${name} names ${sqlName}, which has no visibility rule: a scope only narrows what a role may see`);
+      named.add(sqlName);
+      const conditions = parts.get(sqlName) ?? new Map<string, Part>();
+      parts.set(sqlName, conditions.set(name, part));
+    }
+    if (named.size === 0) throw new Error(`Scope ${name} names no table`);
+    compiled.set(name, { name, args: (args) => input.args(args), tables: named });
+  }
+  return { scopes: compiled, parts };
+}
+
 /**
  * Compiles a schema's visibility rules. `entries` must name every table of
  * `schema`, each rule must be for the table under its key, and a rule may
  * only name roles in `roles`. A table without an entry throws: nothing is
- * sent by default.
+ * sent by default. `scopes` names the parts of an object that is too large
+ * to hold whole.
  */
-export function compileVisibility<Sql, Condition, Table>(
+export function compileVisibility<Sql, Condition, Table, Part = never>(
   schema: Readonly<Record<string, unknown>>,
   roles: Iterable<string>,
   entries: Readonly<Record<string, RuleInput<Sql, Condition, Table> | NotSent | undefined>>,
   reader: SchemaReader<Table>,
-): CompiledTables<Sql, Condition, Table> {
+  scopes: Readonly<Record<string, ScopeInput<Part>>> = {},
+): CompiledTables<Sql, Condition, Table, Part> {
   const roleNames = new Set<string>(roles);
   const tables = new Map<string, TableRule<Sql, Condition, Table>>();
   const never = new Map<string, string>();
@@ -237,7 +276,9 @@ export function compileVisibility<Sql, Condition, Table>(
         throw new Error(`The rule for ${rule.name} depends on single rows of ${dependency}, which has no rule or a key of several columns`);
     }
   }
-  return { tables, notSent: never };
+  const compiled = compileScopes(schema, scopes, tables, reader);
+  const sent = new Map([...tables].map(([name, rule]) => [name, { ...rule, parts: compiled.parts.get(name) ?? null }]));
+  return { tables: sent, notSent: never, scopes: compiled.scopes };
 }
 
 /**

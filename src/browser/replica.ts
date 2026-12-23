@@ -2,18 +2,22 @@ import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import {
   Checksum,
   MAX_SYNC_ROW_IDS,
+  scopeKey,
+  scopeOf,
   SYNC_PROTOCOL,
   type CheckMessage,
   type Clock,
   type ReplicaMigrations,
   type ReplicaObject,
   type DeltaMessage,
+  type FollowedMessage,
   type RowsMessage,
   type SyncMessage,
   type SyncSnapshot as ReplicaSnapshot,
   type SnapshotLine,
   type SnapshotTable,
   type SyncTableChanges,
+  type UnfollowedMessage,
   type VisibleMessage,
 } from "../core/index.js";
 import { quote, readShape, TableWriter, userTables, type TableShape } from "./replica-tables.js";
@@ -90,6 +94,11 @@ export type VisibleResult =
   /** `rows`: the `rows` messages to send for rows the replica lacks or holds older. */
   { status: "applied"; version: number; tables: string[]; rows: RowsMessage[] } | { status: "out-of-step"; version: number; expected: number | null };
 
+export type ScopeResult =
+  /** `rows`: none, since a part comes with its rows. */
+  | { status: "applied"; version: number; tables: string[]; rows: RowsMessage[] }
+  | { status: "out-of-step"; version: number; expected: number | null };
+
 /**
  * The replica's own layout, written down in docs/protocol.md: `_replica`,
  * `_scopes`, `_undo`, `_undo_state`, the undo triggers, `_pending` and
@@ -107,7 +116,12 @@ export const REPLICA_FORMAT = 4;
 /** Earlier layouts, whose header is `_copy`. */
 const UPGRADABLE_FORMATS = [2, 3];
 
-/** The parts of the object's rows the replica holds, for tables the object sends in parts, and when each was last used. */
+/**
+ * The parts of the object's rows the replica holds, for tables the object
+ * sends in parts, and when each was last used. A row is written in the
+ * transaction that writes the part's rows and deleted in the one that drops
+ * them, so the replica never holds half a part, nor rows of none.
+ */
 const SCOPES_TABLE = "CREATE TABLE _scopes (scope TEXT NOT NULL, args TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY (scope, args)) WITHOUT ROWID";
 
 const HEADER_TABLE = `CREATE TABLE _replica (
@@ -296,6 +310,10 @@ export class Replica {
   #wholeAt: number | null;
   /** A table's list that comes in parts, up to the last one received. */
   #listing: Listing | null = null;
+  /** A scope that comes or goes in several messages, up to the last one received. */
+  #moving: Moving | null = null;
+  /** The keys of `_scopes`, read once. */
+  #scopes: ReadonlySet<string> | null = null;
   /** A snapshot's pages are coming: what it is of. */
   #paging: { schema: string; version: number; life: string } | null = null;
   /** A `visible` that moved the version without deltas (a catch-up past the log): held rows are current only as of `from`. */
@@ -347,9 +365,29 @@ export class Replica {
     return this.#life;
   }
 
-  /** A list has come in part: what it leaves out isn't known yet. */
+  /** A list or a scope has come in part: nothing but the rest of it may follow. */
   get listing(): boolean {
-    return this.#listing !== null;
+    return this.#listing !== null || this.#moving !== null;
+  }
+
+  /** The parts it holds of the tables the object sends in parts (`scopeKey`). */
+  get scopes(): ReadonlySet<string> {
+    this.#assertOpen();
+    this.#scopes ??= new Set((this.db.selectArrays("SELECT scope, args FROM _scopes ORDER BY scope, args") as [string, string][]).map(([scope, args]) => scopeKey({ scope, args: JSON.parse(args) })));
+    return this.#scopes;
+  }
+
+  /** These parts are in use now. */
+  touchScopes(keys: Iterable<string>, at: number = this.#now()) {
+    this.#assertOpen();
+    for (const key of keys) if (this.scopes.has(key)) this.db.exec({ sql: "UPDATE _scopes SET used_at = ? WHERE scope = ? AND args = ?", bind: [at, ...scopeRow(key)] });
+  }
+
+  /** The parts it holds and when each was last used, the longest ago first. */
+  scopesByUse(): { key: string; usedAt: number }[] {
+    this.#assertOpen();
+    const rows = this.db.selectArrays("SELECT scope, args, used_at FROM _scopes ORDER BY used_at, scope, args") as [string, string, number][];
+    return rows.map(([scope, args, usedAt]) => ({ key: scopeKey({ scope, args: JSON.parse(args) }), usedAt }));
   }
 
   /** The version saved for the next `sync`. */
@@ -414,6 +452,8 @@ export class Replica {
       life: this.#life,
       wholeAt: this.#wholeAt,
       listing: this.#listing,
+      moving: this.#moving,
+      scopes: this.#scopes,
       paging: this.#paging,
       jump: this.#jump,
       pending: new Map([...this.#pending].map(([table, ids]) => [table, new Set(ids)])),
@@ -428,6 +468,8 @@ export class Replica {
       this.#life = saved.life;
       this.#wholeAt = saved.wholeAt;
       this.#listing = saved.listing;
+      this.#moving = saved.moving;
+      this.#scopes = saved.scopes;
       this.#paging = saved.paging;
       this.#jump = saved.jump;
       this.#pending = saved.pending;
@@ -452,9 +494,18 @@ export class Replica {
     this.#pending.clear();
     this.#jump = null;
     this.#listing = null;
+    this.#moving = null;
     this.#stream = this.#saved;
     this.#proven = this.#saved;
-    return { t: "sync", protocol: SYNC_PROTOCOL, schema: this.#label ?? this.schemaVersion, version: this.#label === null ? null : this.#saved, life: this.#life };
+    const scopes = [...this.scopes].map(scopeOf);
+    return {
+      t: "sync",
+      protocol: SYNC_PROTOCOL,
+      schema: this.#label ?? this.schemaVersion,
+      version: this.#label === null ? null : this.#saved,
+      life: this.#life,
+      ...(scopes.length ? { scopes } : {}),
+    };
   }
 
   /**
@@ -487,7 +538,10 @@ export class Replica {
         }
       }
       this.#saveHeader(snapshot.schema, snapshot.version, { life: snapshot.life ?? null, wholeAt: null });
+      // A snapshot has no rows of a table sent in parts.
+      this.db.exec("DELETE FROM _scopes");
     });
+    this.#scopes = null;
     this.#take(snapshot.schema, snapshot.version);
     return { status: "applied", version: snapshot.version, tables: [...changed] };
   }
@@ -535,6 +589,7 @@ export class Replica {
     this.#pending.clear();
     this.#jump = null;
     this.#listing = null;
+    this.#moving = null;
     this.#paging = null;
   }
 
@@ -550,7 +605,7 @@ export class Replica {
     this.#assertOpen();
     const moves = delta.from !== delta.to;
     // Nothing comes between a list's parts.
-    if (this.#stream === null || this.#listing || (moves && delta.from !== this.#stream)) return { status: "out-of-step", from: delta.from, expected: this.#stream };
+    if (this.#stream === null || this.listing || (moves && delta.from !== this.#stream)) return { status: "out-of-step", from: delta.from, expected: this.#stream };
     const changed = new Set<string>();
     const answered = new Map<string, string[]>();
     let proven = moves ? Math.max(this.#proven ?? delta.from, delta.from) : this.#proven;
@@ -594,8 +649,9 @@ export class Replica {
     this.#assertOpen();
     const { among } = visible;
     const rows = this.#wholeList(visible);
-    if (this.#stream === null || !rows || (among ? visible.version !== this.#stream : visible.version < this.#stream)) {
+    if (this.#stream === null || !rows || this.#moving || (among ? visible.version !== this.#stream : visible.version < this.#stream)) {
       this.#listing = null;
+      this.#moving = null;
       return { status: "out-of-step", version: visible.version, expected: this.#stream };
     }
     if (rows === "more") return { status: "applied", version: this.#stream, tables: [], rows: [] };
@@ -645,6 +701,43 @@ export class Replica {
     return at < of ? "more" : listed;
   }
 
+  /**
+   * A `followed` or `unfollowed`: a part of the object's rows comes, or some
+   * go, at the replica's version. In one transaction with `_scopes`, once
+   * the last message of it is here: until then it says and does nothing, and
+   * a replica that closes before holds what it held.
+   */
+  applyScope(message: FollowedMessage | UnfollowedMessage): ScopeResult {
+    this.#assertOpen();
+    const [at, of] = message.part ?? [1, 1];
+    const before = this.#moving;
+    const keys = (message.t === "followed" ? [message] : message.scopes).map(scopeKey);
+    const about = `${message.t} ${keys.join("\n")}`;
+    const follows = at === 1 ? before === null : before !== null && before.about === about && before.of === of && before.at === at - 1;
+    if (this.#stream === null || message.version !== this.#stream || this.#listing || !follows) {
+      this.#listing = null;
+      this.#moving = null;
+      return { status: "out-of-step", version: message.version, expected: this.#stream };
+    }
+    const tables = [...(before?.tables ?? []), ...message.tables];
+    if (at < of) {
+      this.#moving = { about, at, of, tables };
+      return { status: "applied", version: this.#stream, tables: [], rows: [] };
+    }
+    const changed = new Set<string>();
+    this.#write(() => {
+      for (const change of tables) this.#applyChange(change, changed, new Map(), false);
+      for (const key of keys) {
+        const bind = scopeRow(key);
+        if (message.t === "unfollowed") this.db.exec({ sql: "DELETE FROM _scopes WHERE scope = ? AND args = ?", bind });
+        else this.db.exec({ sql: "INSERT OR REPLACE INTO _scopes (scope, args, used_at) VALUES (?, ?, ?)", bind: [...bind, this.#now()] });
+      }
+    });
+    this.#moving = null;
+    this.#scopes = null;
+    return { status: "applied", version: this.#stream, tables: [...changed], rows: [] };
+  }
+
   /** `wholeAt` once the replica has reached `version` with no row on its way. */
   #wholeFrom(version: number): number | null {
     return this.#wholeAt !== null && version >= this.#wholeAt ? null : this.#wholeAt;
@@ -652,7 +745,7 @@ export class Replica {
 
   /** Whether every row it asked for has come: only then do the rows show one version. */
   get whole(): boolean {
-    return this.shown !== null && this.#pending.size === 0 && this.#jump === null && this.#listing === null;
+    return this.shown !== null && this.#pending.size === 0 && this.#jump === null && !this.listing;
   }
 
   /**
@@ -677,9 +770,10 @@ export class Replica {
     return { version: message.version, mismatches };
   }
 
-  /** Applies a `delta` or `visible`. */
-  receive(message: DeltaMessage | VisibleMessage): DeltaResult | VisibleResult {
-    return message.t === "delta" ? this.applyDelta(message) : this.applyVisible(message);
+  /** Applies one of the object's messages. */
+  receive(message: DeltaMessage | VisibleMessage | FollowedMessage | UnfollowedMessage): DeltaResult | VisibleResult | ScopeResult {
+    if (message.t === "delta") return this.applyDelta(message);
+    return message.t === "visible" ? this.applyVisible(message) : this.applyScope(message);
   }
 
   /** Empties every table and the undo log, and forgets the label and version: the next `sync` asks for a snapshot. The saved writes stay: they run again over it. */
@@ -689,12 +783,15 @@ export class Replica {
       this.undo.clear();
       for (const table of userTables(this.db)) new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear();
       this.#saveHeader(null, null, { life: null, wholeAt: null });
+      this.db.exec("DELETE FROM _scopes");
     });
+    this.#scopes = null;
     this.#label = null;
     this.#saved = this.#stream = this.#proven = null;
     this.#pending.clear();
     this.#jump = null;
     this.#listing = null;
+    this.#moving = null;
     this.#paging = null;
   }
 
@@ -784,4 +881,12 @@ export class Replica {
   }
 }
 
+/** A scope's key as `_scopes` has it. */
+function scopeRow(key: string): [scope: string, args: string] {
+  const { scope, args } = scopeOf(key);
+  return [scope, JSON.stringify(args)];
+}
+
+/** `about`: which scopes come or go. */
+type Moving = { about: string; at: number; of: number; tables: SyncTableChanges[] };
 type Listing = { table: string; version: number; at: number; of: number; rows: VisibleMessage["rows"] };

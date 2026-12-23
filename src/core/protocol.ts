@@ -1,5 +1,4 @@
 import type { TableChecksum } from "./checksum.js";
-
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 /** Single-column keys travel as text. Composite keys use a JSON array in key order. */
@@ -11,15 +10,33 @@ export type RowId = string;
  * older device with `reload` and a newer one with `unavailable`.
  *
  * 2: every `sync` is numbered and names the object's life; a `visible` may
- * come in parts and may be about some parents' rows alone; `follow`.
+ * come in parts and may be about some parents' rows alone; `follow` and `unfollow`.
  */
 export const SYNC_PROTOCOL = 2;
 
 /** Part of an object's rows, by a name the object knows and its argument. */
 export type ScopeRef = { scope: string; args: Json };
-/** Scopes one device may hold of an object, and how long the text of one may be: a sleeping socket keeps them. */
+/** Scopes one device may hold of an object, and how long the text of one may be (`scopeKey`): a sleeping socket keeps them in its attachment. */
 export const MAX_SCOPES = 100;
 export const MAX_SCOPE_SIZE = 100;
+
+const sorted = (value: Json): Json =>
+  Array.isArray(value)
+    ? value.map(sorted)
+    : value !== null && typeof value === "object"
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, sorted(value[key]!)]),
+        )
+      : value;
+
+/**
+ * A scope and its arguments as one text, the same for the same part: object
+ * keys in order, and only ASCII, so that its length is the room it takes.
+ */
+export const scopeKey = ({ scope: name, args }: ScopeRef): string =>
+  JSON.stringify([name, sorted(args)]).replace(/[^\x20-\x7e]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 export type SyncClientMessage =
   /**
@@ -38,8 +55,8 @@ export type SyncClientMessage =
    *
    * `life` is the object's life the replica is of (`SyncSnapshot.life`), or
    * null when it never heard: one of another life gets a `snapshot`,
-   * whatever its version. `scopes`: the parts it holds of the tables an
-   * object sends in parts.
+   * whatever its version. `scopes`: the parts it holds of the tables the
+   * object sends in parts. One the object doesn't give gets a `snapshot` too.
    */
   | { t: "sync"; protocol: number; schema: string; version: number | null; n?: number; life?: string | null; scopes?: ScopeRef[] }
   /** The rows of `table` the device lacks after `visible`. */
@@ -48,8 +65,10 @@ export type SyncClientMessage =
   | { t: "check" }
   /** Whether the caller's mutation with this ID ran, for a write whose answer was lost. Answered with `outcome`. */
   | { t: "outcome"; id: string }
-  /** One more part of the object's rows. Answered with its rows as deltas at the current version, then `followed`; or `followed` with `refused`. */
-  | ({ t: "follow" } & ScopeRef);
+  /** One more part of the object's rows. Answered with `followed`. */
+  | ({ t: "follow" } & ScopeRef)
+  /** Parts the device holds and no longer wants. Answered with `unfollowed`. */
+  | { t: "unfollow"; scopes: ScopeRef[] };
 
 /** One table's rows: SQL column names, then each row's ID and values in that order. */
 export type SyncRows = { columns: string[]; ids: RowId[]; rows: Json[][] };
@@ -100,8 +119,17 @@ export type SyncServerMessage =
       among?: { column: string; ids: RowId[] };
       n?: number;
     }
-  /** The answer to `follow`, and to each of a `sync`'s `scopes` the object doesn't give: from `version` on, deltas carry that part too. */
-  | ({ t: "followed" } & ScopeRef & ({ version: number } | { refused: SyncErrorCode }) & { n?: number })
+  /**
+   * The answer to `follow`: the part's rows at `version`, which is the
+   * replica's, and from here on deltas carry the part too. Many rows come as
+   * several messages, one after the other, with nothing between them; the
+   * device holds the part once it has the last. Or why it isn't given:
+   * `invalid_args` for a scope or arguments the object doesn't know,
+   * `too_large` when there is no room for another.
+   */
+  | ({ t: "followed" } & ScopeRef & (ScopeRows | { refused: SyncErrorCode }) & { n?: number })
+  /** The answer to `unfollow`: the rows of these parts that no other part the device holds has, under `remove`. In parts as `followed`. */
+  | ({ t: "unfollowed"; scopes: ScopeRef[] } & ScopeRows & { n?: number })
   /**
    * The object would compare this replica with its own rows: the device may
    * ask once with `check`. Sent after some catch-ups when the host turned
@@ -114,6 +142,9 @@ export type SyncServerMessage =
   | { t: "outcome"; id: string; ran: boolean; n?: number }
   /** The device's code is older than this object accepts: reload the app. */
   | { t: "reload" };
+
+/** What comes and goes with a scope, at the version the device is at. */
+export type ScopeRows = { version: number; tables: SyncTableChanges[]; part?: [at: number, of: number] };
 
 export type ReplicaCheck = { version: number; tables: ({ table: string; columns: string[] } & TableChecksum)[] };
 
@@ -131,12 +162,12 @@ const isVersion = (value: unknown): value is number => typeof value === "number"
 function parseScope(value: unknown): ScopeRef {
   const { scope, args = null } = (typeof value === "object" && value !== null ? value : {}) as { scope?: unknown; args?: Json };
   if (typeof scope !== "string" || !TABLE_NAME.test(scope)) throw new Error("bad scope");
-  if (JSON.stringify([scope, args]).length > MAX_SCOPE_SIZE) throw new Error("bad scope");
+  if (scopeKey({ scope, args }).length > MAX_SCOPE_SIZE) throw new Error("bad scope");
   return { scope, args };
 }
 
 /**
- * Validates a parsed `sync`, `rows`, `check`, `outcome` or `follow` message from a
+ * Validates a parsed `sync`, `rows`, `check`, `outcome`, `follow` or `unfollow` message from a
  * device; throws on anything else. Unknown fields are dropped.
  */
 export function parseSyncClientMessage(message: Record<string, unknown>): SyncClientMessage {
@@ -177,6 +208,11 @@ export function parseSyncClientMessage(message: Record<string, unknown>): SyncCl
     }
     case "follow":
       return { t: "follow", ...parseScope(message) };
+    case "unfollow": {
+      const { scopes } = message;
+      if (!Array.isArray(scopes) || scopes.length === 0 || scopes.length > MAX_SCOPES) throw new Error("bad scopes");
+      return { t: "unfollow", scopes: scopes.map(parseScope) };
+    }
     default:
       throw new Error("not a sync message");
   }
@@ -209,6 +245,8 @@ export type RowsMessage = Extract<SyncClientMessage, { t: "rows" }>;
 export type DeltaMessage = Extract<SyncServerMessage, { t: "delta" }>;
 export type CheckMessage = Extract<SyncServerMessage, { t: "check" }>;
 export type VisibleMessage = Extract<SyncServerMessage, { t: "visible" }>;
+export type FollowedMessage = Extract<SyncServerMessage, { t: "followed"; version: number }>;
+export type UnfollowedMessage = Extract<SyncServerMessage, { t: "unfollowed" }>;
 
 export type SnapshotTable = SyncRows & { table: string };
 /** A whole replica in one message. `life`: which life of the object it is of; a wiped object starts another. */

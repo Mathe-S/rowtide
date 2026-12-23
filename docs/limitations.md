@@ -57,11 +57,15 @@ same person is open. It can be lost without a word:
 - when the hub had just answered that the replica can't take the write, and the
   tab closed before it sent it another way.
 
-Three gaps in what a person is told:
+Four gaps in what a person is told:
 
 - A refusal counts as told once it was sent to the tab that made the write. If
   that tab closes or crashes in the moment before it reads it, no other tab
   hears of it.
+- A refusal that arrives in the moment when no tab holds the replica is told at
+  once, and only the hub remembers it until the next tab has the replica open.
+  If the browser closes in between, the next visit sends the write again. Should
+  the server accept it then, it runs though the person heard that it was refused.
 - When access ended, the replica goes, and what became of its waiting writes is
   in memory only: closing the browser before anyone has seen it loses it.
 - A write that goes out while no tab holds the replica (in the moment one
@@ -76,6 +80,17 @@ enough and refuses older writes
 A write sent days later runs over whatever was written since. The host's
 methods must be right then, or refuse
 ([days later](./writes.md#days-later)).
+
+## Large objects
+
+- A replica holds all its person may see of an object, unless the object has
+  [scopes](./scopes.md). An object with 100,000 rows held whole opens slowly
+  the first time.
+- With scopes, a method over a table sent in parts is local only when it
+  says what it `needs`. Rowtide doesn't check that it reads nothing else.
+- 100 scopes per device and object, of 100 bytes each.
+- A write outside a device's parts still sends the row's ID to the devices of
+  every role that may see it.
 
 ## Local retention
 

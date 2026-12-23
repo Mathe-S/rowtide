@@ -1,7 +1,7 @@
 import { isSyncSnapshot, SNAPSHOT_PAGES, type ReplicaRunner, type ReplicaWriteResult, type SnapshotLine, type SyncErrorCode } from "../core/index.js";
 import type { ReplicaStore } from "./replica-store.js";
 import { userTables, quote } from "./replica-tables.js";
-import type { DeltaMessage, DeltaResult, Replica, SnapshotResult, SyncMessage, VisibleMessage, VisibleResult } from "./replica.js";
+import type { DeltaMessage, DeltaResult, Replica, ScopeResult, SnapshotResult, SyncMessage, VisibleMessage, VisibleResult } from "./replica.js";
 import { ReplicaWrites, type ReplicaInboxItem, type ReplicaWrite, type DrainResult } from "./instant-writes.js";
 import type { LateOutcome } from "./saved-writes.js";
 import type { ReplicaAnswer, ReplicaMode, ReplicaQueryArgs, DeviceObjectSpec } from "./messages.js";
@@ -52,8 +52,8 @@ export type HolderDeps<Caller> = {
   loadRunner(kind: string): Promise<ReplicaRunner<Caller> | null>;
 };
 
-/** `version`: what the rows show (`Replica.shown`). */
-export type ReplicaState = { label: string | null; version: number | null; savedVersion: number | null };
+/** `version`: what the rows show (`Replica.shown`). `scopes`: the parts it holds (`Replica.scopes`). */
+export type ReplicaState = { label: string | null; version: number | null; savedVersion: number | null; scopes: string[] };
 /** `writes`: the waiting writes as the replica lists them now, the ones it saved included; `ended`: writes that ended unconfirmed and no tab has heard of. */
 export type OpenedReplica<Caller = unknown> = ReplicaState & {
   id: number;
@@ -100,11 +100,13 @@ export type ForgetArgs = ReplicaArgs & { ids: string[] };
 export type ReplicaArgs = { id: number };
 /** `keep`: list the write even if it doesn't run here (one the hub already sent). */
 export type WriteArgs<Caller = unknown> = ReplicaArgs & { write: ReplicaWrite<Caller>; keep?: boolean };
+/** `used`: the parts in use now, or until now. Of the others, those last used at `before` or earlier go, and the `room` last used longest ago. */
+export type UseScopesArgs = ReplicaArgs & { used: readonly string[]; before: number; room?: number };
 export type DrainArgs = ReplicaArgs & { items: ReplicaInboxItem[] };
 export type WipeReplicaArgs = { person: string; object: { kind: string; name: string }; modes: readonly ReplicaMode[] };
 export type WipePersonArgs = { person: string; modes: readonly ReplicaMode[] };
 
-const stateOf = (replica: Replica): ReplicaState => ({ label: replica.label, version: replica.shown, savedVersion: replica.savedVersion });
+const stateOf = (replica: Replica): ReplicaState => ({ label: replica.label, version: replica.shown, savedVersion: replica.savedVersion, scopes: [...replica.scopes] });
 
 export class ReplicaHolder<Caller> {
   readonly #deps: HolderDeps<Caller>;
@@ -214,16 +216,29 @@ export class ReplicaHolder<Caller> {
   }
 
   /** One message, without the instant writes' rebase (`drain` is what the hub sends). */
-  receive({ id, message }: ReplicaArgs & { message: DeltaMessage | VisibleMessage }): DeltaResult | VisibleResult {
+  receive({ id, message }: ReplicaArgs & { message: DeltaMessage | VisibleMessage }): DeltaResult | VisibleResult | ScopeResult {
     return this.#replica(id).receive(message);
   }
 
   /** Every message waiting for the replica, in one rebase with the instant writes. */
-  async drain({ id, items }: DrainArgs): Promise<DrainResult & { whole: boolean }> {
+  async drain({ id, items }: DrainArgs): Promise<DrainResult & { whole: boolean; scopes: string[] }> {
     const runner = await this.#runnerOf(this.#replica(id));
     const replica = this.#replica(id);
     const result = this.#writesOf(replica).drain(runner, items);
-    return { ...result, whole: replica.whole };
+    return { ...result, whole: replica.whole, scopes: [...replica.scopes] };
+  }
+
+  /** Notes which parts are used, and says which the replica needn't hold any longer. One that a waiting write needs stays: the write wouldn't show without it. */
+  async useScopes({ id, used, before, room = 0 }: UseScopesArgs): Promise<string[]> {
+    const runner = await this.#runnerOf(this.#replica(id));
+    const replica = this.#replica(id);
+    replica.inTransaction(() => replica.touchScopes(used));
+    const kept = new Set([...used, ...this.#writesOf(replica).needs(runner)]);
+    return replica
+      .scopesByUse()
+      .filter(({ key }) => !kept.has(key))
+      .filter(({ usedAt }, index) => index < room || usedAt <= before)
+      .map(({ key }) => key);
   }
 
   /** Runs a new instant write in the replica. The hub decides whether it is local before calling. */
@@ -290,7 +305,7 @@ export class ReplicaHolder<Caller> {
     const { label, shown: version } = replica;
     if (label === null || version === null || replica.pending > 0) return { local: false, reason: "not-ready" };
     const objectName = replica.object.slice(kind.length + 1);
-    const result = runner.run(replica.storage(), { objectName, role: label.slice(label.lastIndexOf(":") + 1), method, args, caller });
+    const result = runner.run(replica.storage(), { objectName, role: label.slice(label.lastIndexOf(":") + 1), method, args, caller, scopes: replica.scopes });
     return result.local ? { ...result, version } : result;
   }
 
@@ -326,6 +341,7 @@ export class ReplicaHolder<Caller> {
       snapshot: (args: ReplicaArgs & { url: string; token: string }) => this.snapshot(args),
       receive: (args: ReplicaArgs & { message: DeltaMessage | VisibleMessage }) => this.receive(args),
       drain: (args: DrainArgs) => this.drain(args),
+      useScopes: (args: UseScopesArgs) => this.useScopes(args),
       write: (args: WriteArgs<Caller>) => this.write(args),
       forget: (args: ForgetArgs) => this.forget(args),
       markSent: (args: ForgetArgs) => this.markSent(args),

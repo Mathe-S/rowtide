@@ -46,7 +46,8 @@ Browser ([`src/browser`](../src/browser/index.ts)):
   for tokens, and keeps one object link per object for every tab.
 - **Object link** (`ObjectLink`): one object's socket, its message inbox and
   its waiting writes (`LinkWrites`). It decides when to send `sync`, fetch
-  a snapshot or retry.
+  a snapshot or retry, and follows and drops the [parts](./scopes.md) the
+  tabs use.
 - **Tab client** (`startDeviceSync`): the main-thread API. `open` returns a
   `ReplicaHandle` with `query`, `watch`, `write` and status.
 - **Device code** (`deviceCode`, `createReplicaRunner`): the host's queries and
@@ -57,7 +58,8 @@ Cloudflare ([`src/cloudflare`](../src/cloudflare/index.ts)):
 - **Change log**: triggers on every ruled table write `_changes` rows under
   the version in `_sync_version`. `pruneChanges` trims it.
 - **Visibility**: `visibleRows` and `visibleIds` read what one caller's role
-  may hold of a table, through the rules `compileVisibility` built.
+  may hold of a table, through the rules `compileVisibility` built, and
+  within the device's [scopes](./scopes.md) for a table sent in parts.
 - **Receipts**: `_mutations` keeps each write's result by caller and ID, so
   a retry runs once.
 - **Socket sync** (`SocketSync`): answers `sync` and `rows`, and after each
@@ -74,7 +76,8 @@ Cloudflare ([`src/cloudflare`](../src/cloudflare/index.ts)):
    synchronous turn, so it never sees a message half applied.
 3. The holder runs the host's query handler over the replica, as the
    caller the hub derived from its token (`callerOf`), with the role the
-   replica was built for.
+   replica was built for. When the object sends tables in parts, it first
+   checks that the replica holds what the query `needs`.
 4. The runner judges the tables the handler read. If each has a rule for
    the role and keeps no history out (or the host's `complete` check finds
    the value whole without it), the answer is local, with the replica's
@@ -147,7 +150,10 @@ ends after 10 seconds, or when the replica stops syncing.
    device asks for the rows it lacks with `rows`; an empty delta after the
    lists says they were all. A `visible` also follows
    deltas for a table whose `dependsOn` was written.
-5. **Current.** Deltas of each later commit follow until the socket
+5. **Parts.** For an object with [scopes](./scopes.md), the link asks for
+   those the tabs use that the replica lacks (`follow`), and each comes with
+   its rows. The replica keeps them across visits.
+6. **Current.** Deltas of each later commit follow until the socket
    closes. A role change sends a new snapshot; no role sends `forbidden`,
    and the replica is deleted.
 
@@ -165,7 +171,7 @@ A replica's phase is one of `waiting`, `connecting`, `catching-up`,
 | Authorization: `roleOf` from its own rows, checks inside each method | Filtering every row and column by the role the server derived |
 | Transactions: opening them, raising the version, recording receipts | The change log, triggers, receipts table and version |
 | The method registry, argument parsing and read tracking | Running methods over a replica and judging whether a result stands |
-| The schema, migrations and visibility rules | Compiling rules and naming the schema version |
+| The schema, migrations, visibility rules, scopes and each method's `needs` | Compiling rules and naming the schema version |
 | Worker entry files, their names and the bundler | The holder, hub, links and tab client inside them |
 | URLs, routes and the socket protocol (`LinkWire`) | The sync messages on that socket |
 | Sign-in, sessions and tokens | Deleting replicas on sign-out and loss of access |

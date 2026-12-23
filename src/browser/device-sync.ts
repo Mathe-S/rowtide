@@ -1,11 +1,11 @@
-import type { ReplicaObject, Json, WireError, WriteOutcome } from "../core/index.js";
+import { scopeKey, type ReplicaObject, type Json, type ScopeRef, type SyncErrorCode, type WireError, type WriteOutcome } from "../core/index.js";
 import { watchReplica } from "./replica-watch.js";
 import { objectKeyOf } from "./endpoints.js";
 import type { CheckResult } from "./replica.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdReplicas, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
-import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, TabMessage, TabWrite, WaitingWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
+import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, ScopeState, TabMessage, TabWrite, WaitingWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
 
@@ -44,6 +44,7 @@ export type TabApp = {
  * const stop = replica.watch(method, args, (answer) => …); // the same, again after each change to a table it read
  * const write = await replica.write("notes.add", args);      // InstantWrite: run in the replica, refused there, or not run
  * if (write.local && "value" in write) await write.settled; // how it ended: a `WriteOutcome`
+ * const part = replica.holdScope(scope("project", id));  // rows of a table the object sends in parts; part.release() after
  * replica.close();
  * await sync.signOut();                     // deletes the person's replicas, then stops
  * ```
@@ -157,6 +158,13 @@ export type InstantWrite =
  */
 export type ReplicaChange = { tables: string[]; version: number | null; notice?: string[] };
 
+/** One use of a part of an object's rows: the replica holds it while anything uses it, and for a while after (`HubApp.scopeMs`). */
+export type ScopeHandle = {
+  readonly state: ScopeState;
+  subscribe(listener: (state: ScopeState) => void): () => void;
+  release(): void;
+};
+
 export type ReplicaHandle = {
   readonly key: string;
   readonly status: ReplicaStatus;
@@ -168,6 +176,12 @@ export type ReplicaHandle = {
   query(method: string, args: Json): Promise<ReplicaAnswer>;
   /** Runs the query, then again when a table it read changes; stops when the returned function is called. */
   watch(method: string, args: Json, listener: (answer: ReplicaAnswer) => void): () => void;
+  /**
+   * Uses a part of the object's rows, of the tables it sends in parts: the
+   * replica fetches it unless it holds it already. Queries that need it are
+   * local once it is `ready`, and are asked of the object until then.
+   */
+  holdScope(ref: ScopeRef): ScopeHandle;
   /** Runs an instant write in the replica and sends it to the object; never rejects. */
   write(method: string, args: Json): Promise<InstantWrite>;
   /** The replica's instant methods (the device code's `ReplicaRunner.instant`). */
@@ -226,6 +240,10 @@ export function startDeviceSync(options: DeviceSyncOptions, app: TabApp): Device
   return new TabSync(options, app);
 }
 
+/** What the replica holds and the object refuses of its parts, as the hub last said. */
+type Scopes = { held: ReadonlySet<string>; refused: ReadonlyMap<string, SyncErrorCode> };
+const NO_SCOPES: Scopes = { held: new Set(), refused: new Map() };
+
 const NO_LATE: readonly LateOutcome[] = Object.freeze([]);
 /** How many unanswered writes a tab remembers for the next hub. */
 const MAX_UNANSWERED = 50;
@@ -242,6 +260,11 @@ type Entry = {
   writes: { pending: number; lost: boolean };
   late: readonly LateOutcome[];
   lateListeners: Set<(outcomes: readonly LateOutcome[]) => void>;
+  scopes: Scopes;
+  /** How many uses each part has in this tab, and those the hub was told of. */
+  uses: Map<string, number>;
+  usesTold: string;
+  scopeListeners: Set<() => void>;
 };
 
 /** A live client's channel on the hub (`liveSocket`): `resolve` until it opens or is refused. */
@@ -339,6 +362,10 @@ class TabSync implements DeviceSync {
         lateListeners: new Set(),
         stallWaiters: new Set(),
         writes: { pending: 0, lost: false },
+        scopes: NO_SCOPES,
+        uses: new Map(),
+        usesTold: "",
+        scopeListeners: new Set(),
       };
       this.#entries.set(key, entry);
       this.#send({ t: "open", object: spec });
@@ -386,7 +413,11 @@ class TabSync implements DeviceSync {
               const stateChanged = () => onStatus(false);
               held.statusListeners.add(statusChanged);
               this.#stateListeners.add(stateChanged);
+              // A local answer may have read the part that went.
+              const scopesChanged = () => onStatus(true);
+              held.scopeListeners.add(scopesChanged);
               return () => {
+                held.scopeListeners.delete(scopesChanged);
                 held.statusListeners.delete(statusChanged);
                 this.#stateListeners.delete(stateChanged);
               };
@@ -394,6 +425,7 @@ class TabSync implements DeviceSync {
           },
           listener,
         ),
+      holdScope: (ref) => this.#holdScope(held, ref),
       write: (method, args) => this.#write(held, method, args),
       pendingWrites: () => this.#call<WaitingWrite[]>({ op: "waiting", object: { kind: spec.kind, name: spec.name } }).catch(() => []),
       cancelWrite: (id) => this.#call<boolean>({ op: "cancel", object: { kind: spec.kind, name: spec.name }, write: id }).catch(() => false),
@@ -408,6 +440,56 @@ class TabSync implements DeviceSync {
         if (held.writes.pending || held.writes.lost) this.#update();
       },
     };
+  }
+
+  #holdScope(entry: Entry, ref: ScopeRef): ScopeHandle {
+    const key = scopeKey(ref);
+    const read = (): ScopeState => {
+      const refused = entry.scopes.refused.get(key) ?? null;
+      return { ready: entry.scopes.held.has(key), refused };
+    };
+    let state = read();
+    entry.uses.set(key, (entry.uses.get(key) ?? 0) + 1);
+    this.#tellUses(entry);
+    let released = false;
+    return {
+      get state() {
+        const now = read();
+        // The same object while it says the same.
+        if (now.ready !== state.ready || now.refused !== state.refused) state = now;
+        return state;
+      },
+      subscribe(listener) {
+        let told = this.state;
+        const changed = () => {
+          const now = this.state;
+          if (now === told) return;
+          told = now;
+          listener(now);
+        };
+        entry.scopeListeners.add(changed);
+        return () => entry.scopeListeners.delete(changed);
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        const left = entry.uses.get(key)! - 1;
+        if (left) entry.uses.set(key, left);
+        else entry.uses.delete(key);
+        this.#tellUses(entry);
+      },
+    };
+  }
+
+  /** Tells the hub which parts this tab uses, once for everything that changes in one turn: a component that is replaced lets its part go and the next takes it up. */
+  #tellUses(entry: Entry) {
+    queueMicrotask(() => {
+      const { kind, name } = entry.spec;
+      const used = [...entry.uses.keys()].sort();
+      const told = used.join("\n");
+      if (told === entry.usesTold || this.#entries.get(objectKeyOf(entry.spec)) !== entry) return;
+      if (this.#send({ t: "scopes", object: { kind, name }, used })) entry.usesTold = told;
+    });
   }
 
   async signOut(): Promise<"holder" | "folder" | "later"> {
@@ -691,7 +773,13 @@ class TabSync implements DeviceSync {
       viewAs: this.#options.viewAs,
       wipes: this.#app.signOuts.signOutRecord(),
     });
-    for (const entry of this.#entries.values()) this.#send({ t: "open", object: entry.spec });
+    for (const entry of this.#entries.values()) {
+      this.#send({ t: "open", object: entry.spec });
+      // A new hub knows of none.
+      entry.usesTold = "";
+      this.#setScopes(entry, NO_SCOPES);
+      this.#tellUses(entry);
+    }
   }
 
   #attach(port: MessagePort, generation: string) {
@@ -736,6 +824,12 @@ class TabSync implements DeviceSync {
     };
   }
 
+  #setScopes(entry: Entry, scopes: Scopes) {
+    if (entry.scopes === scopes) return;
+    entry.scopes = scopes;
+    for (const listener of [...entry.scopeListeners]) listener();
+  }
+
   // ---- The hub's messages -----------------------------------------------------
 
   #onHub(message: HubMessage) {
@@ -777,6 +871,11 @@ class TabSync implements DeviceSync {
           ? { tables: message.tables, version: message.version, notice: message.notice }
           : { tables: message.tables, version: message.version };
         for (const listener of [...(entry?.changeListeners ?? [])]) listener(change);
+        return;
+      }
+      case "scopes": {
+        const entry = this.#entries.get(message.object);
+        if (entry) this.#setScopes(entry, { held: new Set(message.held), refused: new Map(message.refused) });
         return;
       }
       case "settled": {

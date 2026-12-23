@@ -128,6 +128,13 @@ export type HubApp<Caller> = {
    * never take it, and one saved before ends as a late outcome.
    */
   maxWriteBytes?: number;
+  /**
+   * How long a replica keeps a part of an object's rows (a scope) after the
+   * last tab stopped using it, so that coming back shows it at once and
+   * offline (7 days when left out). Then it goes, with its rows. Not
+   * sooner, unless the device holds as many parts as it may (`MAX_SCOPES`).
+   */
+  scopeMs?: number;
 };
 
 export type HubDeps<Caller> = {
@@ -161,6 +168,8 @@ type Tab = {
   viewAs: boolean;
   /** The objects this tab opened, by key. */
   objects: Map<string, DeviceObjectSpec>;
+  /** The parts it uses of each, by the object's key. */
+  scopes: Map<string, readonly string[]>;
   ended: HubState["ended"];
   alive: boolean;
   hello: number;
@@ -222,7 +231,7 @@ export class SyncHub<Caller> {
 
   /** A tab's port (a shared worker's `connect`, or the holding tab's own channel). */
   connect(port: Port) {
-    const tab: Tab = { port, id: null, person: null, viewAs: false, objects: new Map(), ended: null, alive: true, hello: 0, live: new Map() };
+    const tab: Tab = { port, id: null, person: null, viewAs: false, objects: new Map(), scopes: new Map(), ended: null, alive: true, hello: 0, live: new Map() };
     this.#tabs.add(tab);
     port.onmessage = (event) => {
       const message = event.data as TabMessage;
@@ -255,6 +264,13 @@ export class SyncHub<Caller> {
         return this.#open(tab, message.object);
       case "close":
         return this.#close(tab, message.object);
+      case "scopes": {
+        const key = objectKeyOf(message.object);
+        if (!tab.id || !tab.objects.has(key)) return;
+        tab.scopes.set(key, message.used);
+        if (tab.person === this.#session?.person && !tab.ended) this.#links.get(key)?.useScopes(tab.id, message.used);
+        return;
+      }
       case "token": {
         const ask = this.#asks.get(message.id);
         if (!ask || ask.tab !== tab) return;
@@ -380,6 +396,7 @@ export class SyncHub<Caller> {
     const status: ReplicaStatus = link?.status ?? { phase: tab.ended === "reload" ? "reload" : "signed-out", version: null };
     this.#post(tab, { t: "status", object: key, status });
     if (link && (link.pending.size || link.lost)) this.#post(tab, { t: "writes", object: key, pending: link.pending.size, lost: link.lost });
+    if (link?.scopes) this.#post(tab, link.scopes);
     if (link?.late.length) this.#post(tab, { t: "late", object: key, outcomes: [...link.late] });
   }
 
@@ -387,6 +404,8 @@ export class SyncHub<Caller> {
     const key = objectKeyOf(object);
     if (!tab.objects.delete(key)) return;
     this.#closeLive(tab, key);
+    tab.scopes.delete(key);
+    if (tab.id) this.#links.get(key)?.useScopes(tab.id, []);
     this.#links.get(key)?.unwant();
   }
 
@@ -429,8 +448,12 @@ export class SyncHub<Caller> {
     tab.alive = false;
     this.#tabs.delete(tab);
     this.#closeLive(tab);
-    for (const key of tab.objects.keys()) this.#links.get(key)?.unwant();
+    for (const key of tab.objects.keys()) {
+      if (tab.id) this.#links.get(key)?.useScopes(tab.id, []);
+      this.#links.get(key)?.unwant();
+    }
     tab.objects.clear();
+    tab.scopes.clear();
     for (const [id, ask] of this.#asks) {
       if (ask.tab !== tab) continue;
       this.#asks.delete(id);
@@ -495,7 +518,11 @@ export class SyncHub<Caller> {
     if (!session) return;
     for (const tab of this.#tabs) {
       if (tab.person !== session.person || tab.ended) continue;
-      for (const spec of tab.objects.values()) this.#link(spec).want();
+      for (const [key, spec] of tab.objects) {
+        const link = this.#link(spec);
+        link.want();
+        link.useScopes(tab.id!, tab.scopes.get(key) ?? []);
+      }
     }
   }
 
@@ -688,6 +715,7 @@ export class SyncHub<Caller> {
       writeLimits: this.#deps.writeLimits,
       savedWrites: this.#app.savedWrites,
       maxWriteBytes: this.#app.maxWriteBytes,
+      scopeMs: this.#app.scopeMs,
       caller: () => this.#caller(),
       lastCaller: () => this.#session?.last ?? null,
       remembered: (last) => {

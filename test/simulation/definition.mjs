@@ -1,5 +1,6 @@
 import { eq, inArray } from "drizzle-orm";
 import { all, defineSync, migrations, notSent, on, own, Refusal, schemaVersionOf, visibility } from "../../examples/shared/define";
+import { scope, scopeKey } from "../../src/core/index.ts";
 import { cardComments, cards, cardsDefinition, cardsMigrations, cardsSchema, cardTags, roleOf } from "../workers/definitions.mjs";
 
 /**
@@ -41,8 +42,12 @@ const allowed = (ctx, args) => {
   if (args.refuse) throw new Refusal("conflict");
 };
 
-/** The Workers tests' rules, but a card written lists its own tags alone. */
-const sync = defineSync(cardsSchema, {
+/**
+ * The Workers tests' rules, but a card written lists its own tags alone. In
+ * parts, whose card it was doesn't settle which tags a device holds, so the
+ * dependency isn't `own()`.
+ */
+const rules = (scopes) => ({
   roles: ["editor", "reader"],
   roleOf,
   tables: {
@@ -58,11 +63,33 @@ const sync = defineSync(cardsSchema, {
         editor: { rows: all },
         reader: { rows: (caller, db) => inArray(cardTags.cardId, db.select({ id: cards.id }).from(cards).where(eq(cards.owner, caller.identity))) },
       },
-      dependsOn: [on(own(cards), "cardId")],
+      dependsOn: [on(scopes ? cards : own(cards), "cardId")],
     }),
     cardComments: visibility(cardComments, { roles: { editor: { rows: all } } }),
   },
+  scopes,
 });
+const sync = defineSync(cardsSchema, rules());
+
+/** Cards and their tags in parts: someone's, or one card's. The comments come whole. */
+const syncInParts = defineSync(
+  cardsSchema,
+  rules({
+    owner: {
+      args: (who) => typeof who === "string",
+      tables: {
+        cards: (who) => eq(cards.owner, who),
+        cardTags: (who, db) => inArray(cardTags.cardId, db.select({ id: cards.id }).from(cards).where(eq(cards.owner, who))),
+      },
+    },
+    card: { args: (id) => typeof id === "string", tables: { cards: (id) => eq(cards.id, id), cardTags: (id) => eq(cardTags.cardId, id) } },
+  }),
+);
+/** What a device may ask for, and one the object refuses. */
+export const PARTS = [...PEOPLE.map((person) => scope("owner", identityOf(person))), ...CARDS.map((id) => scope("card", id))].map(scopeKey);
+export const NO_PART = scopeKey(scope("owner", 7));
+/** Whether a row is in one of these parts, by the card it is of: written out by hand, as `MAY_SEE` is. */
+export const inParts = (parts, table, card, owner) => table === "card_comments" || parts.has(scopeKey(scope("card", card))) || parts.has(scopeKey(scope("owner", owner)));
 
 export const definition = {
   ...cardsDefinition,
@@ -122,8 +149,16 @@ export function migrateWrite({ method, args }, from) {
 }
 
 export const SCHEMA_VERSION = schemaVersionOf(definition);
+const releases = (one, two) => ({ 1: { definition: one, schemaVersion: schemaVersionOf(one) }, 2: { definition: two, schemaVersion: schemaVersionOf(two) } });
 /** The two releases, by number. */
-export const RELEASES = { 1: { definition, schemaVersion: SCHEMA_VERSION }, 2: { definition: nextDefinition, schemaVersion: schemaVersionOf(nextDefinition) } };
+export const RELEASES = releases(definition, nextDefinition);
+/** The same with the rows in parts: an instant write needs its card. */
+const needing = (its, sync) => ({
+  ...its,
+  sync,
+  methods: Object.fromEntries(Object.entries(its.methods).map(([name, method]) => [name, method.instant ? { ...method, needs: (args) => scope("card", args.card ?? args.id) } : method])),
+});
+export const RELEASES_IN_PARTS = releases(needing(definition, syncInParts), needing(nextDefinition, syncInParts));
 
 /**
  * The rules an object of the release before runs: a card written lists every

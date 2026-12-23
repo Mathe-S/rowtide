@@ -2,8 +2,8 @@
  * The schema version of a server's replicas. A replica built under another
  * version is replaced by a snapshot, since no migrations run on a device.
  * It changes when the migrations change, when a rule changes which tables,
- * keys or columns a role is sent or which of those columns it masks, or
- * when devices build replicas another way (`SYNC_REPLICA_FORMAT`).
+ * keys or columns a role is sent, which of those columns it masks or which
+ * scopes send a table in parts, or when devices build replicas another way (`SYNC_REPLICA_FORMAT`).
  *
  * Pure string hashing, so the device code can compute it too.
  */
@@ -23,6 +23,7 @@ export type VersionedTable = {
   readonly name: string;
   readonly key: readonly string[];
   readonly roles: ReadonlyMap<string, { readonly columns: readonly string[]; readonly masked: ReadonlyMap<string, unknown> }>;
+  readonly parts?: ReadonlyMap<string, unknown> | null;
 };
 
 /** `tags`: every migration's tag in the order they run, the platform's own included. */
@@ -35,6 +36,8 @@ export function syncSchemaVersion(tags: readonly string[], rules: Iterable<Versi
       roles: [...rule.roles.entries()]
         .map(([role, { columns, masked }]) => (masked.size ? ([role, columns, [...masked.keys()].sort()] as const) : ([role, columns] as const)))
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      // Likewise: a table no scope names keeps its version.
+      ...(rule.parts?.size ? { parts: [...rule.parts.keys()].sort() } : {}),
     }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return `${tags.length}.${fnv1a(JSON.stringify({ tags, tables, format: SYNC_REPLICA_FORMAT }))}`;

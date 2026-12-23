@@ -7,7 +7,7 @@ import { trackedStorage } from "../../examples/shared/tracking";
 import { CLOSE_TOKEN_EXPIRED, PING, PONG, readToken, TOKEN_PROTOCOL_PREFIX } from "../support/transport/app.mjs";
 import * as previous from "../support/previous.mjs";
 import { cardsSchema } from "../workers/definitions.mjs";
-import { argsIn, definition, identityOf, MAY_SEE, RELEASES, syncBefore } from "./definition.mjs";
+import { argsIn, definition, identityOf, inParts, MAY_SEE, RELEASES, RELEASES_IN_PARTS, syncBefore } from "./definition.mjs";
 
 /**
  * The object of a simulated run: the package's server code over SQLite
@@ -25,6 +25,8 @@ const NAMES = tableNames(cardsSchema);
 const CLOCK_TRUST_MS = 2 * 60_000;
 /** Another host's object may run these; the example's doesn't. */
 const CLOSE_RESTORED = 1012;
+
+const keysOf = (scopes = []) => new Set(scopes.map(core.scopeKey));
 
 export class SimObject {
   sockets = new Set();
@@ -51,7 +53,10 @@ export class SimObject {
   /** What was asked of the object, in order, and what it sent for each: for a real one to answer the same (trace.mjs). */
   trace = [];
 
-  constructor(world, sqlite3, { skew = 0, numbers = true, build = "now", pages = null, limits, checks = 0, unsent = [], counts }) {
+  constructor(world, sqlite3, { skew = 0, numbers = true, build = "now", pages = null, limits, checks = 0, unsent = [], parts = false, counts }) {
+    /** Whether it sends its cards in parts, and by socket, the parts its device asked for. */
+    this.parts = parts;
+    this.releases = parts ? RELEASES_IN_PARTS : RELEASES;
     this.world = world;
     this.sqlite3 = sqlite3;
     this.skew = skew;
@@ -71,15 +76,32 @@ export class SimObject {
     this.#open(null);
   }
 
+  /** The owner of each card, for the parts it is in. */
+  #owners() {
+    return new Map(this.db.selectArrays("SELECT id, owner FROM cards"));
+  }
+
+  /** Which of a table's visible rows are in these parts, by ID. */
+  within(parts, table, rows) {
+    if (!this.parts) return rows;
+    const owners = this.#owners();
+    return new Map(
+      [...rows].filter(([id]) => {
+        const card = table === "card_tags" ? JSON.parse(id)[0] : id;
+        return inParts(parts, table, card, owners.get(card));
+      }),
+    );
+  }
+
   /** Which release of the application it runs (`RELEASES`). */
   release = 1;
 
   get schemaVersion() {
-    return RELEASES[this.release].schemaVersion;
+    return this.releases[this.release].schemaVersion;
   }
 
   get rules() {
-    return this.build === "now" ? definition.sync : syncBefore;
+    return this.build === "now" ? this.releases[this.release].definition.sync : syncBefore;
   }
 
   get engine() {
@@ -113,7 +135,7 @@ export class SimObject {
       const { sql } = this.storage;
       const columns = sql.exec("SELECT name FROM pragma_table_info('cards')").toArray();
       const ran = !columns.length ? 0 : columns.some(({ name }) => name === "label") ? 2 : 1;
-      const { journal, migrations } = RELEASES[this.release].definition.migrations;
+      const { journal, migrations } = this.releases[this.release].definition.migrations;
       for (const { idx } of journal.entries.slice(ran))
         for (const statement of migrations[`m${String(idx).padStart(4, "0")}`].split("--> statement-breakpoint")) sql.exec(statement);
       createSyncTables(sql);
@@ -181,7 +203,7 @@ export class SimObject {
           this.tooOld.add(id);
           throw new Refusal("conflict");
         }
-        const method = RELEASES[this.release].definition.methods[name];
+        const method = this.releases[this.release].definition.methods[name];
         // The other release's, which a host's method refuses too.
         if (name === "cards.append" && !args[this.release === 1 ? "id" : "card"]) throw new Refusal("invalid_args");
         const now = deviceNow !== undefined && Math.abs(deviceNow - serverNow) <= CLOCK_TRUST_MS ? deviceNow : serverNow;
@@ -316,11 +338,12 @@ export class SimObject {
       const object = this;
       const ws = {
         tag: `socket-${++this.#sockets}`,
+        parts: new Set(),
         send: (data) => {
           if (!this.sockets.has(ws)) throw new Error("The socket is closed");
           if (data === PONG) return down(data);
           const message = JSON.parse(data);
-          if (["delta", "visible"].includes(message.t) && this.unsent.has(++this.#messages)) {
+          if (["delta", "visible", "followed", "unfollowed"].includes(message.t) && !message.refused && this.unsent.has(++this.#messages)) {
             const [change] = message.tables ?? [message];
             const same = `${message.t} ${change?.table} ${change?.upsert?.ids[0] ?? change?.remove?.[0]}`;
             if (!this.refusedOnce.has(same)) {
@@ -329,7 +352,7 @@ export class SimObject {
               throw new Error("The message is too large (simulated)");
             }
           }
-          this.#check(attachment.caller, message);
+          this.#check(attachment.caller, message, ws.parts);
           this.trace.at(-1).sent.push([ws.tag, data]);
           if (this.numbers || this.build === "now") return down(data);
           delete message.n;
@@ -387,7 +410,10 @@ export class SimObject {
       if (!this.numbers && this.build === "before") delete message.n;
       if (message.t === "sync") this.counts[`protocol${message.protocol}`]++;
       if (message.t === "rows") this.#asked.set(caller.identity, new Set([...(this.#asked.get(caller.identity) ?? []), ...message.ids]));
+      if (message.t === "sync") ws.parts = keysOf(message.scopes);
+      if (message.t === "follow") ws.parts.add(core.scopeKey(message));
       this.sync.receive(ws, this.engine.parseSyncClientMessage(message));
+      if (message.t === "unfollow") for (const key of keysOf(message.scopes)) ws.parts.delete(key);
     });
   }
 
@@ -413,7 +439,7 @@ export class SimObject {
           return { status: 200, body: snapshot };
         }
         const messages = this.sync.catchUp(caller, this.engine.parseSyncClientMessage(JSON.parse(body)), this.path);
-        for (const message of messages) this.#check(caller, message);
+        for (const message of messages) this.#check(caller, message, keysOf(JSON.parse(body).scopes));
         this.counts.requests++;
         this.#asks({ do: "catch-up", person: caller.userId, body, answer: JSON.stringify(messages) });
         return { status: 200, body: messages };
@@ -476,11 +502,13 @@ export class SimObject {
     return tables;
   }
 
-  #check(caller, message) {
+  /** `parts`: those the device asked for on the socket (`scopeKey`), or none in a snapshot. */
+  #check(caller, message, parts = new Set()) {
     const leak = (text) => this.problems.push(["leak", `to ${caller.identity}: ${text} in ${JSON.stringify(message).slice(0, 400)}`]);
-    if (message.t !== "delta" && message.t !== "visible") return;
+    if (message.t === "followed" || message.t === "unfollowed") this.counts[message.refused ? "refusedParts" : message.t]++;
+    if (!["delta", "visible", "followed", "unfollowed"].includes(message.t) || message.refused) return;
     this.counts.checked++;
-    const tables = this.visible(caller);
+    const tables = new Map([...this.visible(caller)].map(([table, { columns, rows }]) => [table, { columns, rows: this.within(parts, table, rows) }]));
     if (message.t === "visible") {
       for (const [id] of message.rows) if (!tables.get(message.table)?.rows.has(String(id))) leak(`${message.table} ${id} is listed`);
       // The cards a list is about are named in it: someone else's may not be.

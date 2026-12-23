@@ -13,3 +13,4 @@ isn't edited when the choice changes; a new one replaces it and says so.
 | [0005](0005-a-catch-up-moves-the-version-once.md) | A catch-up moves the version once, at its end |
 | [0006](0006-one-release-back.md) | Each end speaks the release before, and files go forward only |
 | [0007](0007-waiting-writes-cross-a-schema.md) | A waiting write is brought over on the device, and waits for the schema |
+| [0008](0008-parts-of-an-object.md) | A replica's rows are those of its scopes, at one version |

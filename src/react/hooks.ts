@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Json } from "../core/index.js";
-import type { ReplicaAnswer, ReplicaStatus, DeviceSync, DeviceSyncState, InstantWrite, LateOutcome } from "../browser/index.js";
+import { scopeKey, scopeOf, type Json } from "../core/index.js";
+import type { ReplicaAnswer, ReplicaStatus, DeviceSync, DeviceSyncState, InstantWrite, LateOutcome, ScopeState } from "../browser/index.js";
 import type { ReplicaReader, LateOutcomeSource } from "./replica-reader.js";
 
 /**
@@ -49,6 +49,33 @@ export function useReplicaQuery<R = Json>(replica: Pick<ReplicaReader, "watch"> 
     });
   }, [replica, method, key]);
   return held !== null && held.replica === replica && held.method === method && held.key === key ? held.answer : null;
+}
+
+const LOADING: ScopeState = Object.freeze({ ready: false, refused: null });
+
+/**
+ * Uses a part of the object's rows while the component is there, for the
+ * tables the object sends in parts: the device fetches it unless it holds it
+ * already, and keeps it for a while after (`HubApp.scopeMs`). A query that
+ * needs it is asked of the server until it is `ready`. `refused` says why
+ * the object doesn't give it. For "the last 90 days", pass the day itself,
+ * the same one all day: a part is named by its arguments.
+ */
+export function useScope(replica: Pick<ReplicaReader, "holdScope"> | null, name: string, args: Json = null): ScopeState {
+  const key = scopeKey({ scope: name, args });
+  const [held, setHeld] = useState<{ replica: unknown; key: string; state: ScopeState } | null>(null);
+  useEffect(() => {
+    if (!replica) return;
+    const part = replica.holdScope(scopeOf(key));
+    const show = (state: ScopeState) => setHeld({ replica, key, state });
+    show(part.state);
+    const stop = part.subscribe(show);
+    return () => {
+      stop();
+      part.release();
+    };
+  }, [replica, key]);
+  return held !== null && held.replica === replica && held.key === key ? held.state : LOADING;
 }
 
 const NO_OUTCOMES: readonly LateOutcome[] = Object.freeze([]);

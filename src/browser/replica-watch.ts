@@ -11,10 +11,11 @@ import type { ReplicaAnswer } from "./messages.js";
  * - **Never backwards.** A local answer older than one already given (a new
  *   holder reopens a replica at its saved version, which trails what was
  *   shown) is held back; the next notice or status change runs it again.
- * - **Not local.** After `not-ready` or `unavailable`, any notice or status
- *   change runs it again.
+ * - **Not local.** After `not-ready`, `unavailable` or `not-held`, any
+ *   notice or status change runs it again. So does a part of the object's
+ *   rows that came or went, whatever the last answer was.
  * - **Stalled.** A replica marked stalled runs it again even after a local
- *   answer: that answer may be behind, and the run says `unavailable`. After `unruled`, `no-method` or `history` it
+ *   answer: that answer may be behind, and the run says `unavailable`. After `unruled`, `unscoped`, `no-method` or `history` it
  *   doesn't run again: the build's code and rules decided that, not the
  *   replica's state (a handler whose reads depend on its data could read a
  *   ruled table next time; it stays with the object until it is watched
@@ -34,7 +35,7 @@ export type WatchSource = {
   onStatus(listener: (stalled: boolean) => void): () => void;
 };
 
-const RETRYABLE = new Set(["not-ready", "unavailable"]);
+const RETRYABLE = new Set(["not-ready", "unavailable", "not-held"]);
 
 export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnswer) => void): () => void {
   let stopped = false;

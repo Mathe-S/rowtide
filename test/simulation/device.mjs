@@ -3,7 +3,8 @@ import { deviceRunner } from "../../examples/shared/device";
 import * as previous from "../support/previous.mjs";
 import { diskFiles } from "../support/replicas.mjs";
 import { createHub, fakeToken, LOCATION, TAB_LOCK_PREFIX, TRANSPORT_VERSION } from "../support/transport/app.mjs";
-import { argsIn, definition, identityOf, migrateWrite, RELEASES, RULED } from "./definition.mjs";
+import { scopeKey } from "../../src/core/index.ts";
+import { argsIn, definition, identityOf, migrateWrite, NO_PART, RELEASES, RELEASES_IN_PARTS, RULED } from "./definition.mjs";
 
 /**
  * A browser of a simulated run: one person, a disk that outlives it, the
@@ -17,12 +18,14 @@ const TOKEN_MS = 10 * 60_000;
 const UNUSED_MS = 30 * 24 * 60 * 60_000;
 const OBJECT = { kind: definition.kind, name: "home" };
 /** What each release of the application gives a page: its spec and its device code. */
-const CODE = Object.fromEntries(
-  Object.entries(RELEASES).map(([release, { definition: its, schemaVersion }]) => [
+const codeOf = (releases) => Object.fromEntries(
+  Object.entries(releases).map(([release, { definition: its, schemaVersion }]) => [
     release,
     { spec: { ...OBJECT, schemaVersion, migrations: its.migrations }, runner: { ...deviceRunner(its), ...(release === "2" ? { migrateWrite } : {}) } },
   ]),
 );
+const CODE = codeOf(RELEASES);
+const CODE_IN_PARTS = codeOf(RELEASES_IN_PARTS);
 /** Its browser code: this one's, and the release's before. */
 const BUILDS = { now: browser, before: previous.browser };
 
@@ -55,7 +58,10 @@ export class SimDevice {
   #tabs = 0;
   #calls = 0;
 
-  constructor(world, sqlite3, object, index, person, counts, build = "now") {
+  /** `parts`: those its first tab uses, when the object sends its cards in parts, and how long one is kept after. */
+  constructor(world, sqlite3, object, index, person, counts, build = "now", parts = null) {
+    this.code = object.parts ? CODE_IN_PARTS : CODE;
+    this.parts = parts;
     this.build = build;
     this.world = world;
     this.sqlite3 = sqlite3;
@@ -108,7 +114,7 @@ export class SimDevice {
     this.wasBefore ||= this.build === "before";
     const hub = createHub({
       Hub: BUILDS[this.build].SyncHub,
-      app: { callerOf: (_token, person) => asCaller(person) },
+      app: { callerOf: (_token, person) => asCaller(person), ...(this.parts ? { scopeMs: this.parts.keepMs } : {}) },
       origin: ORIGIN,
       openSocket: (url, protocols, handlers) => this.#openSocket(hub, protocols, handlers),
       fetch: (input, init) => this.#fetch(input, init),
@@ -203,9 +209,26 @@ export class SimDevice {
     };
     channel.other.onmessage = ({ data }) => this.#heard(tab, data);
     channel.other.postMessage({ t: "hello", v: TRANSPORT_VERSION, tab: id, person: this.person, viewAs: false, wipes: [] });
-    channel.other.postMessage({ t: "open", object: CODE[this.release].spec });
+    channel.other.postMessage({ t: "open", object: this.code[this.release].spec });
     this.tabs.push(tab);
+    if (this.parts && this.tabs.length === 1) this.use(0, this.parts.used);
     return tab;
+  }
+
+  /** The parts a tab uses from now on; its first tab does after a restart too. */
+  use(at, used) {
+    const tab = this.tabs[at % this.tabs.length];
+    if (!tab) return false;
+    if (tab === this.tabs[0]) this.parts.used = used;
+    tab.used = used;
+    tab.port.postMessage({ t: "scopes", object: OBJECT, used });
+    return true;
+  }
+
+  /** Whether the replica holds every part its tabs use, but for one no object gives. */
+  get complete() {
+    if (!this.parts || !this.replica || this.replica.closed) return true;
+    return this.tabs.every(({ used = [] }) => used.every((key) => key === NO_PART || this.replica.scopes.has(key)));
   }
 
   /**
@@ -264,7 +287,7 @@ export class SimDevice {
         return store;
       },
       fetch: (input, init) => this.#fetch(input, init, tab),
-      loadRunner: async () => CODE[this.release].runner,
+      loadRunner: async () => this.code[this.release].runner,
     });
     const channel = world.channel(`${tab.id} holder`, this);
     serveRpc(channel.other, holder.handlers(), undefined, HOLDER_IMMEDIATE_OPS);
@@ -283,6 +306,9 @@ export class SimDevice {
       case "status":
         if (tab === this.tabs[0]) this.log?.(`${this.name} status ${JSON.stringify(message.status)}`);
         tab.status = message.status;
+        return;
+      case "scopes":
+        tab.held = message.held;
         return;
       case "answer":
         tab.answers.get(message.id)?.(message);
@@ -558,6 +584,8 @@ export class SimDevice {
     return this.#look(() =>
       this.replica.savedWrites.all().filter(({ id, method, args }, at, list) => {
         if (method !== "cards.append" || this.object.everRan.has(id)) return false;
+        // Its part went before it did, or comes again after a snapshot.
+        if (this.parts && !this.replica.scopes.has(scopeKey({ scope: "card", args: args.card ?? args.id }))) return false;
         // The build before keeps one of the release before as it was, which doesn't run any more, and calls it one of the next.
         if (this.writes.get(id)?.undone && !args[this.release === 1 ? "id" : "card"]) return false;
         const marks = this.replica.db.selectValue("SELECT body FROM cards WHERE id = ?", [args.card ?? args.id])?.split("+");
@@ -580,10 +608,12 @@ export class SimDevice {
       const allowed = visible.get(table);
       const columns = allowed?.columns.length ? allowed.columns : ["rowid"];
       const held = replica.db.selectArrays(`SELECT ${columns.map((column) => `"${column}"`).join(", ")} FROM "${table}"`).map((row) => JSON.stringify(row));
-      const want = [...(allowed?.rows.values() ?? [])];
+      const want = allowed ? [...object.within(replica.scopes, table, allowed.rows).values()] : [];
       const [a, b] = [held.sort().join("\n"), want.sort().join("\n")];
       if (a !== b) found.push(`${table}: holds [${held.join(" ")}], may see [${want.join(" ")}]`);
     }
+    for (const { held = [], id } of this.parts ? this.tabs : [])
+      if ([...held].sort().join() !== [...replica.scopes].sort().join()) found.push(`${id} was told it holds [${held.join(" ")}], and it holds [${[...replica.scopes].join(" ")}]`);
     return found;
   }
 }

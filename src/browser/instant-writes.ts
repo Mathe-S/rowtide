@@ -262,6 +262,19 @@ export class ReplicaWrites<Caller> {
     });
   }
 
+  /** The parts the waiting writes need: without them, they wouldn't show. */
+  needs(runner: ReplicaRunner<Caller> | null): Set<string> {
+    const needed = new Set<string>();
+    for (const { method, args } of this.#writes) {
+      try {
+        for (const key of runner?.needs?.(method, args) ?? []) needed.add(key);
+      } catch {
+        // It doesn't run here either.
+      }
+    }
+    return needed;
+  }
+
   /** A write as the list has it. */
   listed(id: string): ReplicaWrite<Caller> | undefined {
     return this.#writes.find((write) => write.id === id);
@@ -471,6 +484,7 @@ export class ReplicaWrites<Caller> {
       caller: write.caller,
       id: write.id,
       now: write.now,
+      scopes: replica.scopes,
     };
     replica.db.exec("SAVEPOINT instant_write");
     let result: ReplicaWriteResult;

@@ -23,7 +23,7 @@ one from `MIN_SYNC_PROTOCOL` on, now 1.
 
 What protocol 2 adds: `n` is required; `visible` may come in parts and be
 about some parents alone; `sync`, `delta`, the snapshot and `mut` name the
-object's life; snapshots come in pages; `outcome`; `follow` and `followed`.
+object's life; snapshots come in pages; `outcome`; `follow`, `unfollow` and their answers.
 
 A field either end doesn't know is ignored, so one may be added without a
 new number. A message the other end would act on wrongly needs one.
@@ -44,7 +44,8 @@ the rules below rely on.
 | `rows` | `table`, `ids` | The rows it lacks after a `visible`, 5,000 IDs at most. |
 | `check` | | It takes the offer of a `checks`. |
 | `outcome` | `id` | Did my write with this ID run? Sent once the object has answered `sync` in protocol 2. |
-| `follow` | `scope`, `args` | One more part of the object's rows. Reserved: every object answers with `refused` for now. |
+| `follow` | `scope`, `args` | One more [part of the object](#parts-of-an-object). |
+| `unfollow` | `scopes` | These parts no longer: a list of `{ scope, args }`. |
 
 Two more are the host's to handle, in the shape the link sends them:
 `auth` (`token`), answered with `authOk`, and `mut` (`id`, `method`, `args`,
@@ -63,7 +64,8 @@ Each carries the `n` of the socket's last `sync`.
 | `delta` | `from`, `to`, `tables`, `applied`, `changed?`, `life?` | Per table, rows to upsert as they are now and IDs to remove. `applied`: the person's own writes in the range. `changed`: what the commit wrote, for the host's own queries. |
 | `visible` | `version`, `table`, `rows`, `part?`, `among?` | The IDs of the rows the person may hold, each with the version of its last write. |
 | `outcome` | `id`, `ran` | Whether there is a receipt for that write of the person's. |
-| `followed` | `scope`, `args`, `version` or `refused` | The answer to `follow`. |
+| `followed` | `scope`, `args`, and `version`, `tables`, `part?` or `refused` | The answer to `follow`: the rows of the part, as a delta has them, or why not (`invalid_args`, `too_large`). |
+| `unfollowed` | `scopes`, `version`, `tables`, `part?` | The answer to `unfollow`: under `remove`, the rows no other part of the device has. |
 | `checks`, `check` | `version`, `tables` | An offer to compare, and the counts and checksums to compare with. |
 | `error` | `error` (`code`, `data?`), `id?` | With an `id`, a write's refusal. Without, a `sync` that failed: `forbidden` deletes the replica, any other is tried again. |
 | `reload` | | The page's code is too old. |
@@ -71,8 +73,8 @@ Each carries the `n` of the socket's last `sync`.
 ### What a `sync` gets
 
 1. **`snapshot`** when the replica has no version, its label differs from
-   the caller's now, its version is past the object's, or it is of another
-   life.
+   the caller's now, its version is past the object's, it is of another
+   life, or it names a scope the object doesn't have.
 2. **A catch-up** otherwise. It ends at the object's version:
    - *From the log*: one `delta` or more, then a `visible` for each table
      whose dependencies were written. Only the last delta moves the version;
@@ -109,6 +111,31 @@ the messages of step 1 or 2 as a JSON array, and leaves nothing behind.
 - **The version saved for the next `sync` trails.** It moves past a commit
   only once the next delta shows that all of the commit's messages came, and
   no row asked for is still out.
+
+### Parts of an object
+
+An object may send some of its tables in parts
+([scopes](scopes.md)). Then "the rows the person may hold" means, for those
+tables, the ones that one of the device's scopes has as well. Everything
+above holds with that reading, and:
+
+- **A snapshot has no rows of a table in parts**, and leaves the device with no
+  scopes. It follows them after its next `sync`.
+- **`sync` names every scope the replica holds**, 100 at most. The object keeps
+  them for the socket. Later deltas and lists are of the rows within them. A
+  row written that none of them has comes under `remove`.
+- **`followed` and `unfollowed` come at the replica's version**: the object
+  first sends what was committed before. At any other version the device is out
+  of step.
+- **`part: [at, of]`** as for a list. The rows and the change to the scopes are
+  applied together with the last, in one transaction.
+- `follow` and `unfollow` go out only on a socket whose `sync` was answered in
+  protocol 2. A device that `sync`s again names what it holds by then, and asks
+  again for what it still lacks.
+- A scope is known by its key: `[name, args]` as JSON with the keys of objects in
+  order and only ASCII characters. Name and arguments may take 100 bytes so.
+
+([why](decisions/0008-parts-of-an-object.md))
 
 ## A snapshot
 
@@ -168,7 +195,7 @@ migrations make the object's tables; beside them:
 | `_pending` | The writes that wait, in order: ID, method, arguments, the time they were made, the caller, the clock's offset, the schema version and life of the replica they were made in, and `sent`: whether they may have gone out (null: not known). |
 | `_pending_ended` | Writes that ended without being applied and that no tab has shown. |
 | `_undo`, `_undo_state` | How to take the waiting writes back, filled by triggers. |
-| `_scopes` | The parts of the object it holds. Reserved; empty for now. |
+| `_scopes` | The [parts of the object](#parts-of-an-object) it holds, by key, and when each was last used. |
 
 `PRAGMA user_version` holds the format, `REPLICA_FORMAT`:
 

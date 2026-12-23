@@ -1,8 +1,8 @@
-import { CATCH_UP_WINDOW_MS, SYNC_PROTOCOL, type Json } from "../core/index.js";
+import { CATCH_UP_WINDOW_MS, MAX_SCOPE_SIZE, MAX_SCOPES, scopeKey, scopeOf, SYNC_PROTOCOL, type Json, type SyncErrorCode } from "../core/index.js";
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
 import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./replica.js";
-import type { ReplicaState, DrainArgs, ForgetArgs, HolderWriteResult, OpenArgs, OpenedReplica, RememberArgs, SnapshotOutcome, WriteArgs } from "./holder.js";
+import type { ReplicaState, DrainArgs, ForgetArgs, HolderWriteResult, OpenArgs, OpenedReplica, RememberArgs, SnapshotOutcome, UseScopesArgs, WriteArgs } from "./holder.js";
 import type { ReplicaInboxItem, DrainResult, WriteSettled } from "./instant-writes.js";
 import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
@@ -84,6 +84,12 @@ import { TokenRefresh } from "./session-tokens.js";
  *   `mut` (again on each new socket, before newer ones), tells its tab once
  *   the object settled it (the answers go through `drain`), and keeps the
  *   drop limits. While the socket is down, writes run in the replica and wait.
+ * - **Parts of the rows** (scopes): each tab says which it uses
+ *   (`useScopes`). What the replica lacks of them is asked for with `follow`
+ *   once the object has answered the socket's `sync`, and again after every
+ *   `sync`, which names the ones held. A part no tab uses stays for the
+ *   host's `scopeMs`, then `unfollow` drops it with its rows; sooner when
+ *   there is no room for another.
  * - **Whether a write ran** (`outcome`) is asked on the socket: for a tab, and
  *   for a write given up here that an earlier visit may have sent, so the
  *   person hears of it only when it didn't run or no one can say.
@@ -128,6 +134,13 @@ const MAX_VAIN_ASKS = 3;
 
 /** How long a returning replica's catch-up over HTTP may take before the socket's is waited for alone. */
 export const CATCH_UP_WAIT_MS = 3_000;
+
+/** How long a replica keeps a part of the rows after it was last used, unless the host says otherwise. */
+export const DEFAULT_SCOPE_MS = 7 * 24 * 60 * 60_000;
+/** When a link that holds parts first looks for ones to drop, out of the way of the page's opening, and the least and most it waits after that. */
+const FIRST_TIDY_MS = 5_000;
+const TIDY_AGAIN_MS = 60_000;
+const TIDY_MS = 60 * 60_000;
 
 export type StopReason = Extract<ReplicaPhase, "forbidden" | "schema-mismatch" | "too-large" | "reload" | "signed-out">;
 
@@ -179,6 +192,8 @@ export type LinkHost = {
   /** The host's limits for a replica that saves its writes: how old one may be and still be sent (`CATCH_UP_WINDOW_MS`), and how many may wait (`DEFAULT_SAVED_WAITING_WRITES`). */
   savedWrites?: { maxAgeMs?: number; maxWaiting?: number };
   maxWriteBytes?: number;
+  /** How long a part of the rows stays after its last use (`DEFAULT_SCOPE_MS`). */
+  scopeMs?: number;
   /** Tests: the drop limits instead of 200 writes and two minutes. */
   writeLimits?: { writes: number; ms: number };
   /** Tests: `HOLDER_STALL_MS` instead. */
@@ -324,6 +339,18 @@ export class ObjectLink<Caller> {
   #undoing = 0;
   /** Ended writes to clear from the replica once one is open. */
   #clearLater = new Set<string>();
+  /** The parts of the rows each tab uses (`scopeKey`). */
+  readonly #used = new Map<string, readonly string[]>();
+  /** The parts the replica holds. */
+  #held: ReadonlySet<string> = new Set();
+  /** The parts asked for since the last `sync`, and those it was told to drop. */
+  readonly #following = new Set<string>();
+  readonly #dropping = new Set<string>();
+  /** The parts in use that the object doesn't give. */
+  readonly #refusedScopes = new Map<string, SyncErrorCode>();
+  #tidyTimer: ReturnType<typeof setTimeout> | null = null;
+  /** There was something to drop, and no object to say so to. */
+  #tidyDue = false;
   /** Called once the link closes itself for being idle. */
   onIdle: (() => void) | null = null;
   /** The application's channels on this socket (`SocketChannels`). */
@@ -579,6 +606,127 @@ export class ObjectLink<Caller> {
     this.#restartTimer = null;
   }
 
+  // ---- Parts of the rows ---------------------------------------------------------
+
+  /** What the tabs hear of the parts: those held, and those refused. Null while there is nothing to say. */
+  get scopes(): Extract<HubMessage, { t: "scopes" }> | null {
+    if (!this.#held.size && !this.#refusedScopes.size) return null;
+    return { t: "scopes", object: this.key, held: [...this.#held], refused: [...this.#refusedScopes] };
+  }
+
+  /** Every part `tab` uses from now on. */
+  useScopes(tab: string, used: readonly string[]) {
+    const before = this.#allUsed();
+    if (used.length) this.#used.set(tab, used);
+    else if (!this.#used.delete(tab)) return;
+    const now = this.#allUsed();
+    const released = [...before].filter((key) => !now.has(key));
+    // Used again, it is asked for again.
+    for (const key of released) if (this.#refusedScopes.delete(key)) this.#following.delete(key);
+    // One that found no room may have the place of one let go.
+    if (released.length) this.#askAgainForRoom();
+    if (this.#closed || this.#stopped) return;
+    this.#enqueue(async () => {
+      if (released.some((key) => this.#held.has(key))) {
+        // They stay for `scopeMs` from now.
+        await this.#withReplica(async (holder, id) => void (await holder.call("useScopes", { id, used: [...released, ...now], before: Number.NEGATIVE_INFINITY } satisfies UseScopesArgs)));
+        this.#tidyIn(Math.min(this.#scopeMs, TIDY_MS));
+      }
+      await this.#followUsed();
+    });
+  }
+
+  get #scopeMs(): number {
+    return this.#host.scopeMs ?? DEFAULT_SCOPE_MS;
+  }
+
+  #allUsed(): Set<string> {
+    return new Set([...this.#used.values()].flat());
+  }
+
+  /** The object has answered this socket's last `sync` in this build's protocol, and sends rows. */
+  get #mayFollow(): boolean {
+    return this.#socketSynced && this.#answered && !this.#quiet && this.#speaks === SYNC_PROTOCOL && !this.#stopped && !this.#closed;
+  }
+
+  /** Asks for the parts in use that the replica lacks, in its turn of the queue. */
+  async #followUsed() {
+    if (this.#tidyDue && this.#mayFollow) await this.#tidy();
+    const missing = [...this.#allUsed()].filter((key) => (!this.#held.has(key) || this.#dropping.has(key)) && !this.#following.has(key));
+    if (!missing.length) return;
+    // Longer than an object reads: it would take the message for a broken one.
+    const wrong = missing.filter((key) => key.length > MAX_SCOPE_SIZE);
+    for (const key of wrong) this.#refuse(key, "invalid_args");
+    const asked = missing.filter((key) => !wrong.includes(key));
+    if (!asked.length || !this.#mayFollow) return;
+    const holding = new Set([...this.#held, ...this.#following].filter((key) => !this.#dropping.has(key) && !this.#refusedScopes.has(key)));
+    const over = holding.size + asked.length - MAX_SCOPES;
+    if (over > 0) await this.#tidy(over);
+    await this.#withReplica(async () => {
+      if (!this.#mayFollow) return;
+      for (const key of asked) if (this.#send({ t: "follow", ...scopeOf(key) })) this.#following.add(key);
+    });
+  }
+
+  /** Drops the parts no one has used for `scopeMs`, and `room` more if so many are idle. In its turn of the queue. */
+  async #tidy(room = 0) {
+    await this.#withReplica(async (holder, id) => {
+      const args: UseScopesArgs = { id, used: [...this.#allUsed()], before: Date.now() - this.#scopeMs, room };
+      const idle = (await holder.call<string[]>("useScopes", args)).filter((key) => !this.#dropping.has(key));
+      this.#tidyDue = idle.length > 0 && !(this.#mayFollow && this.#send({ t: "unfollow", scopes: idle.map(scopeOf) }));
+      if (this.#tidyDue) return;
+      for (const key of idle) this.#dropping.add(key);
+    });
+  }
+
+  /** Looks for parts to drop after `ms`, then every hour, while the replica holds any. */
+  #tidyIn(ms: number) {
+    if (this.#tidyTimer) clearTimeout(this.#tidyTimer);
+    this.#tidyTimer = setTimeout(() => {
+      this.#tidyTimer = null;
+      if (this.#closed || this.#stopped || !this.#held.size) return;
+      void this.#enqueue(() => this.#tidy());
+      this.#tidyIn(Math.max(TIDY_AGAIN_MS, Math.min(this.#scopeMs, TIDY_MS)));
+    }, ms);
+  }
+
+  #refuse(key: string, code: SyncErrorCode) {
+    this.#following.add(key);
+    if (this.#refusedScopes.get(key) === code) return;
+    this.#refusedScopes.set(key, code);
+    this.#tellScopes();
+  }
+
+  /** The replica holds these parts now. */
+  #holds(keys: readonly string[]) {
+    const before = this.#held;
+    const same = keys.length === before.size && keys.every((key) => before.has(key));
+    if (same) return;
+    this.#held = new Set(keys);
+    for (const key of this.#held) {
+      this.#refusedScopes.delete(key);
+      if (!this.#dropping.has(key)) this.#following.delete(key);
+    }
+    for (const key of [...this.#dropping]) if (!this.#held.has(key)) this.#dropping.delete(key);
+    // Some went: there may be room for one refused before.
+    if (keys.length < before.size) this.#askAgainForRoom();
+    if (this.#held.size && !this.#tidyTimer) this.#tidyIn(FIRST_TIDY_MS);
+    this.#tellScopes();
+  }
+
+  #askAgainForRoom() {
+    for (const [key, code] of this.#refusedScopes) {
+      if (code !== "too_large") continue;
+      // The tabs hear of it with its answer.
+      this.#refusedScopes.delete(key);
+      this.#following.delete(key);
+    }
+  }
+
+  #tellScopes() {
+    this.#host.notify({ t: "scopes", object: this.key, held: [...this.#held], refused: [...this.#refusedScopes] });
+  }
+
   // ---- Waiting writes and outcomes -------------------------------------------------
 
   /** What waits for the object, oldest first. */
@@ -733,7 +881,7 @@ export class ObjectLink<Caller> {
     };
     const holder = this.#host.holder();
     const replica = this.#replica;
-    if (!holder || !replica || replica.generation !== holder.generation) return { label: null, version: null, savedVersion: null, tables: {}, writes: [], link };
+    if (!holder || !replica || replica.generation !== holder.generation) return { label: null, version: null, savedVersion: null, scopes: [], tables: {}, writes: [], link };
     const state = await holder.call<ReplicaState & { tables: Record<string, number>; writes: string[] }>("inspect", { id: replica.id });
     return { ...state, link };
   }
@@ -927,6 +1075,7 @@ export class ObjectLink<Caller> {
       this.#replica = { id: opened.id, generation: holder.generation };
       // It opens at its saved version: what waits here for the replica before it no longer fits.
       this.#asked++;
+      this.#holds(opened.scopes);
       this.#saves = opened.saved !== false;
       if (opened.lastCaller) this.#host.remembered?.(opened.lastCaller);
       this.#remember();
@@ -1100,7 +1249,13 @@ export class ObjectLink<Caller> {
         this.#checkOffered = message.n ?? this.#socketAsked;
         return this.#enqueue(async () => this.#askCheck());
       case "check":
+      case "unfollowed":
         return this.#take(message, message.n ?? this.#socketAsked);
+      case "followed":
+        if (!("refused" in message)) return this.#take(message, message.n ?? this.#socketAsked);
+        // One that answers an earlier `sync` is asked for again.
+        if ((message.n ?? this.#socketAsked) === this.#asked) this.#refuse(scopeKey(message), message.refused);
+        return;
       case "reload":
         return this.#host.reload();
       case "error":
@@ -1224,9 +1379,9 @@ export class ObjectLink<Caller> {
       }
       return false;
     }
-    let result: DrainResult & { whole?: boolean };
+    let result: DrainResult & { whole: boolean; scopes: string[] };
     try {
-      result = await holder.call<DrainResult & { whole?: boolean }>("drain", { id: replica.id, items } satisfies DrainArgs);
+      result = await holder.call<DrainResult & { whole: boolean; scopes: string[] }>("drain", { id: replica.id, items } satisfies DrainArgs);
     } catch (error) {
       // The replica rolled back: deltas come again after `sync`, the object's answers don't, so they wait for the next turn.
       this.#inbox.unshift(...answers.map((item) => ({ item })));
@@ -1248,6 +1403,7 @@ export class ObjectLink<Caller> {
       reconnected ? undefined : noticeOf(items),
       !reconnected && noticeHeldAtVersion(items),
     );
+    this.#holds(result.scopes);
     if (result.status === "applied" && result.deltas) this.#mend();
     // The object answers `rows` only on a socket that has sent `sync`. Asked after a catch-up over HTTP, they
     // go with that `sync`: it names the saved version, which stays before the `visible` lists (replica.ts).
@@ -1269,10 +1425,11 @@ export class ObjectLink<Caller> {
         return [{ id: write.id, method: write.method, madeAt: write.now, endedAt: Date.now(), outcome: "refused" as const, error: outcome.error }];
       }),
     );
-    this.#whole = result.status === "applied" && result.whole === true;
+    this.#whole = result.status === "applied" && result.whole;
     if (result.checked && this.#checked(result.checked)) return false;
     this.#askCheck();
-    if (result.status !== "applied" && this.#host.holder() === holder) await this.#withReplica((now, id) => this.#sendSync(now, id));
+    if (result.status === "applied") await this.#followUsed();
+    else if (this.#host.holder() === holder) await this.#withReplica((now, id) => this.#sendSync(now, id));
     return false;
   }
 
@@ -1299,6 +1456,7 @@ export class ObjectLink<Caller> {
     this.#enqueue(() =>
       this.#withReplica(async (holder, id) => {
         await holder.call<ReplicaState>("reset", { id });
+        this.#holds([]);
         this.#changed([], null, "catching-up", undefined);
         await this.#sendSync(holder, id);
       }),
@@ -1310,6 +1468,7 @@ export class ObjectLink<Caller> {
     if (labelSchemaVersion(schema) !== this.spec.schemaVersion) {
       // The object's replicas are built by other code: empty this one rather than download what it can't hold.
       await holder.call<ReplicaState>("reset", { id });
+      this.#holds([]);
       return this.#otherSchema(schema);
     }
     const url = this.#host.snapshotUrl(path);
@@ -1327,17 +1486,22 @@ export class ObjectLink<Caller> {
     switch (outcome.status) {
       case "applied":
         this.#counters.snapshots++;
+        this.#holds([]);
         // A whole snapshot names nothing: anything may have changed.
         this.#changed(outcome.tables, outcome.version, "catching-up", undefined);
         return this.#sendSync(holder, id);
       case "schema-mismatch":
         return this.#otherSchema(outcome.schema);
       case "cut":
+        this.#holds([]);
         this.#changed([], null, "catching-up", undefined);
         throw new Error(outcome.reason);
       case "refused":
         if (outcome.code === "forbidden") return this.#forbidden();
-        if (outcome.emptied) this.#changed([], null, "catching-up", undefined);
+        if (outcome.emptied) {
+          this.#holds([]);
+          this.#changed([], null, "catching-up", undefined);
+        }
         if (outcome.code === "token_expired" || outcome.code === "unauthenticated") {
           await this.#host.token({ force: true });
         }
@@ -1367,6 +1531,7 @@ export class ObjectLink<Caller> {
     // Its refusals of the writes sent after `sync` are right behind: without them, those might have run.
     await this.#lastWord();
     if (this.#stopped || this.#closed) return;
+    this.#holds([]);
     this.stop("forbidden");
     await this.#host.wipeReplica(this.spec);
   }
@@ -1376,6 +1541,8 @@ export class ObjectLink<Caller> {
     if (!socket) return;
     // From here on, what the object sent before no longer fits the replica.
     const n = ++this.#asked;
+    this.#following.clear();
+    this.#dropping.clear();
     this.#whole = false;
     // An object that numbers nothing may still have rows on their way: ask it on a new socket, where they can't come.
     if (!this.#quiet && !this.#numbered) {
@@ -1393,6 +1560,8 @@ export class ObjectLink<Caller> {
     this.#step("sync-sent");
     // A replica the request caught up stays current: the socket brings what came after.
     if (this.#status.phase !== "current") this.#setPhase("catching-up");
+    // On a socket that has answered one before, they needn't wait for the answer to this one.
+    await this.#followUsed();
   }
 
   /**
@@ -1710,7 +1879,10 @@ export class ObjectLink<Caller> {
     if (++this.#failures >= FAILURES_BEFORE_RESET) {
       this.#failures = 0;
       this.#counters.resets++;
-      await holder.call("reset", { id }).catch(() => undefined);
+      await holder.call("reset", { id }).then(
+        () => this.#holds([]),
+        () => undefined,
+      );
     }
     this.#resyncLater();
   }
@@ -1812,8 +1984,8 @@ export class ObjectLink<Caller> {
 
   #clearTimers() {
     this.#clearSocketTimers();
-    for (const timer of [this.#retryTimer, this.#resyncTimer, this.#idleTimer, this.#behindTimer]) if (timer) clearTimeout(timer);
-    this.#retryTimer = this.#resyncTimer = this.#idleTimer = this.#behindTimer = null;
+    for (const timer of [this.#retryTimer, this.#resyncTimer, this.#idleTimer, this.#behindTimer, this.#tidyTimer]) if (timer) clearTimeout(timer);
+    this.#retryTimer = this.#resyncTimer = this.#idleTimer = this.#behindTimer = this.#tidyTimer = null;
   }
 }
 

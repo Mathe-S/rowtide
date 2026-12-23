@@ -54,6 +54,7 @@ one may not type-check.
 | [Architecture](docs/architecture.md) | The pieces, and the life of a read and a write |
 | [Schema and migrations](docs/schema-and-migrations.md) | Schema versions and changing a schema |
 | [Auth and visibility](docs/auth-and-visibility.md) | Tokens, roles, rules and what the host must check |
+| [Large objects](docs/scopes.md) | Scopes: a device holds the parts it uses |
 | [Writes](docs/writes.md) | Optimistic writes, replay, receipts and their limits |
 | [Recovery](docs/recovery.md) | What mends itself, and troubleshooting |
 | [Limitations](docs/limitations.md) | Limits, supported browsers, stability and upgrades |

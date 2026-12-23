@@ -179,6 +179,13 @@ three replicas as three sets of rows: the owner gets all three, the assignee
 gets all three, and another member gets only the document. No member gets the
 owner's note ([the check](../examples/verify/workspace.mjs)).
 
+### Rules and parts
+
+An object may send some tables [in parts](scopes.md). That only narrows what
+a rule gives: a row reaches a device when the rule lets it *and* one of the
+device's scopes has it. The arguments of a scope come from the device, so
+check them; they never prove anything about the person.
+
 ### Dependencies on one row
 
 A write to a table in `dependsOn` sends each device the IDs of all the rows
@@ -239,7 +246,9 @@ Rules keep rows and column values from a role. These still reach it:
   socket. A write to a column a role isn't sent sends that role the row
   again, without the column.
 - **Some IDs of rows a role can't hold.** A row ID is the primary key, all
-  parts of it. When a row changes, a role with `rows: all` can be told the
+  parts of it. In a table sent [in parts](scopes.md#what-it-costs-and-the-limits),
+  a device hears the IDs of written rows its role may see in parts it doesn't
+  hold. When a row changes, a role with `rows: all` can be told the
   ID of a `history` row, and a scoped role the ID of a row in the caller's
   scope that its `rows` condition leaves out. Keep private data out of
   primary keys.

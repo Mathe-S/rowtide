@@ -35,7 +35,7 @@ are sure of it.
    `conflict` ([why](writes.md#write-ids-receipts-and-retries)). If your
    object checks incoming messages against a schema, let `life` through.
 4. **Socket messages.** If your object checks or lists what a device may
-   send, add `follow`. If you make the sync tables in migrations of your own,
+   send, add `follow` and `unfollow`. If you make the sync tables in migrations of your own,
    add `_sync_meta`; `reconcileTriggers` makes it when it is missing.
 5. **`settled` says how a write ended** in `outcome` instead of `ok`:
 
@@ -60,6 +60,11 @@ are sure of it.
 9. **Optional: `on()`**, for a dependency where each row hangs on one row of
    the other table ([how](auth-and-visibility.md#dependencies-on-one-row)).
    It isn't part of the schema version, so no replica is replaced for it.
+10. **Optional: scopes**, for an object too large to hold whole
+   ([how](scopes.md)). Pass `scopes` to `compileVisibility`, keep them in the
+   rules you give `SocketSync`, and pass `scopes` and `needs` to
+   `createReplicaRunner`. A page of 0.2 can't read an object with scopes: it
+   is asked to reload for the new schema version.
 
 ## Names
 

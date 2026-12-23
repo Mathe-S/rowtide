@@ -10,13 +10,16 @@ import {
   own,
   syncCallerOf,
   syncSchemaVersion,
+  type CompiledScope,
   type ReplicaMigrations,
   type Json,
   type NotSent,
   type OnDependency,
   type OwnDependency,
   type SchemaReader,
+  type ScopeInput,
   type ScopeOf,
+  type ScopeRef,
   type SyncCaller,
   type SyncErrorCode,
   type TableRule,
@@ -66,11 +69,15 @@ export function visibility<S extends Schema, T extends SQLiteTable>(
   return { kind: "rule", table, roles: rule.roles, scope: rule.scope ?? null, dependsOn: rule.dependsOn ?? [], history: rule.history ?? null };
 }
 
+/** The rows of a table in one part of an object, for the part's arguments. */
+export type PartCondition<S extends Schema> = (args: Json, db: Db<S>) => SQL | undefined;
+
 export type SyncRules<S extends Schema> = {
   readonly roles: readonly string[];
   /** The caller's role, from the object's own rows; null for no access. */
   readonly roleOf: (ctx: { db: Db<S>; caller: Caller; objectName: string }) => string | null;
-  readonly tables: ReadonlyMap<string, TableRule<SQL, RowCondition<S>, SQLiteTable>>;
+  readonly tables: ReadonlyMap<string, TableRule<SQL, RowCondition<S>, SQLiteTable, PartCondition<S>>>;
+  readonly scopes: ReadonlyMap<string, CompiledScope>;
   readonly catchUpWindowMs: number;
   /** Named anew with every change to what the rules let through (`rulesRevision`). */
   readonly revision?: string;
@@ -101,12 +108,20 @@ export function defineSync<S extends Schema>(
     roles: readonly string[];
     roleOf: SyncRules<S>["roleOf"];
     tables: { [K in keyof S]?: Rule<S, never> | Rule<S> | NotSent };
+    /** Named parts of an object too large to hold whole: a device holds a table named here only in the parts it asked for. */
+    scopes?: { readonly [name: string]: ScopeInput<PartCondition<S>> & { tables: { [K in keyof S]?: PartCondition<S> } } };
     /** Change it with every change to a row condition, `scoped`, `scope` or `history`, so devices drop the rows they may no longer hold. */
     rulesRevision?: string;
   },
 ): SyncRules<S> {
-  const { tables } = compileVisibility<SQL, RowCondition<S>, SQLiteTable>(schema, definition.roles, definition.tables as never, drizzleTables);
-  return { roles: [...new Set(definition.roles)], roleOf: definition.roleOf, tables, catchUpWindowMs: CATCH_UP_WINDOW_MS, revision: definition.rulesRevision };
+  const { tables, scopes } = compileVisibility<SQL, RowCondition<S>, SQLiteTable, PartCondition<S>>(
+    schema,
+    definition.roles,
+    definition.tables as never,
+    drizzleTables,
+    definition.scopes,
+  );
+  return { roles: [...new Set(definition.roles)], roleOf: definition.roleOf, tables, scopes, catchUpWindowMs: CATCH_UP_WINDOW_MS, revision: definition.rulesRevision };
 }
 
 /** The verified caller with the role the object derives for them, or null. */
@@ -135,10 +150,14 @@ export type MethodContext<S extends Schema> = {
   onServer: boolean;
 };
 
-export type Method<S extends Schema> =
+/** The parts a method reads and writes, from its arguments: without it, one that touches a table sent in parts isn't run in a replica. */
+type Needs = { needs?(args: Json): ScopeRef | readonly ScopeRef[] };
+
+export type Method<S extends Schema> = Needs & (
   | { type: "query"; run(ctx: MethodContext<S>, args: Json): Json }
   /** `instant`: a tab runs it in its replica first and the server confirms or refuses it. */
-  | { type: "mutation"; instant?: boolean; run(ctx: MethodContext<S>, args: Json): Json };
+  | { type: "mutation"; instant?: boolean; run(ctx: MethodContext<S>, args: Json): Json }
+);
 
 export type ObjectDefinition<S extends Schema> = {
   /** The object kind: part of its URL and of its replica's file name. */

@@ -1,10 +1,12 @@
-import { all, rowIdSql, SyncRefusal, type Json, type SyncCaller, type TableRule } from "../core/index.js";
+import { all, rowIdSql, SyncRefusal, type CompiledScope, type Json, type ScopeRef, type SyncCaller, type TableRule } from "../core/index.js";
 import { loggedVersions, syncState } from "./change-log.js";
 
 /**
  * What one caller may hold of one ruled table: the rows their role's
  * condition admits, less `history`, with their role's columns (a masked
- * column as its expression). Both functions read in one synchronous turn,
+ * column as its expression). Of a table sent in parts, those of them that
+ * one of the given scopes admits: a scope is joined to the role's condition
+ * with AND, so it only narrows. The functions read in one synchronous turn,
  * so what they return is as of the `version` they report. Pass a caller
  * whose role the server derived.
  */
@@ -35,8 +37,19 @@ export type SqlBuilder<Sql> = {
 /** A row filter: the SQL condition for a caller, or undefined for none. */
 export type RowFilter<Sql, Db> = (caller: SyncCaller, db: Db) => Sql | undefined;
 
-/** The ruled tables a source reads from. */
-export type VisibilityRules<Sql, Db> = { readonly tables: ReadonlyMap<string, TableRule<Sql, RowFilter<Sql, Db>, unknown>> };
+/** The rows of a table in one part (`ScopeInput`): the SQL condition for the scope's arguments, or undefined for none. */
+export type PartFilter<Sql, Db> = (args: Json, db: Db) => Sql | undefined;
+
+/** The ruled tables a source reads from, and the scopes when it sends some in parts. */
+export type VisibilityRules<Sql, Db> = {
+  readonly tables: ReadonlyMap<string, TableRule<Sql, RowFilter<Sql, Db>, unknown, PartFilter<Sql, Db>>>;
+  readonly scopes?: ReadonlyMap<string, CompiledScope>;
+};
+
+/** Which parts to read of a table sent in parts: those of the given scopes (none when left out), or `every` row the role may see. */
+export type Parts = readonly ScopeRef[] | "every";
+/** Scopes one query asks for: each binds values, and a query takes 100. */
+const SCOPES_PER_QUERY = 20;
 
 /** Where visible rows are read: the database, its raw SQL (for the change log), the rules and the SQL builder. */
 export type SyncSource<Sql, Db extends { values<T extends unknown[]>(query: Sql): T[] }> = {
@@ -57,19 +70,23 @@ function ruleOf<Sql, Db>(rules: VisibilityRules<Sql, Db>, table: string) {
   return rule;
 }
 
-/** Whether everyone of the role sees the same rows and values: all rows, nothing masked and no history, each of which may ask who it is. */
-export function seesWholeTable(rule: TableRule<unknown, unknown, unknown>, role: string): boolean {
+/** Whether everyone of the role with the same scopes sees the same rows and values: all rows, nothing masked and no history, each of which may ask who it is. */
+export function seesWholeTable(rule: TableRule<unknown, unknown, unknown, unknown>, role: string): boolean {
   const entry = rule.roles.get(role);
   return entry !== undefined && entry.rows === all && !entry.scoped && entry.masked.size === 0 && !rule.history;
 }
 
-/** The WHERE conditions for the caller, or null when their role may hold none of the table. */
+/** What the caller may hold of a table. `wheres`: the conditions of each query it takes, whose rows together are theirs. */
+type Visible<Sql> = { columns: readonly string[]; masked: ReadonlyMap<string, Sql>; wheres: Sql[][] };
+
+/** The WHERE conditions for the caller, or null when they may hold none of the table: their role has no entry, or no scope has rows of it. */
 function conditions<Sql, Db>(
-  { sql, raw }: SqlBuilder<Sql>,
-  rule: TableRule<Sql, RowFilter<Sql, Db>, unknown>,
+  { sql, raw, join }: SqlBuilder<Sql>,
+  rule: TableRule<Sql, RowFilter<Sql, Db>, unknown, PartFilter<Sql, Db>>,
   caller: SyncCaller,
   db: Db,
-): { columns: readonly string[]; masked: ReadonlyMap<string, Sql>; where: Sql[] } | null {
+  parts: Parts = [],
+): Visible<Sql> | null {
   const role = rule.roles.get(caller.role);
   if (!role) return null;
   const where: Sql[] = [];
@@ -85,13 +102,32 @@ function conditions<Sql, Db>(
   }
   const history = rule.history?.(caller, db);
   if (history) where.push(sql`NOT coalesce((${history}), 0)`);
-  return { columns: role.columns, masked: role.masked, where };
+  const visible = { columns: role.columns, masked: role.masked };
+  if (!rule.parts || parts === "every") return { ...visible, wheres: [where] };
+  const admits: Sql[] = [];
+  for (const { scope, args } of parts) {
+    const part = rule.parts.get(scope)?.(args, db);
+    if (part) admits.push(sql`(${part})`);
+  }
+  if (admits.length === 0) return null;
+  const wheres: Sql[][] = [];
+  for (let at = 0; at < admits.length; at += SCOPES_PER_QUERY) wheres.push([...where, sql`(${join(admits.slice(at, at + SCOPES_PER_QUERY), raw(" OR "))})`]);
+  return { ...visible, wheres };
+}
+
+/** The rows of every query, each once: two scopes may have the same row. */
+function read<Sql, Row extends unknown[]>(db: AnyDb<Sql>, visible: Visible<Sql>, query: (where: Sql[]) => Sql): Row[] {
+  const [first, ...rest] = visible.wheres.map((where) => db.values<Row>(query(where)));
+  if (!rest.length) return first ?? [];
+  const rows = new Map<unknown, Row>();
+  for (const row of [first!, ...rest].flat()) rows.set(row[0], row);
+  return [...rows.values()];
 }
 
 /** The row ID and `columns` of the rule's rows meeting `where` (and among `ids`), a masked column as its expression. */
 function select<Sql>(
   { sql, raw, join, and }: SqlBuilder<Sql>,
-  rule: TableRule<Sql, unknown, unknown>,
+  rule: { readonly name: string; readonly key: readonly string[] },
   columns: readonly string[],
   where: Sql[],
   { among, masked, limit }: { among?: { ids: readonly string[]; key: string | null }; masked?: ReadonlyMap<string, Sql>; limit?: number } = {},
@@ -151,7 +187,8 @@ function toJson(value: unknown, table: string): Json {
 
 /**
  * The caller's visible rows of `table`, all of them or only those among
- * `ids` (for a device's `rows`, or to check written rows against the rule).
+ * `ids` (for a device's `rows`, or to check written rows against the rule),
+ * and in these `parts` when it is sent in parts.
  * A role with no entry, or no role, gets no rows. Throws `invalid_args` for
  * a table without a rule.
  */
@@ -159,14 +196,14 @@ export function visibleRows<Sql, Db extends AnyDb<Sql>>(
   { db, sql: storage, rules, build }: SyncSource<Sql, Db>,
   caller: SyncCaller | null,
   table: string,
-  options: { ids?: readonly string[] } = {},
+  options: { ids?: readonly string[]; parts?: Parts } = {},
 ): VisibleRows {
   const rule = ruleOf(rules, table);
   const { version } = syncState(storage);
-  const visible = caller ? conditions(build, rule, caller, db) : null;
+  const visible = caller ? conditions(build, rule, caller, db, options.parts) : null;
   if (!visible || options.ids?.length === 0) return { table, version, columns: visible ? [...visible.columns] : [], ids: [], rows: [] };
   const among = options.ids && { ids: options.ids, key: keyAmong(storage, rule, options.ids) };
-  const found = db.values<unknown[]>(select(build, rule, visible.columns, visible.where, { among, masked: visible.masked }));
+  const found = read<Sql, unknown[]>(db, visible, (where) => select(build, rule, visible.columns, where, { among, masked: visible.masked }));
   return { table, version, ...rowsOf(table, visible.columns, found) };
 }
 
@@ -179,7 +216,8 @@ const rowsOf = (table: string, columns: readonly string[], found: unknown[][]) =
 /**
  * The next `limit` of the caller's visible rows by key, after the row whose
  * key is `after` (null from the start), for a snapshot in pages. `next` is
- * the last one's key, or null when no row can follow.
+ * the last one's key, or null when no row can follow. A table sent in parts
+ * has none: a device asks for each part (`follow`).
  */
 export function visiblePage<Sql, Db extends AnyDb<Sql>>(
   { db, rules, build }: SyncSource<Sql, Db>,
@@ -191,7 +229,8 @@ export function visiblePage<Sql, Db extends AnyDb<Sql>>(
   const rule = ruleOf(rules, table);
   const visible = conditions(build, rule, caller, db);
   if (!visible) return { table, columns: [], ids: [], rows: [], next: null };
-  const where = after ? [...visible.where, following(build, rule, after)] : visible.where;
+  const [base = []] = visible.wheres;
+  const where = after ? [...base, following(build, rule, after)] : base;
   const found = db.values<unknown[]>(select(build, rule, visible.columns, where, { masked: visible.masked, limit }));
   // The key's columns come first, as themselves.
   const last = found.length === limit ? found.at(-1)!.slice(1, 1 + rule.key.length) : null;
@@ -220,21 +259,37 @@ export function visibleIds<Sql, Db extends AnyDb<Sql>>(
   { db, sql: storage, rules, build }: SyncSource<Sql, Db>,
   caller: SyncCaller | null,
   table: string,
-  { among }: { among?: { column: string; ids: readonly string[] } } = {},
+  { among, parts }: { among?: { column: string; ids: readonly string[] }; parts?: Parts } = {},
 ): VisibleIds {
   const rule = ruleOf(rules, table);
   const { version, pruned } = syncState(storage);
-  const visible = caller ? conditions(build, rule, caller, db) : null;
+  const visible = caller ? conditions(build, rule, caller, db, parts) : null;
   if (!visible) return { table, version, pruned, rows: [] };
   if (among) {
     const { sql, raw } = build;
     const column = `${quote(rule.name)}.${quote(among.column)}`;
     const ids = JSON.stringify(among.ids);
-    const where = [...visible.where, sql`CAST(${raw(column)} AS TEXT) IN (SELECT value FROM json_each(${ids}))`];
-    if (isPlain(storage, rule, among.column)) where.unshift(sql`${raw(column)} IN (SELECT value FROM json_each(${ids}))`);
-    return { table, version, pruned, rows: db.values<[unknown]>(select(build, rule, [], where)).map((row) => [String(row[0]), 0]) };
+    const named = [sql`CAST(${raw(column)} AS TEXT) IN (SELECT value FROM json_each(${ids}))`];
+    if (isPlain(storage, rule, among.column)) named.unshift(sql`${raw(column)} IN (SELECT value FROM json_each(${ids}))`);
+    return { table, version, pruned, rows: read<Sql, [unknown]>(db, visible, (where) => select(build, rule, [], [...named, ...where])).map((row) => [String(row[0]), 0]) };
   }
-  const ids = db.values<[unknown]>(select(build, rule, [], visible.where)).map((row) => String(row[0]));
+  const ids = idsOf(build, rule, db, visible);
   const logged = loggedVersions(storage, rule.name);
   return { table, version, pruned, rows: ids.map((id) => [id, Math.max(logged.get(id) ?? pruned, pruned)]) };
+}
+
+const idsOf = <Sql>(build: SqlBuilder<Sql>, rule: { name: string; key: readonly string[] }, db: AnyDb<Sql>, visible: Visible<Sql>): string[] =>
+  read<Sql, [unknown]>(db, visible, (where) => select(build, rule, [], where)).map((row) => String(row[0]));
+
+/** The IDs of the caller's visible rows of `table` in these parts and in none of `but`: what a device drops with them. */
+export function idsOnlyIn<Sql, Db extends AnyDb<Sql>>({ db, rules, build }: SyncSource<Sql, Db>, caller: SyncCaller, table: string, parts: Parts, but: Parts): string[] {
+  const rule = ruleOf(rules, table);
+  const ids = (of: Parts) => {
+    const visible = conditions(build, rule, caller, db, of);
+    return visible ? idsOf(build, rule, db, visible) : [];
+  };
+  const found = ids(parts);
+  if (!found.length) return found;
+  const kept = new Set(ids(but));
+  return found.filter((id) => !kept.has(id));
 }

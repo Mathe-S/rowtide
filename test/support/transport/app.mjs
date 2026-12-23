@@ -1,4 +1,4 @@
-import { createReplicaRunner } from "../../../src/core/index.ts";
+import { createReplicaRunner, scope } from "../../../src/core/index.ts";
 import { objectPath, sameOriginUrl, signOuts, socketUrl, SyncHub } from "../../../src/browser/index.ts";
 import { migrations, SCHEMA } from "../replicas.mjs";
 
@@ -307,7 +307,7 @@ const mutations = {
 };
 
 /** The cards fixture's device code: queries and instant mutations, ruled per role. `cards.add` exists on the object only. */
-export const runner = createReplicaRunner({
+const device = {
   kind: KIND,
   schemaVersion: SCHEMA,
   migrations,
@@ -322,4 +322,12 @@ export const runner = createReplicaRunner({
     return mutation && ((storage, input) => ({ outcome: attempt(() => mutation.run(storage.sql, input)), read: mutation.read, written: mutation.written }));
   },
   refusal: (error) => (error instanceof Refusal ? { code: error.code, ...(error.message !== error.code ? { data: { message: error.message } } : {}) } : null),
+};
+export const runner = createReplicaRunner(device);
+
+/** The same over a replica that holds its cards by owner: the ones about the person's own need that part. */
+export const runnerInParts = createReplicaRunner({
+  ...device,
+  scopes: new Map([["owner", { name: "owner", args: (who) => typeof who === "string", tables: new Set(["cards"]) }]]),
+  needs: (method, args) => (method === "cards.count" ? undefined : scope("owner", args?.of ?? "ada")),
 });

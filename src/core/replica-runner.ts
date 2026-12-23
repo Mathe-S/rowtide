@@ -1,4 +1,4 @@
-import type { CheckMessage, DeltaMessage, Json, VisibleMessage, WireError } from "./protocol.js";
+import type { CheckMessage, DeltaMessage, FollowedMessage, Json, UnfollowedMessage, VisibleMessage, WireError } from "./protocol.js";
 
 /** A role and scope the server derives after authenticating the caller. */
 export type VerifiedCaller<Scope extends object> = Scope & { role: string };
@@ -19,6 +19,10 @@ export type NotLocalReason =
   | "no-method"
   /** It read a table whose rule keeps history rows out of replicas. */
   | "history"
+  /** It read a table the object sends in parts, without a `needs` that says which part. */
+  | "unscoped"
+  /** The part it needs isn't here: no one asked for it (`useScope`), or its rows are still on their way. */
+  | "not-held"
   /** The replica failed in a way the object wouldn't (a bug, a broken file), or the tab can't reach a holder. */
   | "unavailable";
 
@@ -45,6 +49,8 @@ export type ReplicaRunInput<Caller> = {
   args: Json;
   /** The person, from their token's claims: the replica holds only their rows, and the object checks everything again. */
   caller: Caller | null;
+  /** The parts the replica holds (`scopeKey`), for tables sent in parts. */
+  scopes?: ReadonlySet<string>;
 };
 
 /**
@@ -64,7 +70,8 @@ export type ReplicaWriteResult =
   /**
    * Not run here: `no-method` for a method that isn't an instant mutation of
    * this object, `unruled` when it read or wrote a table the replica's role has
-   * no rule for, `unavailable` for any other throw. The holder rolls back and
+   * no rule for, `unscoped` or `not-held` when one of them is sent in parts
+   * and the part isn't named or here, `unavailable` for any other throw. The holder rolls back and
    * the tab sends the write to the object as a confirmed write.
    */
   | { local: false; reason: Exclude<NotLocalReason, "not-ready" | "history"> };
@@ -84,6 +91,8 @@ export type ReplicaRunner<Caller> = {
   instant: readonly string[];
   /** Runs an instant mutation over the replica, in whatever transaction the caller opened; it never commits or rolls back itself. */
   write(storage: ReplicaStorage, input: ReplicaWriteInput<Caller>): ReplicaWriteResult;
+  /** The parts (`scopeKey`) a query or instant write says it needs. */
+  needs?(method: string, args: Json): string[];
   /** `ReplicaMethods.migrateWrite`. */
   migrateWrite?: MigrateWrite;
 };
@@ -122,6 +131,8 @@ export type ReplicaWrite<Caller> = {
 export type ReplicaInboxItem =
   | DeltaMessage
   | VisibleMessage
+  | FollowedMessage
+  | UnfollowedMessage
   /** What the object says the replica should hold: compared, never applied. */
   | CheckMessage
   /** The object refused a write (`error` with its ID). */

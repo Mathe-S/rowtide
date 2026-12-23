@@ -1,5 +1,5 @@
-import type { Json } from "../core/index.js";
-import type { ReplicaAnswer, ReplicaStatus, ReplicaHandle, InstantWrite } from "../browser/index.js";
+import type { Json, ScopeRef } from "../core/index.js";
+import type { ReplicaAnswer, ReplicaStatus, ReplicaHandle, InstantWrite, ScopeHandle } from "../browser/index.js";
 
 /**
  * One object's replica as components and hooks read it: the tab's handle
@@ -11,6 +11,8 @@ export type ReplicaReader = {
   instant: readonly string[];
   /** Runs an instant mutation in the replica and sends it to the server; never rejects. */
   write(method: string, args: Json): Promise<InstantWrite>;
+  /** Uses a part of the object's rows, of the tables it sends in parts, until released. */
+  holdScope(ref: ScopeRef): ScopeHandle;
   /** Runs the query over the replica once; never rejects (trouble answers not local). */
   query(method: string, args: Json): Promise<ReplicaAnswer>;
   /** Runs the query, then again whenever a table it read changes, until stopped. */
@@ -54,6 +56,7 @@ export function replicaReader(handle: ReplicaHandle, options: { reachedTimeoutMs
     status: () => handle.status,
     subscribe: (listener) => handle.subscribe(listener),
     write: (method, args) => handle.write(method, args),
+    holdScope: (ref) => handle.holdScope(ref),
     query: (method, args) => handle.query(method, args),
     watch: (method, args, listener) => handle.watch(method, args, listener),
     onChange: (listener) => handle.onChange((change) => listener(change.notice, change.version ?? undefined)),

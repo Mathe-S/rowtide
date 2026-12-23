@@ -1,5 +1,5 @@
 import initialize from "@sqlite.org/sqlite-wasm";
-import { ADMIN, CARDS, identityOf, PEOPLE, ROOT } from "./definition.mjs";
+import { ADMIN, CARDS, identityOf, NO_PART, PARTS, PEOPLE, ROOT } from "./definition.mjs";
 import { SimDevice } from "./device.mjs";
 import { SimObject } from "./object.mjs";
 import { random, World } from "./world.mjs";
@@ -15,13 +15,13 @@ import { random, World } from "./world.mjs";
  *
  * | Name        | What                                                                 | Looked at |
  * |-------------|----------------------------------------------------------------------|-----------|
- * | `replica`   | A replica that says it is current holds the rows its person may see  | whenever nothing is on its way to it |
+ * | `replica`   | A replica that says it is current holds the rows its person may see, within the parts it holds | whenever nothing is on its way to it |
  * |             | A write that waits shows in the replica                               | every step |
- * | `leak`      | No message holds a row, column or removed ID its person may not see  | every message |
+ * | `leak`      | No message holds a row, column or removed ID its person may not see, nor a row of a part the device didn't ask for | every message |
  * | `ran-twice`, `told` | A write runs once, or ended refused or expired, and someone was told which | every write |
  * | `schema`    | An object gets no write as another release of the application made it   | every write sent |
  * | `other-life` | A write made before the object started over doesn't run after it      | every write |
- * | `stuck`     | Once nothing fails any more, every device is current with no write waiting | the end |
+ * | `stuck`     | Once nothing fails any more, every device is current with every part its tabs use and no write waiting | the end |
  */
 
 const MINUTE = 60_000;
@@ -113,6 +113,20 @@ export function plan(seed, length = 300) {
     }
   }
   if (upgrade) for (const step of steps) if (step.do === "write" && other3() < 0.2) step.args.gone = true;
+  // The rows in parts. The build before knows of none.
+  const other7 = random(seed ^ 0x3c6ef);
+  if (other7() < 0.45) {
+    const parts = () => [...PARTS.filter(() => other7() < 0.25), ...(other7() < 0.05 ? [NO_PART] : [])];
+    setup.parts = devices.map(() => ({ used: parts(), keepMs: pick(other7, [0, 5_000, 2 * MINUTE, 7 * DAY]) }));
+    setup.build = "now";
+    setup.builds = devices.map(() => "now");
+    setup.numbers = true;
+    for (let at = releases.length - 1; at >= 0; at--) if (releases[at].build === "before") releases.splice(at, 1);
+    for (let left = 1 + Math.floor(other7() * 20); left > 0; left--)
+      steps.splice(Math.floor(other7() * steps.length), 0, { do: "use", device: Math.floor(other7() * devices.length), tab: Math.floor(other7() * 2), used: parts() });
+    // Long enough for one that isn't used to go.
+    for (let left = Math.floor(other7() * 8); left > 0; left--) steps.splice(Math.floor(other7() * steps.length), 0, { do: "pass", ms: 5_000 + Math.round(other7() * 70_000) });
+  }
   for (const step of releases) steps.splice(Math.floor(more() * steps.length), 0, step);
   return { setup, steps };
 }
@@ -132,10 +146,10 @@ const REPLAYED = ["cut", "silent", "tabs", "browser", "disk", "requests", "offli
 export async function trace(seed, length) {
   const { setup, steps } = plan(seed, length);
   const faults = setup.faults.filter((name) => REPLAYED.includes(name)).concat("sleep");
-  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update", "site", "upgrade", "reload"].includes(name));
+  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update", "site", "upgrade", "reload", "use"].includes(name));
   // A sleep every so often, and all of the log pruned: which entries are old depends on the clock.
   const played = kept.flatMap((step, at) => [...(step.do === "prune" ? [{ do: "pass", ms: 1 }, { ...step, window: 0 }] : [step]), ...(at % 40 === 39 ? [{ do: "sleep" }] : [])]);
-  const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true, build: "now", builds: [], pages: null, limits: undefined, checks: 0, unsent: [] }, steps: played });
+  const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true, build: "now", builds: [], pages: null, limits: undefined, checks: 0, unsent: [], parts: undefined }, steps: played });
   if (result.problem) throw new Error(`Seed ${seed}: ${result.problem.join(": ")}`);
   return result.counts.expired ? null : { seed, steps: result.trace };
 }
@@ -144,7 +158,7 @@ export async function trace(seed, length) {
 export async function simulate({ setup, steps }, { log = null } = {}) {
   const sqlite3 = await loadSqlite();
   const counts = Object.fromEntries(
-    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown"].map(
+    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts"].map(
       (name) => [name, 0],
     ),
   );
@@ -154,13 +168,13 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
   let object;
   let devices = [];
   try {
-    object = new SimObject(world, sqlite3, { ...setup, counts });
+    object = new SimObject(world, sqlite3, { ...setup, parts: Boolean(setup.parts), counts });
     let ids = 0;
     const nextId = (kind) => `${kind}-${++ids}`;
     object.mutate(ADMIN, "members.set", { identity: ROOT.identity, role: "editor" }, nextId("role"));
     for (const person of PEOPLE)
       object.mutate(ADMIN, "members.set", { identity: identityOf(person), role: person === "ann" ? "editor" : "reader" }, nextId("role"));
-    devices = setup.devices.map((person, index) => new SimDevice(world, sqlite3, object, index, person, counts, setup.builds?.[index]));
+    devices = setup.devices.map((person, index) => new SimDevice(world, sqlite3, object, index, person, counts, setup.builds?.[index], setup.parts?.[index] ? { ...setup.parts[index] } : null));
     if (log) for (const device of devices) device.log = (text) => log(text, world);
     for (const device of devices) device.start();
 
@@ -240,7 +254,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         return false;
       }
       if (!object.callerOf(device.caller())) return !device.tabs[0].status || device.tabs[0].status.phase === "forbidden";
-      return device.quiet && device.replica.version === object.version;
+      return device.quiet && device.replica.version === object.version && device.complete;
     };
     while (!(devices.every(ended) && !world.ready().length)) {
       const ready = world.ready();
@@ -250,7 +264,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
       if (found) return { problem: found, at: steps.length, counts, done };
       if (world.now > until || ++turns > 20_000) {
         const say = (device) =>
-          `${device.name} ${JSON.stringify(device.tabs[0]?.status)}, at ${device.replica?.version} of ${object.version}, writes ${JSON.stringify(device.replica && !device.replica.closed ? device.replica.undo.writes() : null)}`;
+          `${device.name} ${JSON.stringify(device.tabs[0]?.status)}, at ${device.replica?.version} of ${object.version}, writes ${JSON.stringify(device.replica && !device.replica.closed ? device.replica.undo.writes() : null)}${device.complete ? "" : `, holds ${[...device.replica.scopes].join(" ")}`}`;
         return { problem: ["stuck", devices.filter((device) => !ended(device)).map(say).join("; ") || "work without end"], at: steps.length, counts, done };
       }
     }
@@ -354,6 +368,8 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           return device.reload();
         case "cancel":
           return device.cancel(step.at);
+        case "use":
+          return Boolean(device.hub && device.parts && device.use(step.tab, step.used));
         case "wipe":
           await takesTime();
           object.wipe();
