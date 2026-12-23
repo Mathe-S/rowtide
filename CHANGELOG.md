@@ -128,6 +128,32 @@ to 11.
 - **A watched query runs again after a replica was emptied and filled again**, also
   when the table it read has no rows any more. It kept showing the old ones. 0.2
   still has this.
+- **Faults found by a review of every boundary**, each with a test:
+  - *Signing out and tokens.* A tab left open after its person signed out or was
+    replaced no longer cuts off sync for the person signed in now when it closes.
+  - A token asked for before another person signed in, or before a view started, no
+    longer signs that session out or deletes its replicas and waiting writes.
+  - Tokens good for more than 24 days no longer make the device ask for new ones
+    without end.
+  - `signOut()` while sync is still starting deletes the replicas and keeps its record
+    until that is done. When `beforeWipe` fails, the replicas are still deleted, and
+    `signOut()` then rejects with its error.
+  - A sign-out while another worker holds the files is no longer reported as done: it
+    stays owed until a holder can open them.
+  - The guides now say that a person needs one `identity`, whichever way they signed in
+    ([why](docs/auth-and-visibility.md#the-trust-model)).
+  - *The protocol.* A row whose ID is over 1,000 characters or empty, or whose table has
+    an unusual name, no longer keeps a device syncing for ever.
+  - A device whose `sync` keeps failing waits longer each time, also when part of the
+    answer applied.
+  - Write IDs that are empty or over 200 characters are refused with `invalid_args`.
+  - A request for impossible row IDs no longer reads a whole table whose key has several
+    columns.
+  - One socket gets 20 whole answers in a row, then one every two seconds
+    (`SyncLimits.wholeAnswers`).
+  - A commit no longer reads every receipt of the last minute.
+  - Text cut in the middle of an emoji is stored the same by the object and the replica
+    (the kit).
 - **`pendingWrites()` and `cancelWrite(id)`** on `ReplicaHandle`.
 - Replica format 4 has three more columns, added to a file of alpha.0 in place.
 - The messages between tabs, hub and holder changed: raise your
