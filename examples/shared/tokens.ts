@@ -31,7 +31,7 @@ export function readToken(token: string): TokenPayload | null {
   }
 }
 
-/** The person a request acts as. `identity` is the same ID here; an app with several sign-in methods may keep them apart. */
+/** The person a request acts as. `identity` is the same ID here. Both must stay the same for a person, whichever way they signed in. */
 export type Caller = { userId: string; identity: string; exp: number };
 
 export const callerOf = (payload: TokenPayload): Caller => ({ userId: payload.sub, identity: payload.sub, exp: payload.exp });

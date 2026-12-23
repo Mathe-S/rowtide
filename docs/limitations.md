@@ -72,6 +72,10 @@ A write sent days later runs over whatever was written since. The host's
 methods must be right then, or refuse
 ([days later](./writes.md#days-later)).
 
+Receipts are kept per `identity`. When a person's `identity` changes while
+their `userId` stays, a write whose answer was lost may run twice
+([give each person one](./auth-and-visibility.md#the-trust-model)).
+
 ## Your schema on a device
 
 [Triggers, CHECKs and generated columns](./schema-and-migrations.md#triggers-checks-and-generated-columns)
