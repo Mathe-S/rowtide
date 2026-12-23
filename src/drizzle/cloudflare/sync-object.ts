@@ -85,8 +85,12 @@ export type SyncObjectOptions<S extends Schema, Env> = {
    * a browser, where the method itself runs too: limits, a list of words, a
    * secret rule. A device that ran the write first undoes it. `args` are
    * the method's, checked: null for one that takes none.
+   *
+   * It can't be async: a transaction doesn't wait. One that answers a promise
+   * fails every write. What it needs from `env`, look up in the Worker (`allow`).
+   * (`void` alone would take an async function too.)
    */
-  guard?(ctx: Omit<MethodContext<S>, "role"> & { role: string | null }, write: { method: string; args: Json }, env: Env): void;
+  guard?(ctx: Omit<MethodContext<S>, "role"> & { role: string | null }, write: { method: string; args: Json }, env: Env): void | undefined;
   /** Hears what failed; no message holds row data. `console.error` when left out. */
   report?(error: unknown, phase: string): void;
   /** Share of catch-ups after which a device is offered a comparison of its replica with the rows here (`SocketSyncHost.checks`). */
@@ -98,6 +102,9 @@ type Attachment = { socketId: string; caller: Caller; path: string; sync?: Socke
 
 /** A write keeps its device's time when that is at most this long ago. */
 const CLOCK_TRUST_MS = 2 * 60_000;
+
+/** A promise has no place in a transaction. */
+type InOneTurn<T> = T extends PromiseLike<unknown> ? "It runs in a transaction, which can't wait: it can't be async" : unknown;
 
 /** `tables`: those a query read, so that a page asks again only for a change to one of them. */
 export type Answer =
@@ -116,6 +123,8 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   readonly #tables: string[];
   readonly #schemaVersion: string;
   #tracked: Tracked | null = null;
+  /** Something async was called in a transaction: what is left of it still runs, and must not write. */
+  #straying = false;
   #name: string;
   /** What the developer forgot: a migration, or another `rulesRevision`. */
   #problem: string | null = null;
@@ -129,7 +138,12 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     this.#tables = tableNames(definition.schema);
     this.#schemaVersion = schemaVersionOf(definition);
     this.#db = drizzle(
-      trackedStorage(ctx.storage, this.#tables, () => this.#tracked),
+      trackedStorage(
+        ctx.storage,
+        this.#tables,
+        () => this.#tracked,
+        (written) => this.#mayWrite(written),
+      ),
       { schema: definition.schema },
     ) as unknown as Db<S>;
     // Answered without waking the object.
@@ -179,6 +193,25 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
 
   #withRole(caller: Caller) {
     return syncCallerFor(this.#definition.sync, { db: this.#db, caller, objectName: this.#name });
+  }
+
+  /** Stops a statement that writes where no device would hear of it. */
+  #mayWrite(written: readonly string[]) {
+    if (!written.length) return;
+    if (this.#straying && !this.#tracked) throw new Error(`${written.join(", ")} written after the transaction was over: what runs in one can't be async`);
+  }
+
+  /** What `run` answers, unless that is a promise, or a Drizzle query that never ran: it fails the transaction it is in. */
+  #inOneTurn<T>(what: string, run: () => T): T {
+    const value = run();
+    if (typeof (value as { then?: unknown } | null | undefined)?.then !== "function") return value;
+    this.#straying = true;
+    // How it ends says nothing more. Not `then`: that would start a query.
+    if (value instanceof Promise) value.catch(() => undefined);
+    throw new Error(
+      `${what} answered a promise, but it runs in a transaction, which can't wait: nothing it did is kept. ` +
+        "Take out `async` and `await`, end each Drizzle query with .all(), .get() or .run(), and do what must wait before the call.",
+    );
   }
 
   /** The object's name is part of every address that reaches it; kept, where its ID doesn't say it, for a wake that has no request. */
@@ -375,7 +408,8 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     return this.ctx.storage.transactionSync(() => {
       this.#tracked = tracked;
       try {
-        const value = method.run(this.#context(method, caller, Date.now()), args);
+        const context = this.#context(method, caller, Date.now());
+        const value = this.#inOneTurn(name, () => method.run(context, args));
         if (tracked.written.size) throw new Error(`${name} is a query, but it writes ${[...tracked.written].join(", ")}: make it a mutation`);
         return { value, tables: [...tracked.read].sort() };
       } finally {
@@ -424,8 +458,9 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       const now = method.instant && device.now !== undefined && serverNow - device.now <= CLOCK_TRUST_MS ? Math.min(device.now, serverNow) : serverNow;
       const done = this.#transaction((version) => {
         const context = this.#context(method, caller, now);
-        this.#options.guard?.(context, { method: name, args: method.check ? method.check(args) : args }, this.env);
-        const value = method.run(context, args);
+        const checked = method.check ? method.check(args) : args;
+        this.#inOneTurn("guard", () => this.#options.guard?.(context, { method: name, args: checked }, this.env));
+        const value = this.#inOneTurn(name, () => method.run(context, args));
         recordReceipt(sql, caller.identity, id, value, version, serverNow, RECEIPT_KEEP_MS);
         return value;
       });
@@ -437,8 +472,8 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   }
 
   /** Writes from the server's own code (a subclass's RPC method, say), in one transaction; every device is sent what it may see. */
-  protected write<T>(run: (db: Db<S>) => T): T {
-    const done = this.#transaction(() => run(this.#db));
+  protected write<T>(run: (db: Db<S>) => T & InOneTurn<T>): T {
+    const done = this.#transaction(() => this.#inOneTurn("The function given to `write`", () => run(this.#db)));
     this.#committed(done);
     return done.value;
   }

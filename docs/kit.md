@@ -270,6 +270,10 @@ export class NotesObject extends syncObject(notes, { verify }) {
 `this.db` is for reading. A write made with it and not with `write` reaches no
 device when it happens.
 
+The function can't be async: a transaction doesn't wait. The types refuse one, and
+if it answers a promise anyway, `write` throws and nothing is kept. Fetch what you
+need before you call it.
+
 A public method can be called by any Worker with the binding, and nobody is
 signed in there. Check who asks before you call it.
 
@@ -312,6 +316,10 @@ export const LimitedNotesObject = syncObject(notes, {
 
 An instant write has shown in the replica by then, so a refusal takes it back.
 `guard` hears of writes only, not of queries. Its third argument is the Worker's `env`.
+
+Like a method, `guard` can't be async: the transaction doesn't wait for it. One that
+answers a promise fails every write, and the report says why. Look up what takes
+time in the Worker, in [`allow`](#the-worker).
 
 ## The Worker
 
@@ -623,6 +631,8 @@ stopped, also when the person is given access afterwards. Call
   peer: install it yourself.
 - **The kit reads each statement's text** to learn which tables it touches, raw SQL
   included. It can't see through a view or a trigger: name the tables themselves.
+- **A method, `guard` and `write` can't be async.** They run in a transaction, which
+  doesn't wait.
 - **A migration can't rebuild a table that others point at** with `ON DELETE CASCADE`,
   `SET NULL` or `SET DEFAULT` while they have rows. drizzle-kit does that to change a
   column: it copies the table, drops it and renames the copy. The drop runs those

@@ -7,6 +7,8 @@ import { tableNames, type Db, type Schema } from "./rules.js";
 import { instantOf, schemaVersionOf } from "./spec.js";
 import { rowsRead, trackedStorage, type Tracked } from "./tracking.js";
 
+const ASYNC = "A method runs in one synchronous turn: it can't be async";
+
 /** Whether a role may take an answer over these tables from its replica: null when it may, else why not. */
 export function replicaVerdict(tables: ReadonlyMap<string, { roles: ReadonlyMap<string, unknown>; history: unknown }>, role: string, read: readonly string[]): ReplicaVerdict {
   for (const table of read) if (!tables.get(table)?.roles.has(role)) return "unruled";
@@ -33,14 +35,25 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
     handler: (ctx: MethodContext<S>, args: Json) => Json,
   ) => {
     const tracked: Tracked = { read: new Set(), written: new Set(), rows: {}, whole: new Set() };
-    const db = drizzle(trackedStorage(storage, tables, () => tracked) as never, { schema: definition.schema }) as unknown as Db<S>;
+    let over = false;
+    // What is left of an async method would write into the replica later, where nothing undoes it.
+    const inTime = () => {
+      if (over) throw new Error(ASYNC);
+    };
+    const db = drizzle(trackedStorage(storage, tables, () => tracked, inTime) as never, { schema: definition.schema }) as unknown as Db<S>;
     let outcome: { value: Json } | { error: unknown };
     try {
       if (!input.caller) throw new Refusal("unauthenticated");
-      outcome = { value: handler({ db, caller: input.caller, role: input.role, now, objectName: input.objectName, onServer: false }, input.args) };
+      const value = handler({ db, caller: input.caller, role: input.role, now, objectName: input.objectName, onServer: false }, input.args);
+      if (value instanceof Promise) {
+        value.catch(() => undefined);
+        throw new Error(ASYNC);
+      }
+      outcome = { value };
     } catch (error) {
       outcome = { error };
     }
+    over = true;
     return { outcome, read: [...tracked.read].sort(), written: [...tracked.written].sort(), rows: rowsRead(tracked) };
   };
   return createReplicaRunner<Caller>({

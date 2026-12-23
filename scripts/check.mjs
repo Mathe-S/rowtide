@@ -24,7 +24,7 @@ try {
   }
   inspect(output);
   // What the kit's types let through, and what they don't.
-  execFileSync(process.execPath, ["node_modules/@typescript/native/bin/tsc", "-p", "test/types"], { cwd: root, stdio: "inherit" });
+  for (const project of ["test/types", "test/types/worker"]) execFileSync(process.execPath, ["node_modules/@typescript/native/bin/tsc", "-p", project], { cwd: root, stdio: "inherit" });
   for (const entry of entries) {
     if (manifest.exports["./" + entry] !== "./src/" + entry + "/index.ts" || !existsSync(path.join(output, entry, "index.d.ts"))) {
       throw new Error("Missing entry or declaration for " + entry);
