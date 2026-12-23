@@ -247,6 +247,8 @@ export class ObjectLink<Caller> {
   #steadyTimer: ReturnType<typeof setTimeout> | null = null;
   /** Delays between `sync`s the object answered with trouble, or that failed to apply. */
   readonly #syncBackoff: Backoff;
+  /** Starts them over once the replica has stayed whole. */
+  #wholeTimer: ReturnType<typeof setTimeout> | null = null;
   #wanted = 0;
   #status: ReplicaStatus = { phase: "waiting", version: null };
   #stopped: StopReason | null = null;
@@ -1438,10 +1440,8 @@ export class ObjectLink<Caller> {
       await this.#failed(holder, replica.id, error);
       return true;
     }
-    if (result.status !== "reset") {
-      this.#failures = 0;
-      this.#syncBackoff.reset();
-    } else this.#counters.resets++;
+    if (result.status !== "reset") this.#failures = 0;
+    else this.#counters.resets++;
     if (result.status === "out-of-step") this.#counters.outOfStep++;
     // The first deltas on a socket after a drop: anything may have changed, at this version too (`#missedNotices`).
     const reconnected = this.#missedNotices && this.#socketSynced && items.some((item) => item.t === "delta");
@@ -1480,6 +1480,9 @@ export class ObjectLink<Caller> {
       }),
     );
     this.#whole = result.status === "applied" && result.whole;
+    if (!this.#whole) this.#clearWholeTimer();
+    // Not at the first message that applies: an object that lists a row and then refuses to send it would be asked twice a second.
+    else this.#wholeTimer ??= setTimeout(() => this.#syncBackoff.reset(), STEADY_SOCKET_MS);
     if (result.checked && this.#checked(result.checked)) return false;
     this.#askCheck();
     if (result.status === "applied") await this.#followUsed();
@@ -1670,6 +1673,7 @@ export class ObjectLink<Caller> {
 
   /** Sends `sync` again after a delay, on the socket open then. */
   #resyncLater() {
+    this.#clearWholeTimer();
     if (this.#resyncTimer || this.#stopped || this.#closed) return;
     this.#resyncTimer = setTimeout(() => {
       this.#resyncTimer = null;
@@ -2069,8 +2073,14 @@ export class ObjectLink<Caller> {
     this.#refresh.clear();
   }
 
+  #clearWholeTimer() {
+    if (this.#wholeTimer) clearTimeout(this.#wholeTimer);
+    this.#wholeTimer = null;
+  }
+
   #clearTimers() {
     this.#clearSocketTimers();
+    this.#clearWholeTimer();
     for (const timer of [this.#retryTimer, this.#resyncTimer, this.#idleTimer, this.#behindTimer, this.#tidyTimer]) if (timer) clearTimeout(timer);
     this.#retryTimer = this.#resyncTimer = this.#idleTimer = this.#behindTimer = this.#tidyTimer = null;
   }
