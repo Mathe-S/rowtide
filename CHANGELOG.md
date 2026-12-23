@@ -263,6 +263,109 @@ may follow in the next alphas.
 - Reserved for parts of an object: the messages `follow` and `followed`, and
   `scopes` in `sync`. Every server refuses them for now.
 
+## 0.2.0-beta.7
+
+Fixes that a review of 0.3 found and that 0.2 needs too, and what a page needs
+to stand beside 0.3. The sync protocol, the replica format and the API are the
+same; server and page may be deployed in any order.
+
+**Three of them let a device show rows or values it shouldn't have** (the first
+three under *On the server*). Read them if a rule of yours has a condition in
+raw SQL, a `scope`, or a mask that reads another table. If one applies, give
+your rules a new `revision` with this version: every device then compares its
+rows once and lets go of what it shouldn't hold
+([how](docs/schema-and-migrations.md#changing-a-rule)).
+
+**Before you move to 0.3,** have this version live for as long as your people
+keep tabs open: its pages keep the writes that wait in a replica of 0.3.
+
+*On the server*
+
+- **A condition written as raw SQL with an `OR` could show rows to people who
+  may not see them.** It was joined to the rule's other conditions without
+  brackets, so a `scoped` role was sent other people's rows, and rows of
+  `history` left the server. Drizzle's own `or()` puts brackets around itself
+  and wasn't affected.
+- **A device kept a row given to someone else** when a trigger of yours wrote
+  the row it watched and ran before Rowtide's, or when the scope column compares
+  without case or trailing spaces (`NOCASE`, `RTRIM`). An object replaces its
+  triggers as it starts.
+- **A value that a mask should hide by now could stay on devices.** When a mask
+  reads another table and that table was written, devices kept what they had.
+  They now fetch those rows again ([what it
+  costs](docs/auth-and-visibility.md#masks-that-read-another-table)).
+- **A write that reached a ruled table only by a trigger was never sent.**
+  `tablesReachingRules` now follows triggers, and foreign keys that spell their
+  table in another case.
+- **A device never became whole** when it lacked a row of a table whose name has
+  other characters than letters, digits and `_`, or with an ID over 1,000
+  characters.
+- **Less reading.** A commit no longer reads every receipt of the last minute,
+  and one ID that can't exist no longer has a table with a key of several
+  columns read whole.
+
+*Saved replicas*
+
+- **A page of 0.2 deleted the replicas of 0.3, with the writes waiting in
+  them,** after a rollback or in a tab left open across a deploy. The replica is
+  now built again with its waiting writes and late outcomes. A late outcome that
+  0.3 calls `unknown` reads `expired` or `too-large`.
+- **A full or failing disk could delete a replica with its waiting writes.**
+  SQLite's real error was hidden behind another, and three failures of any kind
+  to open a file deleted it. Now only a damaged file, or one the disk failed to
+  read three times in a row, is given up.
+- **Your own triggers ran over the server's rows on a device,** and again as a
+  write was undone, so a counter could count twice. A `CHECK` over a column the
+  role isn't sent refused the whole snapshot. Both now apply only while an
+  instant write runs
+  ([how](docs/schema-and-migrations.md#triggers-checks-and-generated-columns)).
+  So a table that only a trigger fills needs a rule to have the server's rows on
+  a device.
+- **A table with a generated column never synced** when its rule sent that
+  column. The device now works the value out itself.
+- **Rows could be missing** when a `UNIQUE` index is on an expression or a
+  generated column made of a column the role isn't sent.
+- **A role change got stuck** when the schema has a table without a primary key,
+  or a virtual table.
+
+*Tabs and builds*
+
+- **A watched query no longer freezes in a tab left open across a deploy.** When
+  the replica goes to another build or stops, `watch` and `useCopyQuery` say
+  `local: false`, so the page can ask your server. While the replicas change
+  hands, the last answer stands for a second first.
+- **An instant write made offline after the replicas changed hands** shows at
+  once in watched queries. They also run again after a hub or a holder died, for
+  rows it saved and told no one of. A host that uses only `query()` and
+  `onChange` still isn't told of those.
+- **Tabs hear what changed while no tab holds the replica,** and of a closed
+  tab's write that runs late.
+- **A page loaded after a request to reload** syncs again while old tabs stay
+  open.
+- **After the disk failed a read,** watched queries ask again by themselves.
+- **After a hub restart,** a tab no longer counts writes that are gone.
+- **A listener that throws** no longer keeps the others from hearing. Its error
+  is reported as an uncaught one.
+- **An object that keeps refusing rows** is asked ever more rarely, not twice a
+  second.
+
+*Sign-out and tokens*
+
+- **Signing out reaches the tabs of another build,** from this version on.
+- **`signOut()` starts nothing any more once called,** also in a tab that was
+  still starting. When `beforeWipe` rejects, the replicas are deleted all the
+  same, and `signOut()` rejects with its error.
+- **A sign-out while the replica files are busy** stays owed until they are
+  deleted. It used to count as done.
+- **What one session asked for no longer touches the next.** A snapshot refused
+  to the person before deleted the next one's replica, and a token request of an
+  earlier session could end the next.
+- **Tabs of another person hear nothing of the session,** and can't dismiss its
+  late outcomes.
+- **Tokens good for a month or more** are no longer refreshed in a loop.
+- A person needs one `identity`, whichever way they signed in
+  ([why](docs/auth-and-visibility.md#the-trust-model)).
+
 ## 0.2.0-beta.6
 
 The code of 0.2.0-beta.5, packed so that it loads. The entry points of
