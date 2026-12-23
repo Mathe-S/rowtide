@@ -1,9 +1,10 @@
 import type { SQL } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { DurableObject } from "cloudflare:workers";
-import { acceptsPages, parseSyncClientMessage, type Json, type WireError } from "../../core/index.js";
+import { acceptsPages, parseSyncClientMessage, type Json, type ScopeRef, type SyncIdentity, type WireError } from "../../core/index.js";
 import {
   createSyncTables,
+  explainRow,
   nextPruneDelay,
   PRUNE_INTERVAL_MS,
   pruneChanges,
@@ -18,6 +19,7 @@ import {
   syncState,
   writeOfAnotherLife,
   writeTooOld,
+  type RowExplanation,
   type SocketSyncHost,
   type SocketSyncState,
   type SyncSource,
@@ -432,6 +434,16 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     const done = this.#transaction(() => run(this.#db));
     this.#committed(done);
     return done.value;
+  }
+
+  /**
+   * Why a person sees a row, or doesn't (`explainRow`), with the role this
+   * object derives for them. The answer says whether a row is there, and
+   * whose rule keeps it from them: decide who may ask before you call it.
+   */
+  protected explainRow(person: SyncIdentity, table: string, id: string, options: { scopes?: readonly ScopeRef[] } = {}): RowExplanation {
+    // No token is at hand: the question isn't theirs.
+    return explainRow(this.#source, this.#withRole({ ...person, exp: Number.MAX_SAFE_INTEGER }), table, id, options);
   }
 
   // ---- Change-log pruning -------------------------------------------------------

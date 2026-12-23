@@ -90,3 +90,12 @@ export const worker = {
 // #endregion route
 
 export const short = syncWorker<Env>({ notes: "NOTES", planner: "PLANNER" }, { verify, fetch: myRoutes });
+
+// #region explain
+export class ExplainedPlanner extends syncObject(planner, { verify }) {
+  /** For the Worker, over RPC. It checks that a person of support asks: the object can't know. */
+  why(person: string, table: string, id: string): string {
+    return this.explainRow({ userId: person, identity: person }, table, id).text;
+  }
+}
+// #endregion explain

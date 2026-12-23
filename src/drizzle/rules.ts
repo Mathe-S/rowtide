@@ -74,6 +74,8 @@ export type SyncRules<S extends Schema, C extends SyncIdentity = Caller> = {
   readonly roleOf: (ctx: { db: Db<S>; caller: C; objectName: string }) => string | null;
   readonly tables: ReadonlyMap<string, TableRule<SQL, RowCondition<S>, SQLiteTable, PartCondition<S>>>;
   readonly scopes: ReadonlyMap<string, CompiledScope>;
+  /** The tables never sent, by SQL name, with why. */
+  readonly notSent?: ReadonlyMap<string, string>;
   readonly catchUpWindowMs: number;
   /** Named anew with every change to what the rules let through (`rulesRevision`). */
   readonly revision?: string;
@@ -113,14 +115,14 @@ export function defineSync<S extends Schema, C extends SyncIdentity = Caller>(
     rulesRevision?: string;
   },
 ): SyncRules<S, C> {
-  const { tables, scopes } = compileVisibility<SQL, RowCondition<S>, SQLiteTable, PartCondition<S>>(
+  const { tables, scopes, notSent } = compileVisibility<SQL, RowCondition<S>, SQLiteTable, PartCondition<S>>(
     schema,
     definition.roles,
     definition.tables as never,
     drizzleTables,
     definition.scopes,
   );
-  return { roles: [...new Set(definition.roles)], roleOf: (ctx) => definition.roleOf(ctx), tables, scopes, catchUpWindowMs: CATCH_UP_WINDOW_MS, revision: definition.rulesRevision };
+  return { roles: [...new Set(definition.roles)], roleOf: (ctx) => definition.roleOf(ctx), tables, scopes, notSent, catchUpWindowMs: CATCH_UP_WINDOW_MS, revision: definition.rulesRevision };
 }
 
 /** The verified caller with the role the object derives for them, or null. */

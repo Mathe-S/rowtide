@@ -27,6 +27,10 @@ export class KitObject extends syncObject(kitDefinition, { verify, guard: kitGua
   seed(id) {
     return this.write((db) => void db.insert(kitDefinition.schema.items).values({ id, title: "from the server", secret: "s" }).run());
   }
+
+  why(who, table, id) {
+    return this.explainRow({ userId: who, identity: who }, table, id);
+  }
 }
 
 export default syncWorker(

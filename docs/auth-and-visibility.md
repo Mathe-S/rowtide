@@ -260,6 +260,50 @@ Rules keep rows and column values from a role. These still reach it:
   scope that its `rows` condition leaves out. Keep private data out of
   primary keys.
 
+## Why does this person see this row?
+
+`explainRow` asks the server that question, or why they don't. It puts the row to
+each part of its table's rule, with the conditions that rows are sent by, and names
+the first that keeps it back. With the kit, call it in a method of the object:
+
+<!-- excerpt: examples/excerpts/worker/kit.ts#explain -->
+```ts
+export class ExplainedPlanner extends syncObject(planner, { verify }) {
+  /** For the Worker, over RPC. It checks that a person of support asks: the object can't know. */
+  why(person: string, table: string, id: string): string {
+    return this.explainRow({ userId: person, identity: person }, table, id).text;
+  }
+}
+```
+
+`text` says it in words. For a member and a hidden task:
+
+> member doesn't see tasks task-0001. Their role is member. The rule for tasks has
+> an entry for member. The row is there. The condition for member doesn't admit it.
+
+The rest of the answer is for code:
+
+| Field | What it says |
+| --- | --- |
+| `sees`, `role`, `version` | Whether they are sent the row, as whom, and at which version of the object |
+| `stoppedBy` | The check that kept it back, or null |
+| `checks` | Each check made, in order: `sent`, `role`, `entry`, `exists`, `scoped`, `rows`, `history`, `part` |
+| `columns` | How each column is sent to the role: `value`, `masked` or `no` |
+| `scopes` | For a table sent [in parts](./scopes.md), the scopes that may hold the row. Pass `{ scopes: [scope("project", id)] }` to ask whether one of them does |
+
+**Decide who may ask.** It answers about anyone, and says whether a row exists that
+the asker may not see. It names columns and never gives their values. A method of the
+object can be called by any Worker with the binding, so check there that support
+or an administrator is asking.
+
+The ID is the row's key as text, or for a key of several columns their JSON array.
+It speaks of the rules as they are now. A device may still hold what an
+[older rule](#when-a-rule-is-applied-again) sent it.
+
+Without the kit, `explainRow(source, caller, table, id)` is in
+`@rowtide/sync/cloudflare`. `source` is what you give `SocketSync`, and `caller`
+comes from `syncCallerOf`.
+
 ## How rows reach a replica
 
 - **Snapshot.** `snapshotStream` reads the caller's visible rows of every
