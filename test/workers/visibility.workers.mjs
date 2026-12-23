@@ -403,6 +403,19 @@ describe("the change log", () => {
       });
     });
 
+    it("names those whose triggers write one, and parents however a foreign key spells them", async () => {
+      await object.inObject(({ storage: { sql } }) => {
+        sql.exec(`CREATE TABLE "of""all" (id TEXT PRIMARY KEY)`);
+        sql.exec(`CREATE TRIGGER counted AFTER INSERT ON "of""all" BEGIN /* INSERT INTO nothing */ INSERT INTO Notes VALUES ('1', 'update members', 'y'); END`);
+        sql.exec("CREATE TRIGGER noted AFTER INSERT ON notes BEGIN SELECT * FROM members; UPDATE OR IGNORE [Cards] SET body = NEW.body WHERE id = 'a'; END");
+        sql.exec("CREATE TABLE folders (id TEXT PRIMARY KEY); CREATE TABLE files (id TEXT PRIMARY KEY, folder TEXT REFERENCES Folders(id) ON DELETE CASCADE)");
+        expect([...tablesReachingRules(sql, ["cards"])].sort()).toEqual(["cards", "notes", 'of"all']);
+        const files = tablesReachingRules(sql, ["files"]);
+        expect([...files].sort()).toEqual(["files", "folders"]);
+        expect(writesRuledTable(files, "Folders", "DELETE FROM Folders")).toBe(true);
+      });
+    });
+
     it("rolls back with a refused mutation, entries included", async () => {
       const refused = await object.call(EDITOR, "cards.fail", { id: "c1" });
       expect(refused).toMatchObject({ ok: false, error: { code: "conflict" } });

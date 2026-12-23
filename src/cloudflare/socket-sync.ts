@@ -727,7 +727,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
    * Tables rules depend on that have no rule, so no change log: a catch-up
    * can't tell whether they changed and always sends `visible` for their
    * dependents. Each comes with the tables whose writes can write it
-   * (itself, and its parents through cascading foreign keys).
+   * (itself, its parents through cascading foreign keys, and those whose
+   * triggers write it).
    */
   #unloggedDependencies(): Map<string, Set<string>> {
     if (!this.#unlogged) {
@@ -747,9 +748,9 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const dependencies = this.#unloggedDependencies();
     const written = new Set<string>();
     if (dependencies.size === 0) return written;
-    const tables = new Set([...writes.values()].map((write) => write.table));
+    const tables = new Set([...writes.values()].map((write) => write.table.toLowerCase()));
     for (const [dependency, reaching] of dependencies) {
-      if ([...reaching].some((table) => tables.has(table))) written.add(dependency);
+      if ([...reaching].some((table) => tables.has(table.toLowerCase()))) written.add(dependency);
     }
     return written;
   }

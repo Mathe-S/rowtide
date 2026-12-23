@@ -311,38 +311,51 @@ function reconcileTriggerNames(storage: DurableObjectStorage, rules: LoggedRules
   return { created, dropped };
 }
 
+/** What a trigger's text writes: the names after the words that write, however they are quoted. */
+const TRIGGER_WRITE = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s*("(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|[^\s"'`[(;]+)/gi;
+const COMMENT = /("(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\])|--[^\n]*|\/\*[\s\S]*?\*\//g;
+
+function writtenBy(trigger: string): string[] {
+  const text = trigger.replace(COMMENT, (_all, quoted?: string) => quoted ?? " ");
+  return [...text.matchAll(TRIGGER_WRITE)].map(([, name = ""]) => (/^["'`]/.test(name) ? name.slice(1, -1).replaceAll(name[0]! + name[0]!, name[0]!) : name.startsWith("[") ? name.slice(1, -1) : name));
+}
+
 /**
- * Tables whose writes can write a ruled table: the ruled tables and, through
- * foreign keys with `CASCADE`, `SET NULL` or `SET DEFAULT`, their parents,
- * transitively.
+ * Tables whose writes can write a ruled table: the ruled tables, those that a
+ * trigger on them has write one, and, through foreign keys with `CASCADE`,
+ * `SET NULL` or `SET DEFAULT`, their parents, transitively. Names are as the
+ * database has them, and compared without case, as SQLite does.
  */
 export function tablesReachingRules(sql: SqlStorage, ruled: Iterable<string>): Set<string> {
   const reaching = new Set(ruled);
   if (reaching.size === 0) return reaching;
   // The runtime's own tables (`_cf_KV`, `_cf_METADATA`, made by the alarm and KV APIs) refuse pragmas with SQLITE_AUTH.
   const tables = sql
-    .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'")
+    .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'")
     .toArray()
     .map((row) => row.name);
-  const parentsOf = new Map<string, Set<string>>();
+  /** By a table in lower case, those whose writes write it. */
+  const writersOf = new Map<string, Set<string>>();
+  const known = new Map(tables.map((name) => [name.toLowerCase(), name]));
+  const writes = (writer: string, written: string) => {
+    const writers = writersOf.get(written.toLowerCase()) ?? new Set<string>();
+    writersOf.set(written.toLowerCase(), writers.add(known.get(writer.toLowerCase()) ?? writer));
+  };
   for (const child of tables) {
     const keys = sql
       .exec<{ table: string; on_update: string; on_delete: string }>('SELECT "table", on_update, on_delete FROM pragma_foreign_key_list(?)', child)
       .toArray();
-    const writes = (action: string) => ["CASCADE", "SET NULL", "SET DEFAULT"].includes(action.toUpperCase());
-    for (const key of keys) {
-      if (!writes(key.on_update) && !writes(key.on_delete)) continue;
-      const parents = parentsOf.get(child) ?? new Set<string>();
-      parents.add(key.table);
-      parentsOf.set(child, parents);
-    }
+    const acts = (action: string) => ["CASCADE", "SET NULL", "SET DEFAULT"].includes(action.toUpperCase());
+    for (const key of keys) if (acts(key.on_update) || acts(key.on_delete)) writes(key.table, child);
   }
+  const triggers = sql.exec<{ tbl_name: string; sql: string }>("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, ?) <> ?", TRIGGER_PREFIX.length, TRIGGER_PREFIX);
+  for (const trigger of triggers) for (const table of writtenBy(trigger.sql)) writes(trigger.tbl_name, table);
   const queue = [...reaching];
   while (queue.length) {
-    for (const parent of parentsOf.get(queue.pop()!) ?? []) {
-      if (reaching.has(parent)) continue;
-      reaching.add(parent);
-      queue.push(parent);
+    for (const writer of writersOf.get(queue.pop()!.toLowerCase()) ?? []) {
+      if (reaching.has(writer)) continue;
+      reaching.add(writer);
+      queue.push(writer);
     }
   }
   return reaching;
@@ -357,7 +370,8 @@ const UNREAD_WRITE = /^\s*with\b[\s\S]*\b(?:insert|update|delete|replace)\b/i;
  * could read it, `reaching` the result of `tablesReachingRules`.
  */
 export function writesRuledTable(reaching: ReadonlySet<string>, write: string | null, statement: string): boolean {
-  return write ? reaching.has(write) : UNREAD_WRITE.test(statement);
+  if (!write) return UNREAD_WRITE.test(statement);
+  return reaching.has(write) || [...reaching].some((table) => table.toLowerCase() === write.toLowerCase());
 }
 
 /** When the next prune should run after one bounded run, or null when the log is empty. */
