@@ -25,6 +25,10 @@ function publicNames(entries = ["core", "browser", "cloudflare", "react"]) {
         if (!ts.isBlock(node)) ts.forEachChild(node, visit);
       };
       for (const declaration of symbol.declarations ?? []) visit(declaration);
+      // What a type has that isn't written out in it, such as `ReturnType<typeof signOuts>`.
+      if (symbol.flags & ts.SymbolFlags.TypeAlias)
+        for (const member of checker.getDeclaredTypeOfSymbol(symbol).getProperties())
+          if (member.declarations?.some((declaration) => declaration.getSourceFile().fileName.startsWith(at("src/")))) names.add(`${entry} ${exported.name}.${member.name}`);
     }
   }
   return names;

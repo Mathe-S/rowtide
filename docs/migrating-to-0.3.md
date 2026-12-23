@@ -200,6 +200,7 @@ the link, and in `/cloudflare` `changedScopes`, `loggedVersions`,
 | `CopyState` | `ReplicaState` | browser |
 | `CopyStatus` | `ReplicaStatus` | browser |
 | `CopyStep` | `ReplicaStep` | browser |
+| `SignOuts.removeCopyFolder` | `SignOuts.removeReplicaFolder` | browser |
 | `SignOuts.signOutDeviceCopies` | `SignOuts.signOutReplicas` | browser |
 | `CopyStore` | `ReplicaStore` | browser |
 | `CopyStore.openCopy` | `ReplicaStore.openReplica` | browser |
