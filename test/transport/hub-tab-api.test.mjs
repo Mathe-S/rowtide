@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runner, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
 import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
 import { BOARD, boardSpec, PERSON, QueuedLocks, tabSync, testHub, until } from "../support/transport/test-hub.mjs";
@@ -113,6 +113,21 @@ describe("the tab API", () => {
       await sync.stop();
     });
     expect([...new Set(threw)].sort()).toEqual(["change", "state", "status"]);
+  });
+
+  it("asks a watched query again by itself after the disk failed a read", async () => {
+    const holder = f.holder();
+    f.hold(f.tab(), holder);
+    const sync = tabSync(f.hub, f.ports);
+    const copy = sync.open(boardSpec());
+    await until(() => expect(copy.status.phase).toBe("current"));
+    vi.spyOn(holder, "query").mockRejectedValueOnce(new Error("disk I/O error"));
+    const answers = [];
+    copy.watch("cards.mine", {}, (answer) => answers.push(answer));
+    await until(() => expect(answers).toEqual([{ local: false, reason: "unavailable" }]));
+    // Nobody writes, and no status changes.
+    await until(() => expect(answers.at(-1).local).toBe(true));
+    await sync.stop();
   });
 
   it("answers not ready before the copy has a snapshot, then the watch moves to the copy", async () => {

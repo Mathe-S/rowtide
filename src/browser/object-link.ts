@@ -290,6 +290,9 @@ export class ObjectLink<Caller> {
   #undoing = 0;
   /** Ended writes to clear from the copy once one is open. */
   #clearLater = new Set<string>();
+  /** After a read that failed over rows that stand (the disk): the pages ask again then, as nothing else may tell them to. */
+  #readTimer: ReturnType<typeof setTimeout> | null = null;
+  readonly #readBackoff: Backoff;
   /** Called once the link closes itself for being idle. */
   onIdle: (() => void) | null = null;
   /** The application's channels on this socket (`SocketChannels`). */
@@ -333,6 +336,7 @@ export class ObjectLink<Caller> {
       atLeastAfterMs: host.wire.refreshAtLeastAfterMs,
     });
     this.#syncBackoff = new Backoff({ random: host.random });
+    this.#readBackoff = new Backoff({ random: host.random });
   }
 
   get status(): CopyStatus {
@@ -602,13 +606,25 @@ export class ObjectLink<Caller> {
     if (this.#handedOff) return { local: false, reason: "unavailable" };
     try {
       // Watched as the queue's turns are: an idle copy's holder may have frozen with no turn to tell.
-      return await this.#watched(() => holder.call<CopyAnswer>("query", { id: copy.id, method, args, caller } satisfies CopyQueryArgs<Caller>));
+      const answer = await this.#watched(() => holder.call<CopyAnswer>("query", { id: copy.id, method, args, caller } satisfies CopyQueryArgs<Caller>));
+      this.#readBackoff.reset();
+      return answer;
     } catch (error) {
       if (this.#host.holder() !== holder || isHolderGone(error) || (error instanceof Error && error.name === "CopyGoneError"))
         return { local: false, reason: "not-ready" };
       this.#problem(error);
+      this.#readAgainLater();
       return { local: false, reason: "unavailable" };
     }
+  }
+
+  #readAgainLater() {
+    if (this.#readTimer || this.#stopped || this.#closed) return;
+    this.#readTimer = setTimeout(() => {
+      this.#readTimer = null;
+      // Names no table: only what isn't answered, or is behind, is read again.
+      this.#host.notify({ t: "changed", object: this.key, tables: [], version: null });
+    }, this.#readBackoff.next());
   }
 
   /**
@@ -1601,8 +1617,8 @@ export class ObjectLink<Caller> {
 
   #clearTimers() {
     this.#clearSocketTimers();
-    for (const timer of [this.#retryTimer, this.#resyncTimer, this.#idleTimer, this.#behindTimer]) if (timer) clearTimeout(timer);
-    this.#retryTimer = this.#resyncTimer = this.#idleTimer = this.#behindTimer = null;
+    for (const timer of [this.#retryTimer, this.#resyncTimer, this.#idleTimer, this.#behindTimer, this.#readTimer]) if (timer) clearTimeout(timer);
+    this.#retryTimer = this.#resyncTimer = this.#idleTimer = this.#behindTimer = this.#readTimer = null;
   }
 }
 
