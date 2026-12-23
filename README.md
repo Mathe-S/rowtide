@@ -198,6 +198,8 @@ or hide the code of a method, which is in the browser too. The
 | [The inspector](docs/inspector.md) | A panel that shows what sync is doing |
 | [Recovery](docs/recovery.md) | What mends itself, and troubleshooting |
 | [Limitations](docs/limitations.md) | Limits, supported browsers, stability and upgrades |
+| [Threat model](docs/threat-model.md) | Who is trusted with what, what each can try, and what isn't stopped |
+| [Help review Rowtide](docs/review.md) | Where a fault would hurt most, and how to report one |
 | [Protocol](docs/protocol.md) | The messages and the files, and [why](docs/decisions/README.md) |
 | [Public names](docs/api.md) | Every name by entry, and which of them 1.0 keeps |
 | [Moving to 0.3](docs/migrating-to-0.3.md) | What a host on 0.2 changes |

@@ -68,6 +68,25 @@ are sure of it.
 11. **Optional: [the kit](kit.md)**, four new entries for Drizzle tables. A host with
    its own object needn't move to it.
 
+### What behaves differently
+
+You change nothing for these, unless you counted on the old way:
+
+- **Your triggers and CHECKs on a device** work with instant writes only. They used
+  to run over the server's rows too
+  ([how your schema works there](schema-and-migrations.md#triggers-checks-and-generated-columns)).
+- **`signOut()` rejects when your `beforeWipe` fails**, once the replicas are deleted.
+  Catch it and go on signing out.
+- **A write's ID has 1 to 200 characters.** `recordReceipt` refuses any other with
+  `invalid_args`.
+- **A mask that reads another table** has its rows fetched again when that table is
+  written, if `dependsOn` names it
+  ([what it costs](auth-and-visibility.md#masks-that-read-another-table)).
+- **`tablesReachingRules` finds more**: tables whose triggers write a ruled one. Call it
+  after your migrations ran.
+- **One socket gets 20 whole answers in a row**, then one every two seconds
+  (`SyncLimits.wholeAnswers`).
+
 ### From a copy of `examples/shared/`
 
 That folder is gone, and [the kit](kit.md) does its job. If your application began
