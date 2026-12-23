@@ -15,6 +15,7 @@ export * from "./session-tokens.js";
 export * from "./endpoints.js";
 export * from "./rpc.js";
 export * from "./replica-watch.js";
+export type { ChangedRows, ReplicaPoint } from "./row-changes.js";
 export * from "./holder-tab.js";
 export * from "./holder.js";
 export * from "./device-code.js";

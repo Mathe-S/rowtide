@@ -75,9 +75,10 @@ describe("a query over the replica", () => {
       ],
       tables: ["cards"],
       version: 7,
+      point: expect.any(Object),
     });
-    expect(await query("cards.count")).toEqual({ local: true, value: 3, tables: ["cards"], version: 7 });
-    expect(await query("cards.get", { id: "c" })).toEqual({ local: true, value: { id: "c", body: "cat" }, tables: ["cards"], version: 7 });
+    expect(await query("cards.count")).toEqual({ local: true, value: 3, tables: ["cards"], version: 7, point: expect.any(Object) });
+    expect(await query("cards.get", { id: "c" })).toEqual({ local: true, value: { id: "c", body: "cat" }, tables: ["cards"], version: 7, point: expect.any(Object) });
   });
 
   it.each([
@@ -94,13 +95,13 @@ describe("a query over the replica", () => {
 
   it("is local for the role the table is sent to", async () => {
     await snapshotOf("editor");
-    expect(await query("comments.list")).toEqual({ local: true, value: [{ id: 1, body: "Good" }], tables: ["card_comments"], version: 4 });
+    expect(await query("comments.list")).toEqual({ local: true, value: [{ id: 1, body: "Good" }], tables: ["card_comments"], version: 4, point: expect.any(Object) });
   });
 
   it("answers a refusal locally when it read only ruled tables, as the object would", async () => {
     await snapshotOf("reader", 5);
-    expect(await query("cards.refused")).toEqual({ local: true, error: { code: "forbidden", data: "Not here." }, tables: ["cards"], version: 5 });
-    expect(await query("cards.mine", {}, null)).toEqual({ local: true, error: { code: "unauthenticated" }, tables: [], version: 5 });
+    expect(await query("cards.refused")).toEqual({ local: true, error: { code: "forbidden", data: "Not here." }, tables: ["cards"], version: 5, point: expect.any(Object) });
+    expect(await query("cards.mine", {}, null)).toEqual({ local: true, error: { code: "unauthenticated" }, tables: [], version: 5, point: expect.any(Object) });
     expect(await query("cards.get", { id: 3 })).toMatchObject({ local: true, error: { code: "invalid_args" }, version: 5 });
   });
 
@@ -159,7 +160,7 @@ describe("a query over the replica", () => {
         tables: [{ table: "cards", upsert: { columns: READER_CARD_COLUMNS, ids: ["a"], rows: [["a", "mia", "the house", 0]] }, remove: ["b"] }],
       },
     });
-    expect(await query("cards.mine")).toEqual({ local: true, value: [{ id: "a", body: "the house" }], tables: ["cards"], version: 6 });
+    expect(await query("cards.mine")).toEqual({ local: true, value: [{ id: "a", body: "the house" }], tables: ["cards"], version: 6, point: expect.any(Object) });
   });
 
   it("has no answer for a kind without device code", async () => {

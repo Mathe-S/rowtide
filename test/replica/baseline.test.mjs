@@ -128,12 +128,17 @@ async function replay(disk, interrupt) {
     const state = () => ({ rows: rowsOf(replica.db, "cards"), version: replica.version, saved: replica.savedVersion, pending: writes.ids, undo: replica.undo.writes() });
     expect(writes.write(runner, messages.edit)).toMatchObject({ local: true, value: { id: "a", body: "house!", changedAt: now } });
     const local = state();
-    const remote = writes.drain(runner, [messages.remote]);
+    // Which rows changed is told since 0.3, and isn't part of a recording.
+    const drain = (message) => {
+      const { changedRows: _, ...result } = writes.drain(runner, [message]);
+      return result;
+    };
+    const remote = drain(messages.remote);
     const rebased = state();
-    const confirmation = writes.drain(runner, [messages.confirm]);
+    const confirmation = drain(messages.confirm);
     expect(confirmation.settled).toEqual([{ id: "edit", ok: true }]);
     expect(writes.write(runner, messages.wrong)).toMatchObject({ local: true });
-    const refusal = writes.drain(runner, [messages.refused]);
+    const refusal = drain(messages.refused);
     const final = state();
     return { local, remote, rebased, confirmation, refusal, final, resume: replica.syncMessage(), format: replica.db.selectValue("PRAGMA user_version") };
   } finally {

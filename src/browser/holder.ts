@@ -1,5 +1,6 @@
 import { isSyncSnapshot, SNAPSHOT_PAGES, type ReplicaRunner, type ReplicaWriteResult, type SnapshotLine, type SyncErrorCode } from "../core/index.js";
 import type { ReplicaStore } from "./replica-store.js";
+import type { ChangedRows } from "./row-changes.js";
 import { userTables, quote } from "./replica-tables.js";
 import type { DeltaMessage, DeltaResult, Replica, ScopeResult, SnapshotResult, SyncMessage, VisibleMessage, VisibleResult } from "./replica.js";
 import { ReplicaWrites, type ReplicaInboxItem, type ReplicaWrite, type DrainResult } from "./instant-writes.js";
@@ -64,6 +65,8 @@ export type OpenedReplica<Caller = unknown> = ReplicaState & {
   ended: LateOutcome[];
   /** Who a token last named here, and when (`Replica.rememberCaller`). */
   lastCaller: { caller: Caller; at: number } | null;
+  /** The tables it holds rows in. Older holders don't say. */
+  tables?: string[];
 };
 
 export type SnapshotOutcome =
@@ -76,7 +79,10 @@ export type SnapshotOutcome =
   | { status: "cut"; reason: string };
 
 /** What the hub keeps of a write that ran: what it was made for. */
-export type HolderWriteResult = ReplicaWriteResult & { life?: string; schemaVersion?: string };
+export type HolderWriteResult = ReplicaWriteResult & { life?: string; schemaVersion?: string; changedRows?: ChangedRows };
+
+/** `readable`: the rows it still waited for are here, so queries are answered again. Older holders don't say. */
+export type HolderDrainResult = DrainResult & { whole: boolean; scopes: string[]; readable?: boolean };
 
 /**
  * `writes`: the hub's writes waiting for the object, run again in the replica
@@ -158,7 +164,7 @@ export class ReplicaHolder<Caller> {
       this.#ids.set(replica, id);
       this.#replicas.set(id, replica);
     }
-    return { id, created, saved: mode === "saved" && store.saved, ...stateOf(replica), writes: listed.writes, ended: listed.ended, lastCaller: replica.lastCaller<Caller>() };
+    return { id, created, saved: mode === "saved" && store.saved, ...stateOf(replica), writes: listed.writes, ended: listed.ended, lastCaller: replica.lastCaller<Caller>(), tables: userTables(replica.db) };
   }
 
   syncMessage({ id }: ReplicaArgs): SyncMessage {
@@ -221,11 +227,12 @@ export class ReplicaHolder<Caller> {
   }
 
   /** Every message waiting for the replica, in one rebase with the instant writes. */
-  async drain({ id, items }: DrainArgs): Promise<DrainResult & { whole: boolean; scopes: string[] }> {
+  async drain({ id, items }: DrainArgs): Promise<HolderDrainResult> {
     const runner = await this.#runnerOf(this.#replica(id));
     const replica = this.#replica(id);
+    const waited = replica.pending > 0;
     const result = this.#writesOf(replica).drain(runner, items);
-    return { ...result, whole: replica.whole, scopes: [...replica.scopes] };
+    return { ...result, whole: replica.whole, scopes: [...replica.scopes], ...(waited && replica.pending === 0 ? { readable: true } : {}) };
   }
 
   /** Notes which parts are used, and says which the replica needn't hold any longer. One that a waiting write needs stays: the write wouldn't show without it. */
@@ -306,7 +313,9 @@ export class ReplicaHolder<Caller> {
     if (label === null || version === null || replica.pending > 0) return { local: false, reason: "not-ready" };
     const objectName = replica.object.slice(kind.length + 1);
     const result = runner.run(replica.storage(), { objectName, role: label.slice(label.lastIndexOf(":") + 1), method, args, caller, scopes: replica.scopes });
-    return result.local ? { ...result, version } : result;
+    if (!result.local) return result;
+    if (result.rows) replica.rowChanges.follow(result.rows);
+    return { ...result, version, point: replica.rowChanges.point };
   }
 
   /** Deletes one person's replica of one object in the given stores (the object answered `forbidden`). */

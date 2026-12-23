@@ -2,6 +2,7 @@ import { scopeKey, type ReplicaObject, type Json, type ScopeRef, type SyncErrorC
 import { watchReplica } from "./replica-watch.js";
 import { objectKeyOf } from "./endpoints.js";
 import type { CheckResult } from "./replica.js";
+import type { ChangedRows } from "./row-changes.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdReplicas, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
@@ -155,8 +156,9 @@ export type InstantWrite =
  * A commit the replica applied: its tables whose rows changed, and what the
  * object's commits wrote (`notice`, the deltas' `changed`; undefined when
  * anything may have changed), for reads that went to the object.
+ * `changedRows`: which rows of `tables`, when that is known.
  */
-export type ReplicaChange = { tables: string[]; version: number | null; notice?: string[] };
+export type ReplicaChange = { tables: string[]; version: number | null; notice?: string[]; changedRows?: ChangedRows };
 
 /** One use of a part of an object's rows: the replica holds it while anything uses it, and for a while after (`HubApp.scopeMs`). */
 export type ScopeHandle = {
@@ -404,7 +406,7 @@ class TabSync implements DeviceSync {
           {
             run: () => this.#query(held, method, args),
             onChange: (onTables) => {
-              const changed = (change: ReplicaChange) => onTables(change.tables);
+              const changed = (change: ReplicaChange) => onTables(change.tables, change.changedRows);
               held.changeListeners.add(changed);
               return () => held.changeListeners.delete(changed);
             },
@@ -867,9 +869,8 @@ class TabSync implements DeviceSync {
       }
       case "changed": {
         const entry = this.#entries.get(message.object);
-        const change: ReplicaChange = message.notice
-          ? { tables: message.tables, version: message.version, notice: message.notice }
-          : { tables: message.tables, version: message.version };
+        const { tables, version, notice, changedRows } = message;
+        const change: ReplicaChange = { tables, version, ...(notice ? { notice } : {}), ...(changedRows ? { changedRows } : {}) };
         for (const listener of [...(entry?.changeListeners ?? [])]) listener(change);
         return;
       }

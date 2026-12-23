@@ -271,8 +271,10 @@ import { ReplicaHolder, deviceCode, HOLDER_IMMEDIATE_OPS, holdReplicas, openStor
   waits for the lock, starts the worker and hands your coordinator its
   port. Stopping releases the coordinator, closes the stores, then lets the
   lock go.
-- `watchReplica` keeps one query current: it runs again when a change names a
-  table its last answer read, and never gives an older answer than one it gave.
+- `watchReplica` keeps one query current: it runs again when a change can matter
+  to its last answer
+  ([which can](docs/architecture.md#which-changes-run-a-query-again)), never
+  gives an older answer than one it gave, and doesn't give an equal one again.
 
 ### The hub and the tab client
 

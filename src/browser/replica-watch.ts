@@ -1,4 +1,6 @@
+import type { Json } from "../core/index.js";
 import type { ReplicaAnswer } from "./messages.js";
+import { concerns, type ChangedRows, type ReplicaPoint } from "./row-changes.js";
 
 /**
  * One query kept current from a replica: it runs, then runs again
@@ -8,9 +10,15 @@ import type { ReplicaAnswer } from "./messages.js";
  *
  * - **Coalesced.** One run at a time; notices during a run make one more
  *   run after it, however many came.
+ * - **By row.** A change to a table it read runs it again only when it can
+ *   matter: when it is to a row the query looked for, as far as both say
+ *   (`RowsRead`, `ChangedRows`), and one the last answer was read before. After
+ *   a change that never came here, the next one runs it again.
  * - **Never backwards.** A local answer older than one already given (a new
  *   holder reopens a replica at its saved version, which trails what was
  *   shown) is held back; the next notice or status change runs it again.
+ * - **Only news.** A local answer that says what the last one said isn't given
+ *   again: the listener's stays true, at a later version too.
  * - **Not local.** After `not-ready`, `unavailable` or `not-held`, any
  *   notice or status change runs it again. So does a part of the object's
  *   rows that came or went, whatever the last answer was.
@@ -25,8 +33,8 @@ import type { ReplicaAnswer } from "./messages.js";
 
 export type WatchSource = {
   run(): Promise<ReplicaAnswer>;
-  /** Tables whose rows changed, after each commit. */
-  onChange(listener: (tables: string[]) => void): () => void;
+  /** Tables whose rows changed, after each commit, and which rows when that is known. */
+  onChange(listener: (tables: string[], changedRows?: ChangedRows) => void): () => void;
   /**
    * Anything that may let a not-ready answer through: the replica's status, the
    * sync state. `stalled` when the replica stopped moving: a local answer may be
@@ -34,6 +42,8 @@ export type WatchSource = {
    */
   onStatus(listener: (stalled: boolean) => void): () => void;
 };
+
+type Change = [tables: string[], rows: ChangedRows | undefined];
 
 const RETRYABLE = new Set(["not-ready", "unavailable", "not-held"]);
 
@@ -45,6 +55,22 @@ export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnsw
   /** The newest version given, and whether a run was held back for being older. */
   let shown = -Infinity;
   let heldBack = false;
+  /** The change up to which the last answer stands: it was read there, or none since could matter to it. */
+  let stands: ReplicaPoint | undefined;
+  /** What changed during a run, which may have read before it or after. */
+  let meanwhile: Change[] = [];
+
+  /** Whether a change can matter to the last answer, a local one. */
+  const matters = ([tables, rows]: Change): boolean => {
+    if (!last?.local) return true;
+    if (!rows || !stands || rows.point.opening !== stands.opening) return concerns(last, tables);
+    if (rows.point.changes <= stands.changes) return false;
+    // One before it never came here.
+    if (rows.point.changes > stands.changes + 1) return true;
+    if (concerns(last, tables, rows.tables)) return true;
+    stands = rows.point;
+    return false;
+  };
 
   const pump = async () => {
     if (stopped) return;
@@ -56,6 +82,7 @@ export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnsw
     try {
       do {
         again = false;
+        meanwhile = [];
         let answer: ReplicaAnswer;
         try {
           answer = await source.run();
@@ -65,12 +92,17 @@ export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnsw
         if (stopped) return;
         if (answer.local && answer.version < shown) {
           heldBack = true;
+          again ||= meanwhile.length > 0;
           continue;
         }
         heldBack = false;
         if (answer.local) shown = answer.version;
+        // What it read may differ all the same.
+        const told = last;
         last = answer;
-        listener(answer);
+        stands = answer.local ? answer.point : undefined;
+        again ||= meanwhile.some(matters);
+        if (!told || !saysTheSame(told, answer)) listener(answer);
       } while (again && !stopped);
     } finally {
       running = false;
@@ -79,14 +111,11 @@ export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnsw
 
   /** Whether the replica's state could change the last answer at all. */
   const settled = () => last !== null && !heldBack && !last.local && !RETRYABLE.has(last.reason);
-  const stopChange = source.onChange((tables) => {
+  const stopChange = source.onChange((tables, rows) => {
     if (settled()) return;
-    // A run under way may have read before this commit, and its reads may differ from the last answer's.
-    if (running) {
-      again = true;
-      return;
-    }
-    if (last?.local && !heldBack && !tables.some((table) => (last as { tables: string[] }).tables.includes(table))) return;
+    // Its reads may differ from the last answer's: looked at once it is here.
+    if (running) return void meanwhile.push([tables, rows]);
+    if (!heldBack && !matters([tables, rows])) return;
     void pump();
   });
   const stopStatus = source.onStatus((stalled) => {
@@ -99,4 +128,21 @@ export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnsw
     stopChange();
     stopStatus();
   };
+}
+
+/** Two answers from the replica with the same value or refusal. One that isn't local asks for something to be done, every time. */
+function saysTheSame(one: ReplicaAnswer, other: ReplicaAnswer): boolean {
+  if (!one.local || !other.local) return false;
+  if ("error" in one) return "error" in other && sameJson(one.error as Json, other.error as Json);
+  return "value" in other && sameJson(one.value, other.value);
+}
+
+/** Whether two values are the same data. An array's order counts, an object's doesn't. */
+function sameJson(one: Json | undefined, other: Json | undefined): boolean {
+  if (one === other) return true;
+  if (typeof one !== "object" || typeof other !== "object" || one === null || other === null) return false;
+  if (Array.isArray(one) || Array.isArray(other))
+    return Array.isArray(one) && Array.isArray(other) && one.length === other.length && one.every((value, at) => sameJson(value, other[at]));
+  const keys = Object.keys(one);
+  return keys.length === Object.keys(other).length && keys.every((key) => Object.hasOwn(other, key) && sameJson(one[key], other[key]));
 }

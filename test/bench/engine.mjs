@@ -1,7 +1,8 @@
 import initialize from "@sqlite.org/sqlite-wasm";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { ReplicaStore, ReplicaWrites, deviceStorage } from "../../src/browser/index.ts";
+import { concerns } from "../../src/browser/row-changes.ts";
 import { createSyncTables, raiseVersion, readSnapshot, reconcileTriggers, SocketSync, syncState } from "../../src/cloudflare/index.ts";
 import { all, notSent, scope, syncReplicaSchema } from "../../src/core/index.ts";
 import { defineSync, drizzleSql, schemaVersionOf, visibility } from "../../examples/shared/define";
@@ -33,6 +34,7 @@ const definition = {
   methods: {
     "cards.get": { type: "query", run: (ctx, args) => ctx.db.select().from(cards).where(eq(cards.id, args.id)).get() ?? null },
     "cards.page": { type: "query", run: (ctx) => ctx.db.select().from(cards).orderBy(asc(cards.id)).limit(50).all() },
+    "cards.of": { type: "query", run: (ctx, args) => ctx.db.select().from(cards).where(and(eq(cards.owner, args.owner), eq(cards.archived, false))).all() },
     "cards.edit": { type: "mutation", instant: true, run: (ctx, args) => (ctx.db.update(cards).set({ body: args.body }).where(eq(cards.id, args.id)).run(), null) },
   },
 };
@@ -141,6 +143,12 @@ const delta = (replica, ats, applied = [], body = bodyOf) => ({
   applied,
 });
 const ask = (replica, method, args = null) => runner.run(replica.storage(), { objectName: "n", role: "editor", method, args, caller }).value;
+/** A page's watched queries: 20 of one card, 25 of one owner's, 5 of the first cards of all. */
+const WATCHED = [
+  ...Array.from({ length: 20 }, (_, at) => ["cards.get", { id: idOf(at * 11) }]),
+  ...Array.from({ length: 25 }, (_, at) => ["cards.of", { owner: `other-${at * 10 + 1}` }]),
+  ...Array.from({ length: 5 }, () => ["cards.page", null]),
+];
 const must = (holds, what) => {
   if (!holds) throw new Error(`The benchmark measured nothing: ${what}`);
 };
@@ -189,6 +197,29 @@ const CASES = [
       return made;
     },
     run: ({ writes, replica }) => must(writes.drain(runner, [delta(replica, [5_000])]).status === "applied", "a rebase"),
+  })),
+  // What a change costs the queries a page shows. By row, only those it can matter to run again: here the first cards of all.
+  ...[["table", 50], ["row", 5]].map(([by, expected]) => ({
+    name: `replica: another's change under 50 watched queries, told by ${by}`,
+    setup: async () => {
+      const made = await replica(10_000);
+      const watch = ([method, args]) => {
+        const answer = runner.run(made.replica.storage(), { objectName: "n", role: "editor", method, args, caller });
+        made.replica.rowChanges.follow(answer.rows);
+        return answer;
+      };
+      return { ...made, watch, answers: WATCHED.map(watch) };
+    },
+    run: ({ writes, replica, watch, answers }, turn) => {
+      const { tables, changedRows } = writes.drain(runner, [delta(replica, [5_000 + (turn % 10) * 10], [], (at) => bodyOf(at + turn + 1))]);
+      let ran = 0;
+      answers.forEach((answer, at) => {
+        if (!concerns(answer, tables, by === "row" ? changedRows.tables : undefined)) return;
+        answers[at] = watch(WATCHED[at]);
+        ran++;
+      });
+      must(ran === expected, `${ran} of 50 queries ran again`);
+    },
   })),
   {
     name: "replica: a delta of 500 rows",

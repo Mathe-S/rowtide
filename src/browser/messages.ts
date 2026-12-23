@@ -1,5 +1,6 @@
-import type { ReplicaMigrations, ReplicaObject, Json, NotLocalReason, SyncErrorCode, WireError, WriteOutcome } from "../core/index.js";
+import type { ReplicaMigrations, ReplicaObject, Json, NotLocalReason, RowsRead, SyncErrorCode, WireError, WriteOutcome } from "../core/index.js";
 import type { CheckMismatch } from "./replica.js";
+import type { ChangedRows, ReplicaPoint } from "./row-changes.js";
 import type { LateOutcome } from "./saved-writes.js";
 
 /** Where a replica lives: `saved` in the private file system (or memory where refused), `memory` never saved. */
@@ -57,11 +58,13 @@ export type ReplicaStatus = {
 /**
  * A query's answer from the person's replica, or why it must go to
  * the object. `version` is the replica's version the answer shows; `tables`
- * are the tables it read, so a change to one of them reruns it.
+ * are the tables it read, so a change to one of them reruns it, but for one
+ * to other rows than it looked for (`rows`). `point` says which changes it
+ * was read after. Both are missing from a holder of an older build.
  */
 export type ReplicaAnswer =
-  | { local: true; value: Json; tables: string[]; version: number }
-  | { local: true; error: WireError; tables: string[]; version: number }
+  | { local: true; value: Json; tables: string[]; version: number; rows?: RowsRead; point?: ReplicaPoint }
+  | { local: true; error: WireError; tables: string[]; version: number; rows?: RowsRead; point?: ReplicaPoint }
   | { local: false; reason: NotLocalReason };
 
 /** Why an instant write isn't run in the replica: the tab sends it as a confirmed write instead. */
@@ -210,9 +213,10 @@ export type HubMessage =
    * `changed`), for reads that went to the object. `notice` is
    * absent when anything may have changed (a snapshot, a delta from an
    * object of an older build), and empty when the object wrote nothing (a
-   * write run in the replica alone, rows asked for).
+   * write run in the replica alone, rows asked for). `changedRows` says which
+   * rows of `tables`, when the holder knows.
    */
-  | { t: "changed"; object: string; tables: string[]; version: number | null; notice?: string[] }
+  | { t: "changed"; object: string; tables: string[]; version: number | null; notice?: string[]; changedRows?: ChangedRows }
   /** The parts of the object's rows the replica holds (`scopeKey`), and those in use that the object doesn't give: all of them, on each change. */
   | { t: "scopes"; object: string; held: string[]; refused: [key: string, code: SyncErrorCode][] }
   /** To the tab that made it: how the write ended for it. */

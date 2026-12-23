@@ -172,7 +172,7 @@ into a `ReplicaRunner` with `createReplicaRunner`. A replica's storage has the
 shape of a Durable Object's (`sql.exec` and `transactionSync`), so
 Drizzle's `durable-sqlite` driver runs the handlers unchanged.
 [`shared/tracking.ts`](../examples/shared/tracking.ts) records which
-tables a handler read and wrote.
+tables a handler read and wrote, and which rows a query looked for.
 
 <!-- excerpt: examples/shared/device.ts#quickstart-replica-runner -->
 ```ts
@@ -191,8 +191,8 @@ return createReplicaRunner<Caller>({
     const method = Object.hasOwn(definition.methods, name) ? definition.methods[name] : undefined;
     if (method?.type !== "query") return undefined;
     return (storage, input) => {
-      const { outcome, read } = run(storage, input, Date.now(), method.run);
-      return { outcome, tables: read };
+      const { outcome, read, rows } = run(storage, input, Date.now(), method.run);
+      return { outcome, tables: read, rows };
     };
   },
   instant: methods

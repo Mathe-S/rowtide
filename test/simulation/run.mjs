@@ -11,12 +11,13 @@ import { random, World } from "./world.mjs";
  * the list can be left out and the rest still runs: that is how a failure is
  * shortened (shrink.mjs).
  *
- * Six things must hold:
+ * Seven things must hold:
  *
  * | Name        | What                                                                 | Looked at |
  * |-------------|----------------------------------------------------------------------|-----------|
  * | `replica`   | A replica that says it is current holds the rows its person may see, within the parts it holds | whenever nothing is on its way to it |
  * |             | A write that waits shows in the replica                               | every step |
+ * | `shown`     | What a tab shows of a watched query is what the replica says, also when a change was told not to matter to it | whenever nothing is on its way to it |
  * | `leak`      | No message holds a row, column or removed ID its person may not see, nor a row of a part the device didn't ask for | every message |
  * | `ran-twice`, `told` | A write runs once, or ended refused or expired, and someone was told which | every write |
  * | `schema`    | An object gets no write as another release of the application made it   | every write sent |
@@ -166,7 +167,7 @@ export async function trace(seed, length) {
 export async function simulate({ setup, steps }, { log = null } = {}) {
   const sqlite3 = await loadSqlite();
   const counts = Object.fromEntries(
-    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts"].map(
+    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread"].map(
       (name) => [name, 0],
     ),
   );
@@ -225,12 +226,20 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
       return null;
     };
 
+    const outdated = async () => {
+      for (const device of devices) {
+        const found = await device.outdated();
+        if (found) return ["shown", found];
+      }
+      return null;
+    };
+
     for (let at = 0; at < steps.length; at++) {
       const step = steps[at];
       if (log && step.do !== "run") log(`${at} ${JSON.stringify(step)}`, world);
       if (await take(step)) done[step.do] = (done[step.do] ?? 0) + 1;
       await world.settle();
-      const found = problem();
+      const found = problem() ?? (await outdated());
       if (found) return { problem: found, at, counts, done };
     }
 
@@ -268,7 +277,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
       const ready = world.ready();
       if (ready.length) for (const lane of ready) await world.run(lane, 20);
       else await world.pass(world.untilNext() ?? MINUTE);
-      const found = problem();
+      const found = problem() ?? (await outdated());
       if (found) return { problem: found, at: steps.length, counts, done };
       if (world.now > until || ++turns > 20_000) {
         const say = (device) =>

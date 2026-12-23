@@ -23,6 +23,7 @@ describe("the tab API", () => {
       ],
       tables: ["cards"],
       version: 1,
+      point: expect.any(Object),
     });
     expect(await replica.query("cards.withNotes", {})).toEqual({ local: false, reason: "unruled" });
 
@@ -40,6 +41,7 @@ describe("the tab API", () => {
         ],
         tables: ["cards"],
         version: 2,
+        point: expect.any(Object),
       }),
     );
     stop();
@@ -47,6 +49,31 @@ describe("the tab API", () => {
     await until(() => expect(replica.status.version).toBe(3));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(answers).toHaveLength(2);
+    await sync.stop();
+  });
+
+  it("runs a watched query again only for a change to a row it looked for", async () => {
+    const holder = f.holder();
+    const ran = [];
+    const query = holder.query.bind(holder);
+    holder.query = (args) => (ran.push(args.method), query(args));
+    f.hold(f.tab(), holder);
+    const sync = tabSync(f.hub, f.ports);
+    const replica = sync.open(boardSpec());
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: 1 }));
+    const [one, all] = [[], []];
+    replica.watch("cards.get", { id: "a" }, (answer) => one.push(answer.value?.body));
+    replica.watch("cards.count", {}, (answer) => all.push(answer.value));
+    await until(() => expect([one, all]).toEqual([["house"], [2]]));
+    ran.length = 0;
+    f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
+    await until(() => expect(all).toEqual([2, 3]));
+    expect(ran).toEqual(["cards.count"]);
+    f.board.commit({ upsert: [["a", PERSON, "home", 0]] });
+    await until(() => expect(one).toEqual(["house", "home"]));
+    // It ran for that one, and says what it said.
+    await until(() => expect(ran.toSorted()).toEqual(["cards.count", "cards.count", "cards.get"]));
+    expect(all).toEqual([2, 3]);
     await sync.stop();
   });
 
@@ -97,7 +124,7 @@ describe("the tab API", () => {
     replica.watch("cards.count", {}, (answer) => answers.push(answer));
     await until(() => expect(answers[0]).toEqual({ local: false, reason: "not-ready" }));
     f.hold(f.tab());
-    await until(() => expect(answers.at(-1)).toEqual({ local: true, value: 2, tables: ["cards"], version: 1 }));
+    await until(() => expect(answers.at(-1)).toEqual({ local: true, value: 2, tables: ["cards"], version: 1, point: expect.any(Object) }));
     await sync.stop();
   });
 

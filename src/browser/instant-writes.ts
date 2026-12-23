@@ -1,6 +1,7 @@
 import { migrationsIn } from "../core/index.js";
 import type { ReplicaInboxItem, ReplicaRunner, ReplicaWrite, ReplicaWriteResult, Json, WireError, WriteSettled } from "../core/index.js";
 import { bindable, quote } from "./replica-tables.js";
+import type { ChangedRows } from "./row-changes.js";
 import type { CheckResult, ReplicaSnapshot, SnapshotEnd, SnapshotStart, DeltaMessage, Replica, RowsMessage, SnapshotResult } from "./replica.js";
 import { sizeOfWrite, type LateOutcome } from "./saved-writes.js";
 import { UndoConflictError } from "./undo-log.js";
@@ -51,6 +52,8 @@ export type DrainResult = {
   version: number | null;
   /** Tables whose rows changed, for one `changed` notice. */
   tables: string[];
+  /** Which rows of them, when that is known. */
+  changedRows?: ChangedRows;
   /** `rows` messages to send for rows a `visible` named and the replica lacks. */
   rows: RowsMessage[];
   /** A delta applied (the replica is current). */
@@ -121,18 +124,20 @@ export class ReplicaWrites<Caller> {
    * from a restarted hub), so later rebases try it again. The list has it
    * with the schema version and life of the replica (`listed`).
    */
-  write(runner: ReplicaRunner<Caller> | null, given: ReplicaWrite<Caller>, { keep = false }: { keep?: boolean } = {}): ReplicaWriteResult {
+  write(runner: ReplicaRunner<Caller> | null, given: ReplicaWrite<Caller>, { keep = false }: { keep?: boolean } = {}): ReplicaWriteResult & { changedRows?: ChangedRows } {
     const { schemaVersion, life } = this.#replica;
     // One handed over was made earlier: its life is the one it says.
     const write = { schemaVersion, ...(life === null || keep ? {} : { life }), ...given };
     if (this.#writes.some((listed) => listed.id === write.id)) return { local: false, reason: "unavailable" };
     let listed = false;
-    const result = this.#replica.inTransaction(() => {
-      const ran = this.#run(runner, write);
-      listed = keep || (ran.local && "value" in ran);
-      if (listed) this.#replica.savedWrites.add(write);
-      return ran;
-    });
+    const result = this.#replica.rowChanges.record(() =>
+      this.#replica.inTransaction(() => {
+        const ran = this.#run(runner, write);
+        listed = keep || (ran.local && "value" in ran);
+        if (listed) this.#replica.savedWrites.add(write);
+        return ran;
+      }),
+    );
     if (listed) this.#writes.push(write);
     return result;
   }
@@ -189,6 +194,7 @@ export class ReplicaWrites<Caller> {
       ended = replica.savedWrites.ended();
     };
     const tables = new Set<string>();
+    replica.rowChanges.moved();
     try {
       replica.inTransaction(() => {
         for (const table of replica.undo.undoAll()) tables.add(table);
@@ -242,7 +248,7 @@ export class ReplicaWrites<Caller> {
 
   /** Every message waiting for the replica, in one transaction. */
   drain(runner: ReplicaRunner<Caller> | null, items: readonly ReplicaInboxItem[]): DrainResult {
-    return this.#confirmInPlace(items) ?? this.#rebase(runner, items);
+    return this.#replica.rowChanges.record(() => this.#confirmInPlace(items) ?? this.#rebase(runner, items));
   }
 
   /**

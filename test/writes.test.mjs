@@ -31,7 +31,7 @@ describe("an independent runner", () => {
 
   it("runs a write with its arguments, ID, caller and time, and returns the method's value", () => {
     const add = write("items.add", { title: "tea" });
-    expect(writes.write(runner, add)).toEqual({ local: true, value: { id: add.id, at: add.now }, tables: ["items"] });
+    expect(writes.write(runner, add)).toEqual({ local: true, value: { id: add.id, at: add.now }, tables: ["items"], changedRows: expect.any(Object) });
     expect(replica.db.selectArrays("SELECT id, owner, title, at FROM items WHERE id = ?", [add.id])).toEqual([[add.id, "ann", "tea", add.now]]);
     expect(writes.ids).toEqual([add.id]);
     expect(replica.undo.writes()).toEqual([add.id]);

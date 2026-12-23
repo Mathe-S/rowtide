@@ -2,7 +2,8 @@ import { CATCH_UP_WINDOW_MS, MAX_SCOPE_SIZE, MAX_SCOPES, scopeKey, scopeOf, SYNC
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
 import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./replica.js";
-import type { ReplicaState, DrainArgs, ForgetArgs, HolderWriteResult, OpenArgs, OpenedReplica, RememberArgs, SnapshotOutcome, UseScopesArgs, WriteArgs } from "./holder.js";
+import type { ChangedRows } from "./row-changes.js";
+import type { ReplicaState, DrainArgs, ForgetArgs, HolderDrainResult, HolderWriteResult, OpenArgs, OpenedReplica, RememberArgs, SnapshotOutcome, UseScopesArgs, WriteArgs } from "./holder.js";
 import type { ReplicaInboxItem, DrainResult, WriteSettled } from "./instant-writes.js";
 import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
@@ -297,6 +298,8 @@ export class ObjectLink<Caller> {
    * was, so the catch-up's delta shows nothing of it.
    */
   #missedNotices = false;
+  /** The replica asked for rows, and answers no query until they are here or the next `sync` makes it forget them. */
+  #waitsForRows = false;
   /**
    * The last tab let go and `IDLE_CLOSE_MS` passed with instant writes still
    * waiting: the link stays, sending them, until they settle. In a replica that
@@ -998,7 +1001,7 @@ export class ObjectLink<Caller> {
       this.#leaveOut.add(write.id);
       return { local: false, reason: "unavailable" };
     }
-    if (result.tables.length) this.#host.notify({ t: "changed", object: this.key, tables: result.tables, version: this.#status.version, notice: [] });
+    this.#wrote(result);
     const { life, schemaVersion } = result;
     this.#writes.keep({ ...pending, ...(life === undefined ? {} : { life }), ...(schemaVersion === undefined ? {} : { schemaVersion }) });
     return { local: true, value: result.value, now: pending.now, ...(life === undefined ? {} : { life }) };
@@ -1026,11 +1029,15 @@ export class ObjectLink<Caller> {
     if (!holder || !replica || replica.generation !== holder.generation) return;
     try {
       const result = await holder.call<HolderWriteResult>("write", { id: replica.id, write: replicaWrite(write), keep: true } satisfies WriteArgs<Caller>);
-      if (result.local && "value" in result && result.tables.length)
-        this.#host.notify({ t: "changed", object: this.key, tables: result.tables, version: this.#status.version, notice: [] });
+      if (result.local && "value" in result) this.#wrote(result);
     } catch {
       // The next holder runs it when it opens the replica.
     }
+  }
+
+  /** A write ran in the replica alone: tabs hear which of its rows changed. */
+  #wrote({ tables, changedRows }: { tables: string[]; changedRows?: ChangedRows }) {
+    if (tables.length) this.#host.notify({ t: "changed", object: this.key, tables, version: this.#status.version, notice: [], ...(changedRows ? { changedRows } : {}) });
   }
 
   get #maxWriteBytes(): number {
@@ -1091,6 +1098,7 @@ export class ObjectLink<Caller> {
       this.#saves = opened.saved !== false;
       if (opened.lastCaller) this.#host.remembered?.(opened.lastCaller);
       this.#remember();
+      const reopened = this.#opened;
       this.#opened = true;
       this.#writes.limitsChanged();
       this.#takeUp(opened);
@@ -1099,9 +1107,14 @@ export class ObjectLink<Caller> {
       // change again. So say the version here, once: after the catch-up request has left, since the tabs' first
       // reads would otherwise run in the holder ahead of it (about 20 ms on a returning visit).
       let said = opened.version === this.#status.version;
+      let toldOfRows = false;
       this.#status = { ...this.#status, version: opened.version };
       const sayVersion = () => {
-        if (said || this.#handedOff || this.#replica?.id !== opened.id) return;
+        if (this.#handedOff || this.#replica?.id !== opened.id) return;
+        // The holder before may have gone between a commit and its answer, and what it saved isn't told by the version.
+        if (reopened && !toldOfRows && opened.version !== null) this.#host.notify({ t: "changed", object: this.key, tables: opened.tables ?? [], version: null, notice: [] });
+        toldOfRows = true;
+        if (said) return;
         said = true;
         this.#host.notify({ t: "status", object: this.key, status: this.#status });
       };
@@ -1392,9 +1405,9 @@ export class ObjectLink<Caller> {
       }
       return false;
     }
-    let result: DrainResult & { whole: boolean; scopes: string[] };
+    let result: HolderDrainResult;
     try {
-      result = await holder.call<DrainResult & { whole: boolean; scopes: string[] }>("drain", { id: replica.id, items } satisfies DrainArgs);
+      result = await holder.call<HolderDrainResult>("drain", { id: replica.id, items } satisfies DrainArgs);
     } catch (error) {
       // The replica rolled back: deltas come again after `sync`, the object's answers don't, so they wait for the next turn.
       this.#inbox.unshift(...answers.map((item) => ({ item })));
@@ -1409,12 +1422,16 @@ export class ObjectLink<Caller> {
     // The first deltas on a socket after a drop: anything may have changed, at this version too (`#missedNotices`).
     const reconnected = this.#missedNotices && this.#socketSynced && items.some((item) => item.t === "delta");
     if (reconnected) this.#missedNotices = false;
+    if (result.rows.length) this.#waitsForRows = true;
+    else if (result.readable) this.#waitsForRows = false;
     this.#changed(
       result.tables,
       result.version,
       result.status === "reset" ? "catching-up" : result.deltas ? "current" : this.#status.phase,
       reconnected ? undefined : noticeOf(items),
       !reconnected && noticeHeldAtVersion(items),
+      result.changedRows,
+      result.readable,
     );
     this.#holds(result.scopes);
     if (result.status === "applied" && result.deltas) this.#mend();
@@ -1565,6 +1582,11 @@ export class ObjectLink<Caller> {
     this.#step("sync-asked");
     const message = await holder.call<SyncMessage>("syncMessage", { id });
     if (this.#host.holder() !== holder) return;
+    if (this.#waitsForRows) {
+      // No longer: it can be read again, and the phase may stay as it is.
+      this.#waitsForRows = false;
+      this.#host.notify({ t: "changed", object: this.key, tables: [], version: null, notice: [] });
+    }
     if (this.#socket !== socket || !this.#send({ ...message, protocol: this.#speaks, n })) return;
     this.#socketAsked = n;
     this.#quiet = false;
@@ -1641,13 +1663,14 @@ export class ObjectLink<Caller> {
    * carries the replica's version only when `heldAtVersion`: a read answered at
    * that version or later then holds what it names (`askOnNotices`).
    */
-  #changed(tables: string[], version: number | null, phase: ReplicaPhase, notice: string[] | undefined, heldAtVersion = true) {
+  #changed(tables: string[], version: number | null, phase: ReplicaPhase, notice: string[] | undefined, heldAtVersion = true, changedRows?: ChangedRows, readable = false) {
     const before = this.#status;
     const wasHandedOff = this.#handedOff;
     this.#status = { phase, version };
     this.#watchBehind();
-    if (tables.length || notice === undefined || notice.length) {
-      this.#host.notify({ t: "changed", object: this.key, tables, version: heldAtVersion ? version : null, ...(notice ? { notice } : {}) });
+    // With nothing changed, a tab whose query found the replica waiting for rows hears that it can ask again.
+    if (tables.length || notice === undefined || notice.length || readable) {
+      this.#host.notify({ t: "changed", object: this.key, tables, version: heldAtVersion ? version : null, ...(notice ? { notice } : {}), ...(changedRows ? { changedRows } : {}) });
     }
     if (!this.#handedOff && (wasHandedOff || before.phase !== phase || before.version !== version))
       this.#host.notify({ t: "status", object: this.key, status: this.#status });
@@ -1810,7 +1833,7 @@ export class ObjectLink<Caller> {
           this.#leaveOut.delete(write);
           // Its tab was told to send it another way.
           this.#clearEnded((result.ended ?? []).map((outcome) => outcome.id));
-          this.#changed(result.tables, result.version, result.status === "reset" ? "catching-up" : this.#status.phase, [], false);
+          this.#changed(result.tables, result.version, result.status === "reset" ? "catching-up" : this.#status.phase, [], false, result.changedRows);
           if (result.status === "reset") await this.#sendSync(holder, id);
         }),
       );

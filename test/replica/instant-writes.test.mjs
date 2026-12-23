@@ -76,7 +76,7 @@ function watchCards() {
 describe("the undo log", () => {
   it("records an instant write's changes, and nothing while deltas apply", () => {
     const rename = setBody("a", "house!");
-    expect(run(rename)).toEqual({ local: true, value: { id: "a", body: "house!", changedAt: rename.now }, tables: ["cards"] });
+    expect(run(rename)).toEqual({ local: true, value: { id: "a", body: "house!", changedAt: rename.now }, tables: ["cards"], changedRows: expect.any(Object) });
     expect(replica.undo.writes()).toEqual([rename.id]);
     expect(replica.db.selectArrays("SELECT write_id, tbl, op, pk FROM _undo")).toEqual([[rename.id, "cards", "u", "a"]]);
     replica.applyDelta(delta(1, 2, [["b", "mia", "car!", 0]]));
@@ -143,7 +143,7 @@ describe("rebase", () => {
     const first = setBody("a", "house!");
     const second = write("cards.create", { id: NEW_CARD, body: " new " });
     run(first);
-    expect(run(second)).toEqual({ local: true, value: { id: NEW_CARD, createdAt: second.now }, tables: ["cards"] });
+    expect(run(second)).toEqual({ local: true, value: { id: NEW_CARD, createdAt: second.now }, tables: ["cards"], changedRows: expect.any(Object) });
     const result = drain(delta(1, 2, [["b", "mia", "car?", 0]]));
     expect(result).toMatchObject({ status: "applied", version: 2, deltas: true, inPlace: false, settled: [] });
     expect(result.tables).toEqual(["cards"]);

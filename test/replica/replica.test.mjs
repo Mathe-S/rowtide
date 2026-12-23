@@ -62,7 +62,8 @@ describe("snapshot", () => {
     expect(replica.applySnapshot(snapshot(7, [["a", "mia", "house", 0]]))).toEqual({
       status: "applied",
       version: 7,
-      tables: ["cards", "card_tags", "scores"],
+      // The first one: every table it has, whatever the snapshot brings.
+      tables: expect.arrayContaining(["cards", "card_tags", "scores", "card_comments"]),
     });
     // `secret` isn't sent to readers and takes its default. `hint` stays null.
     expect(rowsOf(replica.db, "cards")).toEqual([["a", "mia", "house", null, 0, ""]]);
@@ -75,6 +76,11 @@ describe("snapshot", () => {
 
     expect(applied(replica.applySnapshot(snapshot(9, [["b", "mia", "car", 1]]))).tables).toEqual(["cards", "card_tags"]);
     expect(rowsOf(replica.db, "cards")).toEqual([["b", "mia", "car", null, 1, ""]]);
+
+    // Emptied, it may have shown any of its tables before: one that comes back without rows counts too.
+    replica.reset();
+    expect(applied(replica.applySnapshot(snapshot(9, []))).tables).toEqual(expect.arrayContaining(["cards", "card_tags"]));
+    replica.applySnapshot(snapshot(9, [["b", "mia", "car", 1]]));
 
     await reopen();
     expect(replica.label).toBe(label("reader"));

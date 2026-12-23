@@ -4,7 +4,7 @@ import * as previous from "../support/previous.mjs";
 import { diskFiles } from "../support/replicas.mjs";
 import { createHub, fakeToken, LOCATION, TAB_LOCK_PREFIX, TRANSPORT_VERSION } from "../support/transport/app.mjs";
 import { scopeKey } from "../../src/core/index.ts";
-import { argsIn, definition, identityOf, migrateWrite, NO_PART, RELEASES, RELEASES_IN_PARTS, RULED } from "./definition.mjs";
+import { argsIn, definition, identityOf, migrateWrite, NO_PART, RELEASES, RELEASES_IN_PARTS, RULED, WATCHED, watchedRunner } from "./definition.mjs";
 
 /**
  * A browser of a simulated run: one person, a disk that outlives it, the
@@ -21,7 +21,7 @@ const OBJECT = { kind: definition.kind, name: "home" };
 const codeOf = (releases) => Object.fromEntries(
   Object.entries(releases).map(([release, { definition: its, schemaVersion }]) => [
     release,
-    { spec: { ...OBJECT, schemaVersion, migrations: its.migrations }, runner: { ...deviceRunner(its), ...(release === "2" ? { migrateWrite } : {}) } },
+    { spec: { ...OBJECT, schemaVersion, migrations: its.migrations }, runner: { ...deviceRunner(its), run: watchedRunner(its), ...(release === "2" ? { migrateWrite } : {}) } },
   ]),
 );
 const CODE = codeOf(RELEASES);
@@ -182,6 +182,7 @@ export class SimDevice {
 
   #releaseDisk() {
     this.replica = null;
+    this.query = null;
     this.failAfter = null;
     this.disk.files.release();
   }
@@ -198,8 +199,9 @@ export class SimDevice {
       if (message.t === "answer") this.#answered(tab, message);
       post(message, transfer);
     };
-    const tab = { id, port: channel.other, holder: null, status: null, answers: new Map(), asked: new Map(), attached: false, end: null };
+    const tab = { id, port: channel.other, holder: null, status: null, answers: new Map(), asked: new Map(), attached: false, end: null, watches: [] };
     tab.end = () => {
+      this.#unwatch(tab);
       channel.close();
       tab.holder?.close();
       tab.holder = null;
@@ -249,6 +251,7 @@ export class SimDevice {
       for (const write of tab.asked.values()) write.left = write.ready && this.build !== "before";
       tab.port.postMessage({ t: "bye" });
       tab.port.onmessage = null;
+      this.#unwatch(tab);
       tab.holder?.close();
       tab.holder = null;
     } else tab.end();
@@ -292,6 +295,12 @@ export class SimDevice {
       fetch: (input, init) => this.#fetch(input, init, tab),
       loadRunner: async () => this.code[this.release].runner,
     });
+    const opens = holder.open.bind(holder);
+    holder.open = async (args) => {
+      const opened = await opens(args);
+      if (tab.holder) this.query = (method) => holder.query({ id: opened.id, method, args: null, caller: this.caller() });
+      return opened;
+    };
     const channel = world.channel(`${tab.id} holder`, this);
     serveRpc(channel.other, holder.handlers(), undefined, HOLDER_IMMEDIATE_OPS);
     tab.attached = false;
@@ -301,17 +310,98 @@ export class SimDevice {
     return true;
   }
 
+  /** The queries a tab shows, kept as `DeviceSync.watch` keeps them, but for their runs: those are answered at once, so that they take no lane. */
+  #watch(tab) {
+    tab.watches = WATCHED.map((method) => {
+      const watch = { method, runs: 0, spared: 0, given: null, newest: -1, highest: -1, back: null };
+      watch.stop = BUILDS.now.watchReplica(
+        {
+          run: async () => {
+            watch.runs++;
+            watch.spared = 0;
+            const answer = await this.#ask(tab, method);
+            if (answer.local) watch.newest = Math.max(watch.newest, answer.version);
+            return answer;
+          },
+          onChange: (changed) => {
+            watch.changed = changed;
+            return () => undefined;
+          },
+          onStatus: (heard) => {
+            watch.heard = heard;
+            return () => undefined;
+          },
+        },
+        (answer) => {
+          if (answer.local && answer.version < watch.highest) watch.back = `${tab.id} shows ${method} at ${answer.version} after ${watch.highest}`;
+          if (answer.local) watch.highest = answer.version;
+          watch.given = answer;
+        },
+      );
+      return watch;
+    });
+  }
+
+  #unwatch(tab) {
+    for (const watch of tab.watches) watch.stop();
+    tab.watches = [];
+  }
+
+  /** As the link answers (`ObjectLink.query`). */
+  async #ask(tab, method) {
+    const { replica } = this;
+    if (!replica || replica.closed || !this.query) return { local: false, reason: "not-ready" };
+    if (tab.status?.phase === "stalled") return { local: false, reason: "unavailable" };
+    // Read once and kept: not one of the disk's statements.
+    this.#look(() => replica.scopes);
+    return this.query(method);
+  }
+
+  /** What a tab shows and the replica no longer says, once nothing is on its way. A replica opened anew may trail what was shown. */
+  async outdated() {
+    if (this.build !== "now" || this.world.busy(this)) return null;
+    for (const tab of this.tabs) {
+      for (const watch of tab.watches) {
+        if (watch.back) return watch.back;
+        const now = await this.#ask(tab, watch.method);
+        const { given, newest } = watch;
+        // One that its rules kept off the replica stays with the object (`watchReplica`), also when the person's role changes.
+        if (!now.local || !given || newest > now.version || ["unruled", "unscoped"].includes(given.reason)) continue;
+        this.counts.reread++;
+        if (watch.spared) this.counts.spared++;
+        watch.spared = 0;
+        if (!given.local || JSON.stringify(given.value) !== JSON.stringify(now.value)) return `${tab.id} shows ${watch.method} as ${JSON.stringify(given)}, and the replica says ${JSON.stringify(now)}`;
+      }
+    }
+    return null;
+  }
+
   #heard(tab, message) {
     switch (message.t) {
+      case "changed":
+        for (const watch of tab.watches) {
+          const { runs } = watch;
+          watch.changed(message.tables, message.changedRows);
+          if (watch.runs === runs && watch.given?.local && watch.given.tables.some((table) => message.tables.includes(table))) watch.spared++;
+          else if (watch.runs > runs) this.counts.reran++;
+        }
+        return;
+      case "state":
+        for (const watch of tab.watches) watch.heard(false);
+        return;
       case "token?":
         // No connection, no token: the page's own request fails too.
         return tab.port.postMessage({ t: "token", id: message.id, ...(this.online ? { token: this.#token() } : { token: null, error: "offline" }) });
       case "status":
         if (tab === this.tabs[0]) this.log?.(`${this.name} status ${JSON.stringify(message.status)}`);
+        // A query goes to the hub after the tab opened the object there, and so do these: from here on the tab hears of changes.
+        if (!tab.status && this.build === "now") this.#watch(tab);
         tab.status = message.status;
+        for (const watch of tab.watches) watch.heard(message.status.phase === "stalled");
         return;
       case "scopes":
         tab.held = message.held;
+        for (const watch of tab.watches) watch.heard(true);
         return;
       case "answer":
         tab.answers.get(message.id)?.(message);

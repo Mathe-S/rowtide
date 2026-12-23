@@ -2,7 +2,7 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 import { createReplicaRunner, type ReplicaRunner, type ReplicaStorage, type Json } from "@rowtide/sync/core";
 import { Refusal, schemaVersionOf, tableNames, type Db, type MethodContext, type ObjectDefinition, type Schema } from "./define";
 import type { Caller } from "./tokens";
-import { trackedStorage, type Tracked } from "./tracking";
+import { rowsRead, trackedStorage, type Tracked } from "./tracking";
 
 /**
  * An object's device code: its queries and instant mutations, run over a
@@ -22,7 +22,7 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
     now: number,
     handler: (ctx: MethodContext<S>, args: Json) => Json,
   ) => {
-    const tracked: Tracked = { read: new Set(), written: new Set() };
+    const tracked: Tracked = { read: new Set(), written: new Set(), rows: {}, whole: new Set() };
     const db = drizzle(trackedStorage(storage, tables, () => tracked) as never, { schema: definition.schema }) as Db<S>;
     let outcome: { value: Json } | { error: unknown };
     try {
@@ -31,7 +31,7 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
     } catch (error) {
       outcome = { error };
     }
-    return { outcome, read: [...tracked.read].sort(), written: [...tracked.written].sort() };
+    return { outcome, read: [...tracked.read].sort(), written: [...tracked.written].sort(), rows: rowsRead(tracked) };
   };
   const methods = Object.entries(definition.methods);
   // #region quickstart-replica-runner
@@ -50,8 +50,8 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
       const method = Object.hasOwn(definition.methods, name) ? definition.methods[name] : undefined;
       if (method?.type !== "query") return undefined;
       return (storage, input) => {
-        const { outcome, read } = run(storage, input, Date.now(), method.run);
-        return { outcome, tables: read };
+        const { outcome, read, rows } = run(storage, input, Date.now(), method.run);
+        return { outcome, tables: read, rows };
       };
     },
     instant: methods

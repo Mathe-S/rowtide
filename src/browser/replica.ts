@@ -21,6 +21,7 @@ import {
   type VisibleMessage,
 } from "../core/index.js";
 import { quote, readShape, TableWriter, userTables, type TableShape } from "./replica-tables.js";
+import { RowChanges } from "./row-changes.js";
 import { addWriteColumns, installSavedWrites, SavedWrites } from "./saved-writes.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
 import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
@@ -298,6 +299,8 @@ export class Replica {
   readonly schemaVersion: string;
   readonly createdAt: number;
   readonly #sqlite3: Sqlite3Static;
+  /** What tells watched queries which rows changed. */
+  readonly rowChanges: RowChanges;
   readonly #now: Clock;
   readonly #onClose: (replica: Replica) => void;
   #label: string | null;
@@ -329,6 +332,7 @@ export class Replica {
   constructor(sqlite3: Sqlite3Static, db: Database, options: ReplicaOptions) {
     const { header } = options;
     this.#sqlite3 = sqlite3;
+    this.rowChanges = new RowChanges(sqlite3, db);
     this.db = db;
     this.path = options.path;
     this.person = header.person;
@@ -521,7 +525,8 @@ export class Replica {
       this.reset();
       return { status: "schema-mismatch", schema: snapshot.schema, expected: this.schemaVersion };
     }
-    const changed = new Set<string>();
+    // Before it was emptied it may have shown rows of any table, also of one that has none now.
+    const changed = new Set(this.#label === null ? userTables(this.db) : []);
     this.#write(() => {
       if (this.#label !== null && this.#label !== snapshot.schema) {
         for (const table of userTables(this.db)) {
@@ -779,6 +784,7 @@ export class Replica {
   /** Empties every table and the undo log, and forgets the label and version: the next `sync` asks for a snapshot. The saved writes stay: they run again over it. */
   reset() {
     this.#assertOpen();
+    this.rowChanges.emptied();
     this.#write(() => {
       this.undo.clear();
       for (const table of userTables(this.db)) new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear();
@@ -830,6 +836,7 @@ export class Replica {
    */
   #write(run: () => void) {
     const [life, wholeAt] = [this.#life, this.#wholeAt];
+    this.rowChanges.moved();
     try {
       this.db.savepoint(() => run());
     } catch (error) {

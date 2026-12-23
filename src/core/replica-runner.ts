@@ -26,12 +26,21 @@ export type NotLocalReason =
   /** The replica failed in a way the object wouldn't (a bug, a broken file), or the tab can't reach a holder. */
   | "unavailable";
 
+/**
+ * The rows a query looked for, for the tables where it can say. Each entry
+ * is one look at the table, and only rows with one of the values in each of
+ * its columns could matter to it: `{ cards: [{ owner: ["ann"] }] }`. A table
+ * that is left out was read whole. Name a table only when every look at it is
+ * here: a query isn't run again for a change to other rows.
+ */
+export type RowsRead = { [table: string]: { [column: string]: readonly unknown[] }[] };
+
 /** One query's answer from a replica, before the holder adds the replica's version. */
 export type ReplicaRunResult =
-  /** `tables`: the SQL names of the tables it read, its access rule's reads included; rerun it when one changes. */
-  | { local: true; value: Json; tables: string[] }
+  /** `tables`: the SQL names of the tables it read, its access rule's reads included; rerun it when one changes, or one of `rows` there. */
+  | { local: true; value: Json; tables: string[]; rows?: RowsRead }
   /** Refused or bad arguments, as the object would answer. */
-  | { local: true; error: WireError; tables: string[] }
+  | { local: true; error: WireError; tables: string[]; rows?: RowsRead }
   | { local: false; reason: Exclude<NotLocalReason, "not-ready"> };
 
 /** A replica's database with the shape of the object's storage. */

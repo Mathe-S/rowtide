@@ -265,7 +265,7 @@ const text = (value) => {
 const queries = {
   "cards.mine": { tables: ["cards"], run: (sql, { caller }) => myCards(sql, caller) },
   "cards.count": { tables: ["cards"], run: (sql) => rows(sql, "SELECT count(*) AS n FROM cards")[0].n },
-  "cards.get": { tables: ["cards"], run: (sql, { args }) => rows(sql, "SELECT id, body FROM cards WHERE id = ?", args?.id ?? null)[0] ?? null },
+  "cards.get": { tables: ["cards"], rows: ({ args }) => ({ cards: [{ id: [args?.id ?? null] }] }), run: (sql, { args }) => rows(sql, "SELECT id, body FROM cards WHERE id = ?", args?.id ?? null)[0] ?? null },
   // `notes` is never sent to a replica.
   "cards.withNotes": { tables: ["cards", "notes"], run: (sql, { caller }) => ({ cards: myCards(sql, caller), notes: 0 }) },
 };
@@ -314,7 +314,7 @@ const device = {
   verdict: (role, tables) => (tables.every((table) => (ROLE_TABLES[role] ?? []).includes(table)) ? null : "unruled"),
   query(method) {
     const query = Object.hasOwn(queries, method) ? queries[method] : undefined;
-    return query && ((storage, input) => ({ outcome: attempt(() => query.run(storage.sql, input)), tables: query.tables }));
+    return query && ((storage, input) => ({ outcome: attempt(() => query.run(storage.sql, input)), tables: query.tables, ...(query.rows ? { rows: query.rows(input) } : {}) }));
   },
   instant: Object.keys(mutations).sort(),
   mutation(method) {

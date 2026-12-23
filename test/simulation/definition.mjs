@@ -1,6 +1,8 @@
-import { eq, inArray } from "drizzle-orm";
-import { all, defineSync, migrations, notSent, on, own, Refusal, schemaVersionOf, visibility } from "../../examples/shared/define";
-import { scope, scopeKey } from "../../src/core/index.ts";
+import { and, count, eq, inArray } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/durable-sqlite";
+import { all, defineSync, migrations, notSent, on, own, Refusal, schemaVersionOf, tableNames, visibility } from "../../examples/shared/define";
+import { rowsRead, trackedStorage } from "../../examples/shared/tracking";
+import { createReplicaRunner, scope, scopeKey } from "../../src/core/index.ts";
 import { cardComments, cards, cardsDefinition, cardsMigrations, cardsSchema, cardTags, roleOf } from "../workers/definitions.mjs";
 
 /**
@@ -159,6 +161,45 @@ const needing = (its, sync) => ({
   methods: Object.fromEntries(Object.entries(its.methods).map(([name, method]) => [name, method.instant ? { ...method, needs: (args) => scope("card", args.card ?? args.id) } : method])),
 });
 export const RELEASES_IN_PARTS = releases(needing(definition, syncInParts), needing(nextDefinition, syncInParts));
+
+/**
+ * What a page shows of the rows: one owner's cards and their tags, a card,
+ * the tags of two, and what takes a whole table. Each says which part it
+ * needs when the rows come in parts.
+ */
+const [ann, bob] = PEOPLE.map(identityOf);
+const tagsOf = (db, ids) => db.select().from(cardTags).where(inArray(cardTags.cardId, ids)).orderBy(cardTags.cardId, cardTags.tag).all();
+const ownedBy = (db, who) => db.select({ id: cards.id, body: cards.body }).from(cards).where(and(eq(cards.owner, who), eq(cards.archived, false))).orderBy(cards.id).all();
+const SHOWN = {
+  "ann's cards": { run: (db) => ownedBy(db, ann), needs: scope("owner", ann) },
+  "bob's cards and their tags": { run: (db) => ownedBy(db, bob).map((card) => [card, tagsOf(db, [card.id])]), needs: scope("owner", bob) },
+  "card a": { run: (db) => db.select({ body: cards.body, owner: cards.owner }).from(cards).where(eq(cards.id, "a")).get() ?? null, needs: scope("card", "a") },
+  "the tags of b and c": { run: (db) => tagsOf(db, ["b", "c"]), needs: [scope("card", "b"), scope("card", "c")] },
+  "how many cards": { run: (db) => db.select({ n: count() }).from(cards).get().n },
+  "the comments on a": { run: (db) => db.select().from(cardComments).where(eq(cardComments.cardId, "a")).orderBy(cardComments.id).all() },
+};
+export const WATCHED = Object.keys(SHOWN);
+
+/** `ReplicaRunner.run` for those. They read cards without the archived ones, which no device has, so an answer is whole. */
+export function watchedRunner({ kind, schema, sync, migrations }) {
+  const names = tableNames(schema);
+  return createReplicaRunner({
+    kind,
+    schemaVersion: null,
+    migrations,
+    scopes: sync.scopes,
+    needs: (name) => SHOWN[name].needs,
+    verdict: (role, tables) => (tables.every((table) => sync.tables.get(table)?.roles.has(role)) ? null : "unruled"),
+    query: (name) => (storage) => {
+      const tracked = { read: new Set(), written: new Set(), rows: {}, whole: new Set() };
+      const value = SHOWN[name].run(drizzle(trackedStorage(storage, names, () => tracked), { schema }));
+      return { outcome: { value }, tables: [...tracked.read], rows: rowsRead(tracked) };
+    },
+    instant: [],
+    mutation: () => undefined,
+    refusal: () => null,
+  }).run;
+}
 
 /**
  * The rules an object of the release before runs: a card written lists every

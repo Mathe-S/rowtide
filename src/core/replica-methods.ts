@@ -1,4 +1,4 @@
-import type { MigrateWrite, ReplicaMigrations, ReplicaRunInput, ReplicaRunner, ReplicaStorage, ReplicaWriteInput } from "./replica-runner.js";
+import type { MigrateWrite, ReplicaMigrations, ReplicaRunInput, ReplicaRunner, ReplicaStorage, ReplicaWriteInput, RowsRead } from "./replica-runner.js";
 import { scopeKey, type Json, type ScopeRef, type WireError } from "./protocol.js";
 import { scopeOf } from "./scopes.js";
 
@@ -12,6 +12,8 @@ export type ReplicaOutcome = { value: Json } | { error: unknown };
 export type ReplicaQueryAttempt = {
   outcome: ReplicaOutcome;
   tables: string[];
+  /** Which rows of them it looked for, where that is known: the query isn't run again for a change to others. */
+  rows?: RowsRead;
   /** Whether the value is whole although the replica lacks rows, and the tables the check read. */
   complete?: (value: Json) => { complete: boolean; tables: string[] };
 };
@@ -93,7 +95,8 @@ export function createReplicaRunner<Caller>(methods: ReplicaMethods<Caller>): Re
       if (!verdict) return { local: false, reason: "unruled" };
       const parts = held(input);
       if ("local" in parts) return parts;
-      const { outcome, tables, complete } = query(storage, input);
+      const { outcome, tables, rows, complete } = query(storage, input);
+      const looked = rows ? { rows } : {};
       const reason = verdict(input.role, tables);
       if (reason !== "unruled" && unscoped(tables, parts.needed)) return { local: false, reason: "unscoped" };
       if (reason !== "unruled" && "value" in outcome && complete) {
@@ -101,12 +104,14 @@ export function createReplicaRunner<Caller>(methods: ReplicaMethods<Caller>): Re
         const read = [...new Set([...tables, ...check.tables])].sort();
         if (verdict(input.role, read) === "unruled") return { local: false, reason: "unruled" };
         if (unscoped(read, parts.needed)) return { local: false, reason: "unscoped" };
-        return check.complete ? { local: true, value: outcome.value, tables: read } : { local: false, reason: "history" };
+        // What the check looked for isn't said.
+        const others = rows && { rows: Object.fromEntries(Object.entries(rows).filter(([table]) => !check.tables.includes(table))) };
+        return check.complete ? { local: true, value: outcome.value, tables: read, ...others } : { local: false, reason: "history" };
       }
       if (reason) return { local: false, reason };
-      if ("value" in outcome) return { local: true, value: outcome.value, tables };
+      if ("value" in outcome) return { local: true, value: outcome.value, tables, ...looked };
       const error = methods.refusal(outcome.error);
-      return error ? { local: true, error, tables } : { local: false, reason: "unavailable" };
+      return error ? { local: true, error, tables, ...looked } : { local: false, reason: "unavailable" };
     },
     instant: methods.instant,
     needs,

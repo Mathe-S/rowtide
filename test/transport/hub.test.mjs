@@ -28,7 +28,7 @@ describe("two tabs", () => {
     expect((await second.inspect()).tables.cards).toBe(2);
 
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
-    await until(() => expect(first.changes().at(-1)).toEqual({ t: "changed", object: "board/home", tables: ["cards"], version: f.board.version, notice: ["cards"] }));
+    await until(() => expect(first.changes().at(-1)).toEqual({ t: "changed", object: "board/home", tables: ["cards"], version: f.board.version, notice: ["cards"], changedRows: expect.any(Object) }));
     await until(() => expect(second.changes().at(-1)?.version).toBe(f.board.version));
     expect((await first.inspect()).tables.cards).toBe(3);
   });
@@ -163,6 +163,15 @@ describe("catch-up", () => {
     f.board.sendVisible();
     await until(() => expect(f.board.received.some(({ message }) => message.t === "rows" && message.ids.includes("z"))).toBe(true));
     await until(async () => expect((await on.inspect()).tables.cards).toBe(3));
+  });
+
+  it("tells the tabs once the rows it asked for are here, also when they turn out to be gone", async () => {
+    const on = await f.ready();
+    const before = on.changes().length;
+    // Queries aren't answered from here until the object says what row `z` is.
+    f.board.broadcast({ t: "visible", version: 1, table: "cards", rows: [["a", 0], ["b", 0], ["z", 0]] });
+    await until(() => expect(on.changes().slice(before)).toContainEqual({ t: "changed", object: "board/home", tables: [], version: f.board.version, notice: [] }));
+    expect(await on.query("cards.count")).toMatchObject({ local: true, value: 2 });
   });
 
   it("sends sync again later after unavailable or internal", async () => {
@@ -416,6 +425,23 @@ describe("hand-over", () => {
     expect(f.board.snapshots).toBe(1);
   });
 
+  it("tells the tabs that any row may differ under the next holder: what the last one saved may not have been told", async () => {
+    const first = f.tab();
+    const second = f.tab();
+    f.hold(first);
+    first.open();
+    second.open();
+    await f.current(second);
+    f.disk.files.release();
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${first.id}`);
+    await until(() => expect(second.status()?.phase).toBe("waiting"));
+    const before = second.changes().length;
+    f.hold(second);
+    await f.current(second);
+    // At the version the tabs know already.
+    expect(second.changes().slice(before)).toContainEqual({ t: "changed", object: "board/home", tables: expect.arrayContaining(["cards"]), version: null, notice: [] });
+  });
+
   it("hands over gracefully when the holder tab stops syncing", async () => {
     const first = f.tab();
     const second = f.tab();
@@ -499,6 +525,7 @@ describe("queries", () => {
       ],
       tables: ["cards"],
       version: 1,
+      point: expect.any(Object),
     });
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]], remove: ["a"] });
     await until(() => expect(on.changes().at(-1)?.version).toBe(2));
@@ -510,6 +537,7 @@ describe("queries", () => {
       ],
       tables: ["cards"],
       version: 2,
+      point: expect.any(Object),
     });
   });
 

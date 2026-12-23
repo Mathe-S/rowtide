@@ -84,11 +84,39 @@ Cloudflare ([`src/cloudflare`](../src/cloudflare/index.ts)):
    version and the tables read. Otherwise it is `{ local: false, reason }`
    and the host asks its server.
 5. When a later change touches a table the answer read, `watchReplica` runs
-   the query again. `useReplicaQuery` never shows an older local answer than
-   the one shown.
+   the query again, unless the change is to
+   [other rows](#which-changes-run-a-query-again). `useReplicaQuery` never
+   shows an older local answer than the one shown, and an answer that says
+   what the last one said isn't delivered again.
 
 Nothing is local until the tab is `ready` and the replica has its first
 snapshot.
+
+### Which changes run a query again
+
+A watched query runs again when a change can matter to its answer:
+
+- **By table.** The runner says which tables the handler read. This is all it
+  has to say.
+- **By row.** The runner may also say which rows the handler looked for
+  (`rows`, a `RowsRead`): for a table, the columns and the values each
+  statement compared them to. Say it only for `column = value` and
+  `column IN (values)` joined by `AND`; leave the table out for anything else,
+  and any change to it runs the query again. A table's entry has one filter per
+  statement, and a row that fits one of them counts. The examples take it from
+  the SQL that Drizzle writes ([tracking.ts](../examples/shared/tracking.ts)).
+
+The holder's side comes from the replica itself
+([row-changes.ts](../src/browser/row-changes.ts)). SQLite tells of each row
+before it is written, so every change knows the values its rows had before
+and have now, undone writes and those run again included. A query runs again when
+the old or the new values fit. A row that ends as it was, such as a confirmed
+write's, is no change.
+
+Each change has a number and each answer says after which one it was read. When
+a number is missing, a change went untold and the query runs again. It also does
+after a change to more than 200 rows of a table, after a snapshot, and when the
+hub, the holder or the SQLite build is one that doesn't say which rows changed.
 
 ## Life of a write
 

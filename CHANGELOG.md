@@ -60,6 +60,25 @@ to 8.
   (`HubApp.scopeMs`). `follow` and `followed` are no longer refused, and
   `unfollow` and `unfollowed` are new: let both device messages through.
   Without `scopes` nothing changes, and no replica is replaced.
+- **A watched query runs again only for a change that can matter to it.** Your
+  runner may say which rows a query looked for (`rows`), and a change to other
+  rows of the table is then skipped; a row written back as it was is no change
+  for any query ([how](docs/architecture.md#which-changes-run-a-query-again)). A
+  runner that says nothing keeps rerunning by table.
+- **An equal local answer isn't delivered again** by `watch` and `watchReplica`.
+  If you used a delivery as a sign that something changed, use `onChange`. It
+  now also gets `changedRows`.
+- **A watched query no longer stays behind after the replica changes tabs.** If
+  the tab that held it closed between saving a change and telling of it, the
+  others kept the old answer, or "not ready", until the next change. 0.2 still has
+  this.
+- **A watched query hears when the replica can be read again.** One that found it
+  waiting for rows stayed "not ready" until the next change, if those rows
+  turned out to be gone, or if a new connection dropped before it brought them.
+  0.2 still has this.
+- **A watched query runs again after a replica was emptied and filled again**, also
+  when the table it read has no rows any more. It kept showing the old ones. 0.2
+  still has this.
 - **`pendingWrites()` and `cancelWrite(id)`** on `ReplicaHandle`.
 - Replica format 4 has three more columns, added to a file of alpha.0 in place.
 - The messages between tabs, hub and holder changed: raise your
