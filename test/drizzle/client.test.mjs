@@ -411,6 +411,28 @@ describe("useWrite", () => {
   });
 });
 
+describe("a second try that is refused", () => {
+  const secondTry = async (said) => {
+    await show({ person: "owner1" });
+    const sent = heldBack();
+    const done = page.write("clear");
+    await settle();
+    sent[0].lose(new TypeError("lost"));
+    await retried();
+    sent[1].answer(said);
+    return done;
+  };
+
+  it("is a refusal when the object found that the first hadn't run", async () => {
+    const error = { code: "forbidden", data: "Only the owner clears it." };
+    expect(await secondTry({ error, ran: false })).toEqual({ ok: false, error, undone: false });
+  });
+
+  it("may have been saved when it was turned down before that", async () => {
+    expect(await secondTry({ error: { code: "forbidden" } })).toEqual(MAYBE);
+  });
+});
+
 describe("signOut", () => {
   it("asks before it loses waiting writes, and then deletes the replicas", async () => {
     await show({ person: "owner1" });

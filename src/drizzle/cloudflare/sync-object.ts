@@ -100,7 +100,10 @@ type Attachment = { socketId: string; caller: Caller; path: string; sync?: Socke
 const CLOCK_TRUST_MS = 2 * 60_000;
 
 /** `tables`: those a query read, so that a page asks again only for a change to one of them. */
-export type Answer = { ok: true; value: Json; version: number; tables?: string[] } | { ok: false; error: WireError };
+export type Answer =
+  | { ok: true; value: Json; version: number; tables?: string[] }
+  /** `ran` false, of a mutation: it hasn't run under this ID before either, so one sent again surely didn't. */
+  | { ok: false; error: WireError; ran?: false };
 type Body<T> = { ok: true; body: T } | { ok: false; error: WireError };
 export type Call = { method: string; args: Json; mutationId?: string };
 
@@ -203,7 +206,7 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       if (typeof body?.method !== "string") return refused({ code: "invalid_args" });
       const mutationId = typeof body.mutationId === "string" ? body.mutationId : undefined;
       const answer = await this.call(token, name, { method: body.method, args: body.args ?? null, mutationId });
-      return answer.ok ? Response.json(answer, { headers: { "cache-control": "no-store" } }) : refused(answer.error);
+      return answer.ok ? Response.json(answer, { headers: { "cache-control": "no-store" } }) : refused(answer.error, answer.ran);
     }
     return new Response("Not found", { status: 404 });
   }
@@ -237,7 +240,11 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   async call(token: string | null, name: string, { method: called, args, mutationId }: Call): Promise<Answer> {
     return this.#verified<Answer>(token, name, (caller) => {
       const method = this.#method(called);
-      if (method.type === "mutation") return this.#mutate(caller, called, args, mutationId ?? crypto.randomUUID(), {});
+      if (method.type === "mutation") {
+        const answer = this.#mutate(caller, called, args, mutationId ?? crypto.randomUUID(), {});
+        // It looked for a receipt first.
+        return answer.ok ? answer : { ...answer, ran: false };
+      }
       return { ok: true, ...this.#read(called, method, caller, args), version: syncState(this.ctx.storage.sql).version };
     });
   }

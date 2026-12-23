@@ -27,7 +27,7 @@ describe("the methods", () => {
     expect(value(await ask(name, OWNER, "add", { id: "a", title: "public" }))).toBeNull();
     expect(value(await ask(name, GUEST, "list"))).toEqual([{ id: "a", title: "public" }]);
     for (const method of ["list", "add", "clear"])
-      expect(await ask(name, STRANGER, method, { id: "b", title: "b" })).toEqual({ ok: false, error: { code: "forbidden" } });
+      expect(await ask(name, STRANGER, method, { id: "b", title: "b" })).toMatchObject({ ok: false, error: { code: "forbidden" } });
     expect(value(await ask(name, STRANGER, "whoami"))).toEqual({ role: null, user: STRANGER });
     expect(value(await ask(name, GUEST, "whoami"))).toEqual({ role: "guest", user: GUEST });
     expect(await rows(name)).toEqual([{ id: "a", title: "public" }]);
@@ -47,9 +47,9 @@ describe("the methods", () => {
 
   it("say why they refuse, and nothing of what broke", async () => {
     const name = fresh();
-    expect(await ask(name, GUEST, "clear")).toEqual({ ok: false, error: { code: "forbidden", data: "Only the owner clears it." } });
+    expect(await ask(name, GUEST, "clear")).toEqual({ ok: false, error: { code: "forbidden", data: "Only the owner clears it." }, ran: false });
     const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    expect(await ask(name, OWNER, "broken")).toEqual({ ok: false, error: { code: "internal" } });
+    expect(await ask(name, OWNER, "broken")).toEqual({ ok: false, error: { code: "internal" }, ran: false });
     expect(said).toHaveBeenCalledOnce();
     said.mockRestore();
     // Its first write went with it.
@@ -77,7 +77,7 @@ describe("the methods", () => {
 describe("the guard", () => {
   it("refuses in the write's transaction, knowing the caller's role", async () => {
     const name = fresh();
-    expect(await ask(name, GUEST, "add", { id: "a", title: "banned" })).toEqual({ ok: false, error: { code: "invalid_args", data: "Not for guest." } });
+    expect(await ask(name, GUEST, "add", { id: "a", title: "banned" })).toEqual({ ok: false, error: { code: "invalid_args", data: "Not for guest." }, ran: false });
     expect(await rows(name)).toEqual([]);
   });
 });
@@ -120,6 +120,14 @@ describe("the Worker", () => {
     expect(await status(`/live/kit/${name}/call`, OWNER, null)).toBe(400);
     expect(await status(`/live/kit/${name}/else`, OWNER, {})).toBe(200); // The host's own: no address of an object.
     expect((await SELF.fetch(`${ORIGIN}/live/kit/${name}`, { headers: await authorization(OWNER) })).status).toBe(426);
+  });
+
+  it("says of a refused mutation that it hasn't run, only where the object looked", async () => {
+    const said = async (user, body) => (await post(`/live/kit/${name}/call`, user, body)).json();
+    const name = fresh();
+    expect(await said(GUEST, { method: "clear", mutationId: "a" })).toMatchObject({ error: { code: "forbidden" }, ran: false });
+    expect(await said(null, { method: "clear", mutationId: "a" })).toEqual({ error: { code: "unauthenticated" } });
+    expect(await said(GUEST, { method: "nothing", mutationId: "a" })).toEqual({ error: { code: "unknown_method" } });
   });
 
   it("wakes no object for a stranger, a bad token, a name that can't be or a kind it hasn't", async () => {

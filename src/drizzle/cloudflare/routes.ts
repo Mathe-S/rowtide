@@ -40,7 +40,7 @@ const HTTP: Partial<Record<WireError["code"], number>> = {
   conflict: 409,
 };
 
-export const refused = (error: WireError): Response => Response.json({ error }, { status: HTTP[error.code] ?? 500, headers: { "cache-control": "no-store" } });
+export const refused = (error: WireError, ran?: false): Response => Response.json({ error, ...(ran === undefined ? {} : { ran }) }, { status: HTTP[error.code] ?? 500, headers: { "cache-control": "no-store" } });
 
 export const answered = (answer: { ok: true; body: string | ReadableStream<Uint8Array> } | { ok: false; error: WireError }): Response =>
   answer.ok ? new Response(answer.body, { headers: { "content-type": "application/json", "cache-control": "no-store" } }) : refused(answer.error);

@@ -569,7 +569,9 @@ argument, hears of every write of the component.
 sentence for its code. With `unavailable` and
 `undone: false`, `refusalText` says that it *may* not have been saved, when that is
 so: the answer of a write over HTTP can be lost after the write ran. The kit sends
-such a write once more under the same ID, so it runs once, and then gives up.
+such a write once more under the same ID, so it runs once, and then gives up. If
+that second try is refused, you hear the refusal only when the object says that the
+first one hadn't run.
 
 A write belongs to the person who made it. If they sign out, or someone else signs in,
 also in another tab, before it went out, it isn't sent and ends with

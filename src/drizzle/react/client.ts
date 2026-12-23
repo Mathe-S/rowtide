@@ -133,7 +133,9 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
    * One query or confirmed mutation over HTTP, as the person it was started
    * for, and as no one after them. A token that ran out is renewed once. A
    * mutation whose answer was lost is sent once more under the same ID, so it
-   * still runs once.
+   * still runs once. What is said of it then: that it was refused only when the
+   * object looked for its first run and found none (`ran`), else that it may
+   * have been saved.
    */
   async function callServer(session: Session | null, name: string, method: string, args: Json, mutationId?: string): Promise<Answer> {
     let force = false;
@@ -152,13 +154,13 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
           headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
           body: JSON.stringify({ method, args, mutationId }),
         });
-        const body = (await response.json()) as Answer | { error: WireError };
+        const body = (await response.json()) as Answer | { error: WireError; ran?: false };
         if (!("error" in body)) return body;
         if (body.error.code === "token_expired" && !force) {
           force = true;
           continue;
         }
-        return { ok: false, error: body.error };
+        return "ran" in body && body.ran === false ? { ok: false, error: body.error } : refused(body.error);
       } catch {
         if (!mutationId || !sent || unanswered) return refused(UNAVAILABLE);
         unanswered = true;
