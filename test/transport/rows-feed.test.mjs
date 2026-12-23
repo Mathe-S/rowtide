@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { feedRows } from "../../src/browser/rows-feed.ts";
 import { scope } from "../../src/core/index.ts";
 import { runnerInParts } from "../support/transport/app.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
@@ -77,6 +78,32 @@ describe("a feed of whole tables", () => {
     expect(fed[1].tables.cards.whole).toBe(true);
     expect(fed.map(({ version }) => version)).toEqual(fed.map(({ version }) => version).toSorted((one, other) => one - other));
     await sync.stop();
+  });
+
+  it("reads again when a change before the one it hears of never came, or came in another opening", async () => {
+    let hear;
+    let reads = 0;
+    let point = { opening: 1, changes: 1 };
+    const source = {
+      read: async () => (reads++, { local: true, version: 1, point, tables: { cards: { whole: true, key: ["id"], columns: ["id"], rows: [], remove: [] } } }),
+      onChange: (listener) => ((hear = listener), () => undefined),
+      onStatus: () => () => undefined,
+    };
+    const readsAfter = async (opening, changes) => {
+      const before = reads;
+      point = { opening, changes };
+      // Its own rows are as they were, as far as this one says.
+      hear(["notes", "cards"], { point, tables: { cards: null } });
+      await settled();
+      return reads - before;
+    };
+    feedRows(source, () => undefined).want("cards");
+    await settled();
+    expect(await readsAfter(1, 2)).toBe(0);
+    expect(await readsAfter(1, 3)).toBe(0);
+    expect(await readsAfter(1, 5)).toBe(1);
+    expect(await readsAfter(1, 6)).toBe(0);
+    expect(await readsAfter(2, 1)).toBe(1);
   });
 
   it("waits for a part it needs", async () => {

@@ -16,8 +16,10 @@ import type { WatchSource } from "./replica-watch.js";
  * - **Coalesced.** One read at a time; changes during a read make one more
  *   after it. A read says what changed since the last one given, or gives a
  *   table whole when the holder can't say.
- * - **Never backwards.** A new holder reopens a replica at its saved version,
- *   which may trail what was given: nothing is given until it has caught up.
+ * - **Never backwards.** A replica that syncs again goes back to its saved
+ *   version: nothing is given until it has caught up. A new holder says that
+ *   version too, of a file that has the rows that were given: its tables are
+ *   given whole.
  * - **Nothing is taken back** while the replica can't answer (it is opening,
  *   stalled, signed out): its status says so. A table that the person's rules
  *   stop sending is given as its `reason`, and whole again should they send it
@@ -45,7 +47,11 @@ const KEEP_UP = 100;
 export function feedRows(source: RowsSource, listener: (rows: FedRows) => void): RowsFeed {
   type Wanted = { since: ReplicaPoint | null; needs: string[]; waits: boolean; refused: NotLocalReason | null };
   const wanted = new Map<string, Wanted>();
+  /** The newest version given, of one opening of the replica. */
   let shown = -Infinity;
+  let opening: number | undefined;
+  /** The last change that was heard of, or read after. */
+  let heard: ReplicaPoint | null = null;
   let running = false;
   let again = false;
   let stopped = false;
@@ -62,9 +68,10 @@ export function feedRows(source: RowsSource, listener: (rows: FedRows) => void):
       answer = { local: false, reason: "unavailable" };
     }
     // A hub of an older build answers something else.
-    behind = answer?.local !== true || answer.version < shown;
+    behind = answer?.local !== true || (answer.version < shown && answer.point.opening === opening);
     if (stopped || !answer.local || behind) return;
-    shown = answer.version;
+    [shown, opening] = [answer.version, answer.point.opening];
+    heard = answer.point;
     const tables: FedRows["tables"] = {};
     for (const [table, its] of asked) {
       // Dropped, or wanted anew, meanwhile.
@@ -94,14 +101,16 @@ export function feedRows(source: RowsSource, listener: (rows: FedRows) => void):
     }
   };
 
-  /** Whether a change is to a table that is wanted, or one more would lose a place. */
+  /** Whether a change is to a table that is wanted, or one more would lose a place, or others before it never came here: they were told to no one, or it is another opening's. */
   const matters = (tables: readonly string[], changed?: ChangedRows): boolean =>
     behind ||
+    (changed !== undefined && heard !== null && (changed.point.opening !== heard.opening || changed.point.changes > heard.changes + 1)) ||
     tables.some((table) => wanted.has(table) && changed?.tables[table] !== null) ||
     [...wanted.values()].some(({ since }) => since !== null && changed !== undefined && changed.point.changes - since.changes > KEEP_UP);
 
   const stopChange = source.onChange((tables, changed) => {
     if (running || matters(tables, changed)) void pump();
+    if (changed) heard = changed.point;
   });
   const stopStatus = source.onStatus(() => {
     if (behind || running || [...wanted.values()].some(({ waits }) => waits)) void pump();

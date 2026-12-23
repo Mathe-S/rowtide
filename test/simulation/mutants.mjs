@@ -540,10 +540,26 @@ export const MUTANTS = [
   {
     name: "an answer older than what was shown is given",
     file: "src/browser/replica-watch.ts",
-    from: "if (answer.local && answer.version < shown) {",
+    from: "if (answer.local && answer.version < shown && answer.point?.opening === opening) {",
     to: "if (false) {",
     caught: ["shown"],
     seed: 7,
+  },
+  {
+    name: "an answer of a replica opened anew is taken for an older one",
+    file: "src/browser/replica-watch.ts",
+    from: "if (answer.local && answer.version < shown && answer.point?.opening === opening) {",
+    to: "if (answer.local && answer.version < shown) {",
+    caught: ["shown"],
+    seed: 173,
+  },
+  {
+    name: "a feed doesn't see that a change never came",
+    file: "src/browser/rows-feed.ts",
+    from: "changed.point.changes > heard.changes + 1)",
+    to: "false)",
+    caught: ["shown"],
+    seed: 4581,
   },
   {
     name: "a snapshot into an emptied replica names only the tables it fills",
@@ -551,7 +567,7 @@ export const MUTANTS = [
     from: "new Set(this.#label === null ? userTables(this.db) : [])",
     to: "new Set<string>()",
     caught: ["shown"],
-    seed: 3977,
+    seed: 18311,
   },
   {
     name: "a method's reads aren't noticed",
@@ -592,14 +608,6 @@ export const MUTANTS = [
     to: "if (!since) return null;",
     caught: ["shown"],
     seed: 173,
-  },
-  {
-    name: "a change during a feed's read isn't read after it",
-    file: "src/browser/rows-feed.ts",
-    from: "if (running) return void (again = true);",
-    to: "if (running) return;",
-    caught: ["shown"],
-    seed: 3977,
   },
   {
     name: "a collection keeps rows that a whole table lacks",

@@ -35,6 +35,11 @@ const BUILDS = { now: browser, before: previous.browser };
 /** The runner's callers are the object's: a token's person under the tests' prefix. */
 const asCaller = (person) => ({ userId: person, identity: identityOf(person) });
 
+/** Whether an answer is of an earlier version than another; those of two openings of a replica don't compare. */
+const trails = (answer, other) => answer.version < other.version && answer.point?.opening === other.point?.opening;
+const newerOf = (newest, answer) => (trails(answer, newest) ? newest : answer);
+const NOTHING_READ = { version: -1 };
+
 export class SimDevice {
   hub = null;
   tabs = [];
@@ -322,14 +327,14 @@ export class SimDevice {
   /** The queries a tab shows, kept as `DeviceSync.watch` keeps them, but for their runs: those are answered at once, so that they take no lane. */
   #watch(tab) {
     tab.watches = WATCHED.map((method) => {
-      const watch = { method, runs: 0, spared: 0, given: null, newest: -1, highest: -1, back: null };
+      const watch = { method, runs: 0, spared: 0, given: null, newest: NOTHING_READ, highest: NOTHING_READ, back: null };
       watch.stop = BUILDS.now.watchReplica(
         {
           run: async () => {
             watch.runs++;
             watch.spared = 0;
             const answer = await this.#ask(tab, method);
-            if (answer.local) watch.newest = Math.max(watch.newest, answer.version);
+            if (answer.local) watch.newest = newerOf(watch.newest, answer);
             return answer;
           },
           onChange: (changed) => {
@@ -342,8 +347,8 @@ export class SimDevice {
           },
         },
         (answer) => {
-          if (answer.local && answer.version < watch.highest) watch.back = `${tab.id} shows ${method} at ${answer.version} after ${watch.highest}`;
-          if (answer.local) watch.highest = answer.version;
+          if (answer.local && trails(answer, watch.highest)) watch.back = `${tab.id} shows ${method} at ${answer.version} after ${watch.highest.version}`;
+          if (answer.local) watch.highest = answer;
           watch.given = answer;
         },
       );
@@ -365,7 +370,7 @@ export class SimDevice {
         const answer = await this.rows(tables);
         if (answer.local) {
           this.counts.fed += Object.values(answer.tables).filter((rows) => rows.whole === false).length;
-          tab.fed.newest = Math.max(tab.fed.newest, answer.version);
+          tab.fed.newest = newerOf(tab.fed.newest, answer);
         }
         return structuredClone(answer);
       },
@@ -378,13 +383,13 @@ export class SimDevice {
     const tagged = createLiveQueryCollection((q) => q.from({ tag: tags }).join({ card: cards }, ({ tag, card }) => eq(tag.card_id, card.id), "inner").select(({ tag, card }) => ({ id: card.id, tag: tag.tag, body: card.body })));
     tagged.subscribeChanges(() => undefined);
     const tell = (set) => (...args) => set.forEach((listener) => listener(...args));
-    tab.fed = { cards, tags, tagged, newest: -1, changed: tell(listeners.changed), heard: tell(listeners.heard), status: tell(listeners.status), stop: () => [tagged, cards, tags].forEach((collection) => void collection.cleanup()) };
+    tab.fed = { cards, tags, tagged, newest: NOTHING_READ, changed: tell(listeners.changed), heard: tell(listeners.heard), status: tell(listeners.status), stop: () => [tagged, cards, tags].forEach((collection) => void collection.cleanup()) };
   }
 
   /** How a tab's collections differ from the replica. */
   #unfed({ id, fed }) {
-    const { db, shown } = this.replica;
-    if (!fed || fed.newest > shown || [fed.cards, fed.tags].some(({ status }) => status !== "ready")) return null;
+    const { db, shown, rowChanges } = this.replica;
+    if (!fed || trails({ version: shown, point: rowChanges.point }, fed.newest) || [fed.cards, fed.tags].some(({ status }) => status !== "ready")) return null;
     this.counts.refed++;
     const plain = (rows) => JSON.stringify(rows.map((row) => JSON.stringify(row)).sort());
     const held = {
@@ -418,7 +423,7 @@ export class SimDevice {
     return this.query(method);
   }
 
-  /** What a tab shows and the replica no longer says, once nothing is on its way. A replica opened anew may trail what was shown. */
+  /** What a tab shows and the replica no longer says, once nothing is on its way. A replica that syncs again may trail what was shown. */
   async outdated() {
     if (this.build !== "now" || this.world.busy(this)) return null;
     for (const tab of this.tabs) {
@@ -431,7 +436,7 @@ export class SimDevice {
         const now = await this.#ask(tab, watch.method);
         const { given, newest } = watch;
         // One that its rules kept off the replica stays with the object (`watchReplica`), also when the person's role changes.
-        if (!now.local || !given || newest > now.version || ["unruled", "unscoped"].includes(given.reason)) continue;
+        if (!now.local || !given || trails(now, newest) || ["unruled", "unscoped"].includes(given.reason)) continue;
         this.counts.reread++;
         if (watch.spared) this.counts.spared++;
         watch.spared = 0;

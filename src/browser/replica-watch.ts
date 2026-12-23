@@ -14,17 +14,20 @@ import { concerns, type ChangedRows, type ReplicaPoint } from "./row-changes.js"
  *   matter: when it is to a row the query looked for, as far as both say
  *   (`RowsRead`, `ChangedRows`), and one the last answer was read before. After
  *   a change that never came here, the next one runs it again.
- * - **Never backwards.** A local answer older than one already given (a new
- *   holder reopens a replica at its saved version, which trails what was
- *   shown) is held back; the next notice or status change runs it again.
+ * - **Never backwards.** A local answer older than one already given (a
+ *   replica that syncs again goes back to its saved version) is held back; the
+ *   next notice or status change runs it again. Only within one opening of the
+ *   replica: a new holder says the saved version, which trails, of a file that
+ *   has the rows that were shown.
  * - **Only news.** A local answer that says what the last one said isn't given
  *   again: the listener's stays true, at a later version too.
  * - **Not local.** After `not-ready`, `unavailable` or `not-held`, any
  *   notice or status change runs it again. So does a part of the object's
  *   rows that came or went, whatever the last answer was.
  * - **Stalled.** A replica marked stalled runs it again even after a local
- *   answer: that answer may be behind, and the run says `unavailable`. After `unruled`, `unscoped`, `no-method` or `history` it
- *   doesn't run again: the build's code and rules decided that, not the
+ *   answer: that answer may be behind, and the run says `unavailable`. After
+ *   `unruled`, `unscoped`, `no-method` or `history` a change doesn't run it
+ *   again: the build's code and rules decided that, not the
  *   replica's state (a handler whose reads depend on its data could read a
  *   ruled table next time; it stays with the object until it is watched
  *   anew).
@@ -52,8 +55,9 @@ export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnsw
   let running = false;
   let again = false;
   let last: ReplicaAnswer | null = null;
-  /** The newest version given, and whether a run was held back for being older. */
+  /** The newest version given of one opening of the replica, and whether a run was held back for being older. */
   let shown = -Infinity;
+  let opening: number | undefined;
   let heldBack = false;
   /** The change up to which the last answer stands: it was read there, or none since could matter to it. */
   let stands: ReplicaPoint | undefined;
@@ -90,13 +94,13 @@ export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnsw
           answer = { local: false, reason: "unavailable" };
         }
         if (stopped) return;
-        if (answer.local && answer.version < shown) {
+        if (answer.local && answer.version < shown && answer.point?.opening === opening) {
           heldBack = true;
           again ||= meanwhile.length > 0;
           continue;
         }
         heldBack = false;
-        if (answer.local) shown = answer.version;
+        if (answer.local) [shown, opening] = [answer.version, answer.point?.opening];
         // What it read may differ all the same.
         const told = last;
         last = answer;

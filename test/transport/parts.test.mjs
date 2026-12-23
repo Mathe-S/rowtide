@@ -249,10 +249,24 @@ describe("a watched query", () => {
     await driven.answer(read(at(3), rows));
     driven.changeRows(at(4, 2), other);
     expect(driven.runs).toHaveLength(1);
-    // The new holder's rows trail what was shown, and the next notice brings it.
-    await driven.answer({ ...read(at(4, 2), rows), version: 2 });
-    driven.changeRows(at(5, 2), other);
-    expect(driven.runs).toHaveLength(1);
+  });
+
+  it("gives another opening's answer though its version trails, and none that is older in the same one", async () => {
+    const driven = drivenSource();
+    const seen = [];
+    watchReplica(driven.source, (answer) => seen.push(answer.value));
+    await driven.answer({ ...local(5, "shown"), point: at(3) });
+    driven.change("cards");
+    // It syncs again from its saved version.
+    await driven.answer({ ...local(4, "older"), point: at(4) });
+    expect(seen).toEqual(["shown"]);
+    driven.status();
+    // A new holder says the saved version, of a file with every row that was shown.
+    await driven.answer({ ...local(4, "with a new write"), point: at(1, 2) });
+    expect(seen).toEqual(["shown", "with a new write"]);
+    driven.change("cards");
+    await driven.answer({ ...local(3, "older"), point: at(2, 2) });
+    expect(seen).toHaveLength(2);
   });
 
   it("doesn't run again for a change its answer was read after", async () => {
@@ -304,7 +318,7 @@ describe("a watched query", () => {
     watchReplica(driven.source, (answer) => seen.push(answer));
     await driven.answer(local(5));
     driven.change("cards");
-    // A new holder reopened the replica at its saved version.
+    // The replica syncs again from its saved version.
     await driven.answer(local(4));
     expect(seen).toEqual([local(5)]);
     driven.status();
