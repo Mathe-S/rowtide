@@ -367,7 +367,10 @@ export class SimDevice {
         if (!replica || replica.closed || !this.rows) return { local: false, reason: "not-ready" };
         if (tab.status?.phase === "stalled") return { local: false, reason: "unavailable" };
         this.#look(() => replica.scopes);
+        // One that fails is tried again in a while.
+        tab.fed.failed = true;
         const answer = await this.rows(tables);
+        tab.fed.failed = false;
         if (answer.local) {
           this.counts.fed += Object.values(answer.tables).filter((rows) => rows.whole === false).length;
           tab.fed.newest = newerOf(tab.fed.newest, answer);
@@ -383,13 +386,13 @@ export class SimDevice {
     const tagged = createLiveQueryCollection((q) => q.from({ tag: tags }).join({ card: cards }, ({ tag, card }) => eq(tag.card_id, card.id), "inner").select(({ tag, card }) => ({ id: card.id, tag: tag.tag, body: card.body })));
     tagged.subscribeChanges(() => undefined);
     const tell = (set) => (...args) => set.forEach((listener) => listener(...args));
-    tab.fed = { cards, tags, tagged, newest: NOTHING_READ, changed: tell(listeners.changed), heard: tell(listeners.heard), status: tell(listeners.status), stop: () => [tagged, cards, tags].forEach((collection) => void collection.cleanup()) };
+    tab.fed = { cards, tags, tagged, newest: NOTHING_READ, failed: false, changed: tell(listeners.changed), heard: tell(listeners.heard), status: tell(listeners.status), stop: () => [tagged, cards, tags].forEach((collection) => void collection.cleanup()) };
   }
 
   /** How a tab's collections differ from the replica. */
   #unfed({ id, fed }) {
     const { db, shown, rowChanges } = this.replica;
-    if (!fed || trails({ version: shown, point: rowChanges.point }, fed.newest) || [fed.cards, fed.tags].some(({ status }) => status !== "ready")) return null;
+    if (!fed || fed.failed || trails({ version: shown, point: rowChanges.point }, fed.newest) || [fed.cards, fed.tags].some(({ status }) => status !== "ready")) return null;
     this.counts.refed++;
     const plain = (rows) => JSON.stringify(rows.map((row) => JSON.stringify(row)).sort());
     const held = {

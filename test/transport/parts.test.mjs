@@ -4,6 +4,7 @@ import { diskFiles, migrations, SCHEMA } from "../support/replicas.mjs";
 import { LOCATION, tabApp } from "../support/transport/app.mjs";
 import { FakeObject } from "../support/transport/fake-object.mjs";
 import { BOARD, FakeServer, loadSqlite, PERSON, testHolder, tokenFor } from "../support/transport/test-hub.mjs";
+import { uncaughtIn } from "../support/uncaught.mjs";
 
 // The transport's smaller parts: backoff, the holder's store and snapshot
 // handling, watched queries, and a tab that can't start or talks to a hub of
@@ -134,7 +135,7 @@ function drivenSource() {
     change: (...tables) => changes.forEach((listener) => listener(tables)),
     /** The change that brings the rows to `point`: per table, the values its rows had or have. */
     changeRows: (point, tables) => changes.forEach((listener) => listener(Object.keys(tables), { point, tables })),
-    status: (stalled = false) => statuses.forEach((listener) => listener(stalled)),
+    status: (outdated = false) => statuses.forEach((listener) => listener(outdated)),
     listening: () => changes.size + statuses.size,
   };
 }
@@ -269,6 +270,22 @@ describe("a watched query", () => {
     expect(seen).toHaveLength(2);
   });
 
+  it("goes on after a listener threw, and gives it the answer again", async () => {
+    const seen = [];
+    const threw = await uncaughtIn(async () => {
+      const driven = drivenSource();
+      watchReplica(driven.source, (answer) => {
+        seen.push(answer.value);
+        if (seen.length === 1) throw new Error("the page's own");
+      });
+      await driven.answer(local(1, "same"));
+      driven.change("cards");
+      await driven.answer(local(2, "same"));
+    });
+    expect(threw).toEqual(["the page's own"]);
+    expect(seen).toEqual(["same", "same"]);
+  });
+
   it("doesn't run again for a change its answer was read after", async () => {
     const driven = drivenSource();
     watchReplica(driven.source, () => undefined);
@@ -341,7 +358,7 @@ describe("a watched query", () => {
     expect(seen.map((answer) => !answer.local && answer.reason)).toEqual(["not-ready", "unavailable", "unruled"]);
   });
 
-  it("runs again after a local answer only when the replica is marked stalled", async () => {
+  it("runs again after a local answer only when that is outdated", async () => {
     const driven = drivenSource();
     const seen = [];
     watchReplica(driven.source, (answer) => seen.push(answer));

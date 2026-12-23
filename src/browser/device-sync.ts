@@ -10,6 +10,7 @@ import type { LinkSocket, SocketHandlers } from "./link-wire.js";
 import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, RowsAnswer, ScopeState, TabMessage, TabWrite, WaitingWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
+import { tell } from "./tell.js";
 
 /** The in-page hub a tab runs where there is no `SharedWorker`. */
 export type TabHub = { connect(port: MessagePort): void; close(): void };
@@ -799,7 +800,7 @@ class TabSync implements DeviceSync {
     this.#port?.close();
     for (const entry of this.#entries.values()) {
       entry.status = { ...entry.status, phase: "waiting" };
-      for (const listener of [...entry.statusListeners]) listener(entry.status);
+      for (const listener of [...entry.statusListeners]) tell(listener, entry.status);
     }
     this.#update();
     this.#forgetHub("The shared worker died");
@@ -910,10 +911,16 @@ class TabSync implements DeviceSync {
     };
   }
 
+  #setLate(entry: Entry, late: Entry["late"]) {
+    if (entry.late === late) return;
+    entry.late = late;
+    for (const listener of [...entry.lateListeners]) tell(listener, late);
+  }
+
   #setScopes(entry: Entry, scopes: Scopes) {
     if (entry.scopes === scopes) return;
     entry.scopes = scopes;
-    for (const listener of [...entry.scopeListeners]) listener();
+    for (const listener of [...entry.scopeListeners]) tell(listener);
   }
 
   // ---- The hub's messages -----------------------------------------------------
@@ -948,7 +955,7 @@ class TabSync implements DeviceSync {
         if (!entry) return;
         entry.status = message.status;
         if (message.status.phase === "stalled") for (const stalled of [...entry.stallWaiters]) stalled();
-        for (const listener of [...entry.statusListeners]) listener(message.status);
+        for (const listener of [...entry.statusListeners]) tell(listener, message.status);
         return;
       }
       case "changed": {
@@ -956,7 +963,7 @@ class TabSync implements DeviceSync {
         const { tables, version, notice, changedRows } = message;
         if (entry) entry.changes++;
         const change: ReplicaChange = { tables, version, ...(notice ? { notice } : {}), ...(changedRows ? { changedRows } : {}) };
-        for (const listener of [...(entry?.changeListeners ?? [])]) listener(change);
+        for (const listener of [...(entry?.changeListeners ?? [])]) tell(listener, change);
         return;
       }
       case "scopes": {
@@ -980,9 +987,7 @@ class TabSync implements DeviceSync {
       case "late": {
         const entry = this.#entries.get(message.object);
         if (!entry) return;
-        entry.late = message.outcomes.length ? message.outcomes : NO_LATE;
-        for (const listener of [...entry.lateListeners]) listener(entry.late);
-        return;
+        return this.#setLate(entry, message.outcomes.length ? message.outcomes : NO_LATE);
       }
       case "reload":
         return this.#options.onReload?.();
@@ -1153,6 +1158,6 @@ class TabSync implements DeviceSync {
     }
     this.#state = next;
     this.#watchHandOver();
-    for (const listener of [...this.#stateListeners]) listener(next);
+    for (const listener of [...this.#stateListeners]) tell(listener, next);
   }
 }

@@ -1,6 +1,7 @@
 import type { Json } from "../core/index.js";
 import type { ReplicaAnswer } from "./messages.js";
 import { concerns, type ChangedRows, type ReplicaPoint } from "./row-changes.js";
+import { tell } from "./tell.js";
 
 /**
  * One query kept current from a replica: it runs, then runs again
@@ -31,6 +32,8 @@ import { concerns, type ChangedRows, type ReplicaPoint } from "./row-changes.js"
  *   replica's state (a handler whose reads depend on its data could read a
  *   ruled table next time; it stays with the object until it is watched
  *   anew).
+ * - **A listener that throws** is reported, and given the answer of the next run
+ *   whatever it says.
  * - Nothing is delivered after the returned function is called.
  */
 
@@ -106,7 +109,7 @@ export function watchReplica(source: WatchSource, listener: (answer: ReplicaAnsw
         last = answer;
         stands = answer.local ? answer.point : undefined;
         again ||= meanwhile.some(matters);
-        if (!told || !saysTheSame(told, answer)) listener(answer);
+        if ((!told || !saysTheSame(told, answer)) && !tell(listener, answer)) last = null;
       } while (again && !stopped);
     } finally {
       running = false;

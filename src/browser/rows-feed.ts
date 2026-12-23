@@ -1,7 +1,9 @@
 import type { NotLocalReason } from "../core/index.js";
+import { Backoff } from "./backoff.js";
 import type { RowsAnswer, RowsAsked } from "./messages.js";
 import type { ChangedRows, ReplicaPoint, TableRows } from "./row-changes.js";
 import type { WatchSource } from "./replica-watch.js";
+import { tell } from "./tell.js";
 
 /**
  * Whole tables of a replica, kept current in a store of the page's own: every
@@ -24,6 +26,9 @@ import type { WatchSource } from "./replica-watch.js";
  *   stalled, signed out): its status says so. A table that the person's rules
  *   stop sending is given as its `reason`, and whole again should they send it
  *   later.
+ * - **A read that failed** is tried again after a while, or sooner at the next
+ *   sign of the replica. So is one whose listener threw, which is reported: it is
+ *   given the same again, with what changed since.
  */
 
 /** The tables that have something new. `reason`: a page can't read that table here, and has none of its rows. */
@@ -55,8 +60,14 @@ export function feedRows(source: RowsSource, listener: (rows: FedRows) => void):
   let running = false;
   let again = false;
   let stopped = false;
-  /** The last read didn't answer, or was behind: any sign of life asks again. */
+  /** The last read didn't answer, was behind, or wasn't taken: any sign of life asks again. */
   let behind = true;
+  const backoff = new Backoff();
+  let retry: ReturnType<typeof setTimeout> | null = null;
+
+  const retryLater = () => {
+    if (!stopped) retry ??= setTimeout(() => ((retry = null), void pump()), backoff.next());
+  };
 
   const read = async () => {
     const asked = new Map(wanted);
@@ -69,22 +80,29 @@ export function feedRows(source: RowsSource, listener: (rows: FedRows) => void):
     }
     // A hub of an older build answers something else.
     behind = answer?.local !== true || (answer.version < shown && answer.point.opening === opening);
-    if (stopped || !answer.local || behind) return;
-    [shown, opening] = [answer.version, answer.point.opening];
-    heard = answer.point;
+    if (stopped) return;
+    if (answer?.local === false && answer.reason === "unavailable") return retryLater();
+    if (!answer.local || behind) return;
+    const { version, point } = answer;
+    heard = point;
     const tables: FedRows["tables"] = {};
+    const given: [Wanted, Pick<Wanted, "since" | "refused">][] = [];
     for (const [table, its] of asked) {
       // Dropped, or wanted anew, meanwhile.
       if (wanted.get(table) !== its) continue;
       const rows = answer.tables[table] ?? { reason: "unavailable" as const };
       its.waits = "reason" in rows && LATER.has(rows.reason);
       if (its.waits) continue;
-      const { refused } = its;
-      its.refused = "reason" in rows ? rows.reason : null;
-      its.since = "reason" in rows ? null : answer.point;
-      if ("reason" in rows ? refused !== rows.reason : rows.whole || rows.rows.length || rows.remove.length) tables[table] = rows;
+      given.push([its, "reason" in rows ? { since: null, refused: rows.reason } : { since: point, refused: null }]);
+      if ("reason" in rows ? its.refused !== rows.reason : rows.whole || rows.rows.length || rows.remove.length) tables[table] = rows;
     }
-    if (Object.keys(tables).length) listener({ version: answer.version, tables });
+    if (Object.keys(tables).length && !tell(listener, { version, tables })) {
+      behind = true;
+      return retryLater();
+    }
+    backoff.reset();
+    [shown, opening] = [version, point.opening];
+    for (const [its, at] of given) Object.assign(its, at);
   };
 
   const pump = async () => {
@@ -125,6 +143,7 @@ export function feedRows(source: RowsSource, listener: (rows: FedRows) => void):
     drop: (table) => void wanted.delete(table),
     stop() {
       stopped = true;
+      if (retry) clearTimeout(retry);
       stopChange();
       stopStatus();
     },
