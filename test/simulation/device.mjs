@@ -60,6 +60,8 @@ export class SimDevice {
   failRequests = 0;
   /** When its browser last opened the site. */
   #started = null;
+  /** A read failed, and the tabs are told to ask again in a second, as the link does (`ObjectLink.#readAgainLater`). */
+  #rereads = false;
   /** The run reads the replica itself, which fails nothing. */
   #looking = false;
   #connections = new Set();
@@ -362,7 +364,7 @@ export class SimDevice {
         if (!replica || replica.closed || !this.rows) return { local: false, reason: "not-ready" };
         if (tab.status?.phase === "stalled") return { local: false, reason: "unavailable" };
         this.#look(() => replica.scopes);
-        const answer = await this.rows(tables);
+        const answer = await this.#read(() => this.rows(tables));
         if (answer.local) {
           this.counts.fed += Object.values(answer.tables).filter((rows) => rows.whole === false).length;
           tab.fed.newest = Math.max(tab.fed.newest, answer.version);
@@ -415,12 +417,27 @@ export class SimDevice {
     if (tab.status?.phase === "stalled") return { local: false, reason: "unavailable" };
     // Read once and kept: not one of the disk's statements.
     this.#look(() => replica.scopes);
-    return this.query(method);
+    return this.#read(() => this.query(method));
+  }
+
+  async #read(run) {
+    try {
+      return await run();
+    } catch {
+      const { hub } = this;
+      if (!this.#rereads)
+        setTimeout(() => {
+          this.#rereads = false;
+          if (this.hub === hub) for (const tab of this.tabs) this.#heard(tab, { t: "changed", tables: [] });
+        }, 1_000);
+      this.#rereads = true;
+      return { local: false, reason: "unavailable" };
+    }
   }
 
   /** What a tab shows and the replica no longer says, once nothing is on its way. A replica opened anew may trail what was shown. */
   async outdated() {
-    if (this.build !== "now" || this.world.busy(this)) return null;
+    if (this.build !== "now" || this.world.busy(this) || this.#rereads) return null;
     for (const tab of this.tabs) {
       if (tab.fed && (await this.#ask(tab, "how many cards")).local) {
         const wrong = this.#look(() => this.#unfed(tab));

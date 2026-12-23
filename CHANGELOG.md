@@ -180,6 +180,22 @@ to 11.
     with `too_large`.
   - Queries the server answers are asked again after a cascade.
   - The kit keeps the object's name under `rowtide:name`, so a subclass may use `name`.
+  - *Saved files.* **A disk that fails or is full no longer makes a device delete a replica
+    with its waiting writes.**
+  - A replica of an earlier release or schema keeps its waiting writes when its upgrade
+    fails, and a view of a dropped table no longer stops the upgrade.
+  - Your own triggers run on a device only with instant writes, no longer over the
+    server's rows or when a write is undone
+    ([how your schema works there](docs/schema-and-migrations.md#triggers-checks-and-generated-columns)).
+  - A `CHECK` no longer refuses the server's rows on a device, such as for a column the
+    role isn't sent.
+  - Tables with generated columns can be sent; the device works the values out.
+  - A snapshot for another role, after a paged one was cut off, no longer leaves rows of
+    tables that role isn't sent.
+  - Migrations with a virtual table or a table without a key no longer stop a replica when
+    the role changes.
+  - After the disk failed one read, a watched query or a feed of tables asks again by
+    itself. It used to wait for the next change.
 - **`pendingWrites()` and `cancelWrite(id)`** on `ReplicaHandle`.
 - Replica format 4 has three more columns, added to a file of alpha.0 in place.
 - The messages between tabs, hub and holder changed: raise your

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { scope } from "../../src/core/index.ts";
 import { runnerInParts } from "../support/transport/app.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
@@ -55,6 +55,28 @@ describe("a feed of whole tables", () => {
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
     await settled();
     expect(fed).toHaveLength(1);
+    await sync.stop();
+  });
+
+  it("asks again by itself after the disk failed a read, as a watched query does", async () => {
+    const holder = f.holder();
+    const failing = { rows: 0, query: 0 };
+    for (const op of ["rows", "query"]) {
+      const answer = holder[op].bind(holder);
+      holder[op] = async (args) => {
+        if (failing[op]-- > 0) throw new Error("disk I/O error");
+        return answer(args);
+      };
+    }
+    const { sync, replica } = await opened(holder);
+    const [fed, answers] = [[], []];
+    Object.assign(failing, { rows: 1, query: 1 });
+    replica.feedRows((rows) => fed.push(rows)).want("cards");
+    replica.watch("cards.mine", null, (answer) => answers.push(answer));
+    await until(() => expect(answers).toEqual([{ local: false, reason: "unavailable" }]));
+    expect(fed).toEqual([]);
+    // Nobody writes, and no status changes.
+    await vi.waitFor(() => expect([fed.length, answers.at(-1).local]).toEqual([1, true]), 5_000);
     await sync.stop();
   });
 

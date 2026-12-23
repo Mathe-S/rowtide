@@ -369,6 +369,9 @@ export class ObjectLink<Caller> {
   /** The parts in use that the object doesn't give. */
   readonly #refusedScopes = new Map<string, SyncErrorCode>();
   #tidyTimer: ReturnType<typeof setTimeout> | null = null;
+  /** After a read that failed over rows that stand (the disk): the pages ask again then, as nothing else may tell them to. */
+  #readTimer: ReturnType<typeof setTimeout> | null = null;
+  readonly #readBackoff: Backoff;
   /** There was something to drop, and no object to say so to. */
   #tidyDue = false;
   /** Called once the link closes itself for being idle. */
@@ -415,6 +418,7 @@ export class ObjectLink<Caller> {
       atLeastAfterMs: host.wire.refreshAtLeastAfterMs,
     });
     this.#syncBackoff = new Backoff({ random: host.random });
+    this.#readBackoff = new Backoff({ random: host.random });
   }
 
   get status(): ReplicaStatus {
@@ -945,13 +949,25 @@ export class ObjectLink<Caller> {
     if (this.#handedOff) return { local: false, reason: "unavailable" };
     try {
       // Watched as the queue's turns are: an idle replica's holder may have frozen with no turn to tell.
-      return await this.#watched(() => run(holder, replica.id));
+      const answer = await this.#watched(() => run(holder, replica.id));
+      this.#readBackoff.reset();
+      return answer;
     } catch (error) {
       if (this.#host.holder() !== holder || isHolderGone(error) || (error instanceof Error && error.name === "ReplicaGoneError"))
         return { local: false, reason: "not-ready" };
       this.#problem(error);
+      this.#readAgainLater();
       return { local: false, reason: "unavailable" };
     }
+  }
+
+  #readAgainLater() {
+    if (this.#readTimer || this.#stopped || this.#closed) return;
+    this.#readTimer = setTimeout(() => {
+      this.#readTimer = null;
+      // Names no table: only what isn't answered, or is behind, is read again.
+      this.#host.notify({ t: "changed", object: this.key, tables: [], version: null });
+    }, this.#readBackoff.next());
   }
 
   /**
@@ -2085,8 +2101,8 @@ export class ObjectLink<Caller> {
   #clearTimers() {
     this.#clearSocketTimers();
     this.#clearWholeTimer();
-    for (const timer of [this.#retryTimer, this.#resyncTimer, this.#idleTimer, this.#behindTimer, this.#tidyTimer]) if (timer) clearTimeout(timer);
-    this.#retryTimer = this.#resyncTimer = this.#idleTimer = this.#behindTimer = this.#tidyTimer = null;
+    for (const timer of [this.#retryTimer, this.#resyncTimer, this.#idleTimer, this.#behindTimer, this.#tidyTimer, this.#readTimer]) if (timer) clearTimeout(timer);
+    this.#retryTimer = this.#resyncTimer = this.#idleTimer = this.#behindTimer = this.#tidyTimer = this.#readTimer = null;
   }
 }
 
