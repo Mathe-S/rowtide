@@ -80,6 +80,10 @@ They can send any message, in any order, at any rate.
   names who made it, and is sent only under a token of that person. If that
   token can't be had any more, the write ends and its maker's page hears so.
 
+- **Follow the session from their own tab, left open.** The shared worker tells
+  a tab about an object, and answers it, only while the tab's person is the
+  session's.
+
 ### Another site, or a page that embeds yours
 
 - **Open a socket or call a route with the person's cookies.** Rowtide sends no
