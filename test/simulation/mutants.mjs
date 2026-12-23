@@ -431,7 +431,7 @@ export const MUTANTS = [
     from: "return found.filter((id) => !kept.has(id));",
     to: "return found;",
     caught: ["replica"],
-    seed: 27,
+    seed: 407,
   },
   {
     name: "a part that goes leaves its rows",
