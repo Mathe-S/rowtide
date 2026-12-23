@@ -70,6 +70,7 @@ const FIRST_CARDS = [
 
 export class Board extends syncObject<typeof board.schema, typeof board.methods, Env>(board, {
   verify,
+  maxCallBytes: MAX_MESSAGE,
   guard({ db }, { args }) {
     const { title } = args as { title?: string };
     const refused = title === undefined ? null : refusedTitle(title);
@@ -175,6 +176,7 @@ async function newBoard(request: Request, env: Env): Promise<Response> {
 
 const worker = syncWorker<Env>({ board: "BOARD" }, {
   verify,
+  maxCallBytes: MAX_MESSAGE,
   allow: ({ name }, _caller, env) => isBoard(env, name),
   fetch(request, env) {
     const { pathname } = new URL(request.url);

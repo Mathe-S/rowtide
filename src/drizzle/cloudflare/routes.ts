@@ -38,9 +38,40 @@ const HTTP: Partial<Record<WireError["code"], number>> = {
   invalid_args: 400,
   bad_message: 400,
   conflict: 409,
+  too_large: 413,
 };
 
 export const refused = (error: WireError, ran?: false): Response => Response.json({ error, ...(ran === undefined ? {} : { ran }) }, { status: HTTP[error.code] ?? 500, headers: { "cache-control": "no-store" } });
 
 export const answered = (answer: { ok: true; body: string | ReadableStream<Uint8Array> } | { ok: false; error: WireError }): Response =>
   answer.ok ? new Response(answer.body, { headers: { "content-type": "application/json", "cache-control": "no-store" } }) : refused(answer.error);
+
+/** What a call may take, over HTTP and on the socket: its method, arguments and ID as JSON. Twice what a page's waiting write may (`DEFAULT_MAX_WRITE_BYTES`). */
+export const MAX_CALL_BYTES = 1024 * 1024;
+/** A catch-up asks with a version and at most `MAX_SCOPES` scopes. */
+export const MAX_CATCH_UP_BYTES = 64 * 1024;
+
+export const TOO_LARGE: WireError = { code: "too_large" };
+
+/** Whether a request says that its body is larger than its route takes. One that doesn't say is counted where it is read. */
+export const saysTooLarge = (request: Request, { action }: Route, maxCallBytes: number = MAX_CALL_BYTES): boolean =>
+  request.method === "POST" && Number(request.headers.get("content-length") ?? 0) > (action === "catch-up" ? MAX_CATCH_UP_BYTES : maxCallBytes);
+
+/** A request's body as text, or null once it is larger than `max` bytes: the rest isn't read. */
+export async function textWithin(request: Request, max: number): Promise<string | null> {
+  if (!request.body) return "";
+  const decoder = new TextDecoder();
+  const reader = (request.body as ReadableStream<Uint8Array>).getReader();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > max) {
+      void reader.cancel().catch(() => undefined);
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}

@@ -51,7 +51,7 @@ import {
 } from "../index.js";
 import { migrate } from "./migrate.js";
 import { rulesProblem } from "./rule-check.js";
-import { answered, isLocal, refused, routeOf } from "./routes.js";
+import { answered, isLocal, MAX_CALL_BYTES, MAX_CATCH_UP_BYTES, refused, routeOf, saysTooLarge, textWithin, TOO_LARGE } from "./routes.js";
 import { schemaProblem } from "./schema-check.js";
 
 /**
@@ -96,9 +96,14 @@ export type SyncObjectOptions<S extends Schema, Env> = {
   /** Share of catch-ups after which a device is offered a comparison of its replica with the rows here (`SocketSyncHost.checks`). */
   checks?: number;
   limits?: SocketSyncHost<SQL, Db<S>, Caller>["limits"];
+  /** What a call may take, over HTTP and on the socket: 1 MB when left out. Give `syncWorker` the same. All of it is in the object's memory at once. */
+  maxCallBytes?: number;
 };
 
 type Attachment = { socketId: string; caller: Caller; path: string; sync?: SocketSyncState };
+
+/** What a `rows` message may take: 5,000 IDs of 1,000 characters, and what JSON adds to them. */
+const MAX_ROWS_MESSAGE = 8 * 1024 * 1024;
 
 /** A write keeps its device's time when that is at most this long ago. */
 const CLOCK_TRUST_MS = 2 * 60_000;
@@ -239,11 +244,18 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     if (this.#problem && isLocal(url)) return refused({ code: "internal", data: this.#problem });
     const token = tokenOf(request.headers);
     const { action, name } = route;
+    const maxCallBytes = this.#options.maxCallBytes ?? MAX_CALL_BYTES;
+    if (saysTooLarge(request, route, maxCallBytes)) return refused(TOO_LARGE);
     if (action === "socket" && request.method === "GET") return this.#socket(request, token, name, url.pathname);
     if (action === "snapshot" && request.method === "GET") return answered(await this.snapshot(token, name, acceptsPages(request.headers.get("accept"))));
-    if (action === "catch-up" && request.method === "POST") return answered(await this.catchUp(token, name, await request.text(), route.path));
+    if (action === "catch-up" && request.method === "POST") {
+      const text = await textWithin(request, MAX_CATCH_UP_BYTES);
+      return text === null ? refused(TOO_LARGE) : answered(await this.catchUp(token, name, text, route.path));
+    }
     if (action === "call" && request.method === "POST") {
-      const body = (await request.json().catch(() => null)) as { method?: unknown; args?: Json; mutationId?: unknown } | null;
+      const text = await textWithin(request, maxCallBytes);
+      if (text === null) return refused(TOO_LARGE);
+      const body = parsed(text) as { method?: unknown; args?: Json; mutationId?: unknown } | null;
       if (typeof body?.method !== "string") return refused({ code: "invalid_args" });
       const mutationId = typeof body.mutationId === "string" ? body.mutationId : undefined;
       const answer = await this.call(token, name, { method: body.method, args: body.args ?? null, mutationId });
@@ -336,6 +348,11 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
 
   override async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment;
+    // The message is here already: what counts is what parsing it would add, for which its characters do.
+    const size = typeof data === "string" ? data.length : data.byteLength;
+    const isRows = typeof data === "string" && data.startsWith('{"t":"rows"');
+    const max = this.#options.maxCallBytes ?? MAX_CALL_BYTES;
+    if (size > (isRows ? Math.max(max, MAX_ROWS_MESSAGE) : max)) return send(ws, { t: "error", ...idOf(data), error: TOO_LARGE });
     let message: Record<string, unknown>;
     try {
       message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)) as Record<string, unknown>;
@@ -536,6 +553,22 @@ export function syncObject<S extends Schema, M extends Methods<S>, Env = unknown
       super(ctx, env, definition as unknown as ObjectDefinition<S>, options);
     }
   };
+}
+
+/** What a body says, or null when it isn't JSON. */
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** The ID of a write too large to read, from where a device puts it, so that it ends and those behind it go on. */
+function idOf(data: string | ArrayBuffer): { id?: string } {
+  const start = typeof data === "string" ? data.slice(0, 300) : new TextDecoder().decode(data.slice(0, 300));
+  const id = /^\{"t":"mut","id":"([^"\\]{1,200})"/.exec(start)?.[1];
+  return id === undefined ? {} : { id };
 }
 
 function send(ws: WebSocket, message: Record<string, unknown>) {

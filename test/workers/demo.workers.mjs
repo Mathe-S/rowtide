@@ -179,6 +179,11 @@ describe("a board", () => {
     expect(statuses).toEqual([200, 429, 2_000]);
   });
 
+  it("takes no large body over HTTP either", async () => {
+    const name = await makeName(env);
+    expect(await call(name, { method: "add", args: { id: "x".repeat(17_000) } })).toMatchObject({ status: 413, error: { code: "too_large" } });
+  });
+
   it("is deleted when it ends", async () => {
     const name = await makeName(env);
     await add(name, "Soon gone");

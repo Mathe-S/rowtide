@@ -1,5 +1,5 @@
 import { isExpired, Refusal, tokenOf, wireError, type Caller } from "../index.js";
-import { refused, routeOf } from "./routes.js";
+import { refused, routeOf, saysTooLarge, TOO_LARGE } from "./routes.js";
 import type { Verify } from "./sync-object.js";
 
 /**
@@ -17,6 +17,8 @@ export type SyncWorkerOptions<Env> = {
    * make as many as they like. What they see in it is the object's to say.
    */
   allow?(object: { kind: string; name: string }, caller: Caller, env: Env): Promise<boolean> | boolean;
+  /** The object's `maxCallBytes`, when it has one: the Worker refuses a larger call before it reaches an object. */
+  maxCallBytes?: number;
   /** Everything that isn't an object's: sign-in, an API, pages. Not found when left out. */
   fetch?(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> | Response;
 };
@@ -30,11 +32,12 @@ const NAME = /^[\w.~-]{1,200}$/;
 const notFound = () => new Response("Not found", { status: 404 });
 
 /** Answers a request for one of `kinds`, or null when it isn't for an object: for a Worker of the host's own. */
-export async function routeSync<Env>(request: Request, env: Env, kinds: Bindings<Env>, { verify, allow }: Pick<SyncWorkerOptions<Env>, "verify" | "allow">): Promise<Response | null> {
+export async function routeSync<Env>(request: Request, env: Env, kinds: Bindings<Env>, { verify, allow, maxCallBytes }: Pick<SyncWorkerOptions<Env>, "verify" | "allow" | "maxCallBytes">): Promise<Response | null> {
   const route = routeOf(new URL(request.url).pathname);
   if (!route) return null;
   const { kind, name } = route;
   if (!Object.hasOwn(kinds, kind) || !NAME.test(name)) return notFound();
+  if (saysTooLarge(request, route, maxCallBytes)) return refused(TOO_LARGE);
   let caller: Caller | null;
   try {
     const token = tokenOf(request.headers);

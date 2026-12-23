@@ -347,6 +347,70 @@ describe("the object's name", () => {
   });
 });
 
+describe("what a request may take", () => {
+  const large = (size) => ({ method: "list", args: "x".repeat(size) });
+  /** A body that doesn't say its length. */
+  const streamed = async (name, action, size, seen = {}) => {
+    let left = size;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (left <= 0) return controller.close();
+        left -= 65_536;
+        seen.read = size - left;
+        controller.enqueue(new Uint8Array(65_536).fill(32));
+      },
+    });
+    return runInDurableObject(objectOf(name, "kit"), async (object) => {
+      const response = await object.fetch(new Request(`${ORIGIN}/live/kit/${name}/${action}`, { method: "POST", headers: await authorization(OWNER), body }));
+      return { status: response.status, body: await response.json() };
+    });
+  };
+
+  it("is 1 MB for a call", async () => {
+    const name = fresh();
+    expect((await post(`/live/kit/${name}/call`, OWNER, large(1_000_000))).status).toBe(200);
+    const refused = await post(`/live/kit/${name}/call`, OWNER, large(1_100_000));
+    expect([refused.status, await refused.json()]).toEqual([413, { error: { code: "too_large" } }]);
+  });
+
+  it("is 64 KB for a catch-up", async () => {
+    expect((await post(`/live/kit/${fresh()}/catch-up`, OWNER, large(70_000))).status).toBe(413);
+  });
+
+  it("is counted while it is read when no length was given, and the rest is left", async () => {
+    const seen = {};
+    expect(await streamed(fresh(), "call", 20 * 1024 * 1024, seen)).toEqual({ status: 413, body: { error: { code: "too_large" } } });
+    expect(seen.read).toBeLessThan(2 * 1024 * 1024);
+    expect((await streamed(fresh(), "catch-up", 131_072)).status).toBe(413);
+  });
+
+  it("wakes no object when it is too large", async () => {
+    const { default: worker } = await import("./worker.mjs");
+    const reached = vi.fn();
+    const KIT = { idFromName: (name) => name, get: () => ({ fetch: reached }) };
+    const request = new Request(`${ORIGIN}/live/kit/a/call`, { method: "POST", headers: await authorization(OWNER), body: JSON.stringify(large(1_100_000)) });
+    request.headers.set("content-length", "1100000");
+    expect((await worker.fetch(request, { ...env, KIT }, {})).status).toBe(413);
+    expect(reached).not.toHaveBeenCalled();
+  });
+
+  it("is the same on a socket, where only the large write is refused", async () => {
+    const socket = await openSocket(fresh(), OWNER, "kit");
+    socket.send({ t: "mut", id: "big", method: "add", args: { id: "a", title: "x".repeat(1_100_000) }, now: Date.now() });
+    expect((await socket.next("error", "big")).error).toEqual({ code: "too_large" });
+    socket.send({ t: "mut", id: "small", method: "add", args: { id: "a", title: "x" }, now: Date.now() });
+    expect(await socket.next("mutResult", "small")).toMatchObject({ value: null });
+    socket.close();
+  });
+
+  it("is what the host says", () =>
+    runInDurableObject(objectOf(fresh(), "kit"), async (_instance, state) => {
+      const object = new (syncObject(kitDefinition, { verify: () => ({ userId: OWNER, identity: OWNER, exp: 9e9 }), maxCallBytes: 2_000_000 }))(state, env);
+      const status = async (size) => (await object.fetch(new Request(`${ORIGIN}/live/kit/a/call`, { method: "POST", headers: { authorization: "Bearer x" }, body: JSON.stringify(large(size)) }))).status;
+      expect([await status(1_500_000), await status(2_100_000)]).toEqual([200, 413]);
+    }));
+});
+
 it("a query's answer names the tables it read", async () => {
   expect(await ask(fresh(), OWNER, "list")).toMatchObject({ ok: true, value: [], tables: ["items"] });
 });

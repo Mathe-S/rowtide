@@ -252,6 +252,12 @@ Its other options:
   with the rows on the server. The page hears the result in `onChecked`, an option of
   `createSync`.
 - `limits`: as in `SocketSyncHost`.
+- `maxCallBytes`: what a call may take over HTTP or on the socket, 1 MB when left
+  out. All of it is in the object's memory at once. Give `syncWorker` or `routeSync`
+  the same number: the Worker then refuses a larger one before it reaches an object.
+  Raise it with `hub.maxWriteBytes`, which limits an instant write to 512 KB in the
+  browser. A catch-up may take 64 KB. What is larger gets a 413 with `too_large`; on
+  the socket only that write is refused.
 
 ### Write from the server
 
@@ -324,7 +330,7 @@ time in the Worker, in [`allow`](#the-worker).
 
 ## The Worker
 
-`syncWorker(kinds, { verify, allow, fetch })` is a whole Worker: it answers
+`syncWorker(kinds, { verify, allow, maxCallBytes, fetch })` is a whole Worker: it answers
 `/live/<kind>/<name>` and what is under it (`/snapshot`, `/catch-up` and `/call`), and
 hands every other request to `fetch`. `kinds` names the binding for each kind.
 

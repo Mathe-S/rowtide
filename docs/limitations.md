@@ -115,6 +115,7 @@ methods must be right then, or refuse
   for the first, it ends with `unavailable` though it may have run.
 - A write that the person made right before signing out may end that way too: the page
   can't tell whether it went out.
+- A call takes 1 MB (`maxCallBytes`), a catch-up 64 KB.
 - Methods, `guard` and `write` can't be async.
 - In a tab that no hub serves, a query is asked again after the page's own writes and
   when the tab is looked at again, not after a change by someone else.
