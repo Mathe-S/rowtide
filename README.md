@@ -323,7 +323,9 @@ function Items({ list }: { list: string }) {
   Start the client in an effect, with a dynamic import of
   `@rowtide/sync/browser`.
 - `useCopyQuery` drops a local answer older than the one shown, of the same
-  opening of the replica, and shows no answer to earlier arguments. `local: false` means ask your server.
+  opening of the replica, and shows no answer to earlier arguments.
+  `local: false` means ask your server, also after a local answer: the replica
+  can't answer any more.
 - `useCopyWrite` never rejects. Without a replica it answers `not-ready`:
   send a confirmed write. `pending` counts this component's unsettled writes.
 - `useLateOutcomes(handle)` lists the writes that ended without being

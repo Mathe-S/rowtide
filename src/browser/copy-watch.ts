@@ -15,9 +15,11 @@ import type { CopyAnswer } from "./messages.js";
  *   has the rows that were shown.
  * - **Not local.** After `not-ready` or `unavailable`, any notice or status
  *   change runs it again.
- * - **Stalled.** A copy marked stalled runs it again even after a local
- *   answer: that answer may be behind, and the run says `unavailable`. After `unruled`, `no-method` or `history` it
- *   doesn't run again: the build's code and rules decided that, not the
+ * - **Outdated.** A copy that can't answer any more, or is marked stalled,
+ *   runs it again even after a local answer: nothing would bring that one up
+ *   to date, and the run says why, so the page can ask the object. After
+ *   `unruled`, `no-method` or `history` a change doesn't run it
+ *   again: the build's code and rules decided that, not the
  *   copy's state (a handler whose reads depend on its data could read a
  *   ruled table next time; it stays with the object until it is watched
  *   anew).
@@ -30,10 +32,10 @@ export type WatchSource = {
   onChange(listener: (tables: string[]) => void): () => void;
   /**
    * Anything that may let a not-ready answer through: the copy's status, the
-   * sync state. `stalled` when the copy stopped moving: a local answer may be
-   * behind, so it runs again (and goes to the object).
+   * sync state. `outdated` when the copy stopped moving or can't answer: a
+   * local answer may be behind, so it runs again (and goes to the object).
    */
-  onStatus(listener: (stalled: boolean) => void): () => void;
+  onStatus(listener: (outdated: boolean) => void): () => void;
 };
 
 const RETRYABLE = new Set(["not-ready", "unavailable"]);
@@ -91,8 +93,8 @@ export function watchCopy(source: WatchSource, listener: (answer: CopyAnswer) =>
     if (last?.local && !heldBack && !tables.some((table) => (last as { tables: string[] }).tables.includes(table))) return;
     void pump();
   });
-  const stopStatus = source.onStatus((stalled) => {
-    if (stalled || !last || heldBack || (!last.local && RETRYABLE.has(last.reason))) void pump();
+  const stopStatus = source.onStatus((outdated) => {
+    if (outdated || !last || heldBack || (!last.local && RETRYABLE.has(last.reason))) void pump();
   });
   void pump();
 

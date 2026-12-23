@@ -5,7 +5,7 @@ import type { CheckResult } from "./device-copy.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdCopies, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
-import type { CopyAnswer, CopyInspection, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
+import type { CopyAnswer, CopyInspection, CopyPhase, CopyStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
 
@@ -240,6 +240,13 @@ const RELEASE_ANSWER_MS = 2_000;
 /** Without a shared worker, how long a live socket waits to see whether this tab becomes the one running the hub. */
 const ELSEWHERE_WAIT_MS = 1_500;
 
+/** The phases of a copy that stopped: it answers no query until it is opened anew. */
+const STOPPED: ReadonlySet<CopyPhase> = new Set<CopyPhase>(["forbidden", "schema-mismatch", "too-large", "reload", "signed-out"]);
+/** Another tab may hold the copies in a moment. */
+const BETWEEN_HOLDERS: ReadonlySet<DeviceSyncStatus> = new Set<DeviceSyncStatus>(["starting", "waiting", "elsewhere"]);
+/** A watched query's answer stands this long while the copies change hands, so that a page doesn't turn to the server for a moment. */
+const HAND_OVER_MS = 1_000;
+
 /** How long a tab whose hub died waits for the browser to start it again itself. */
 const HUB_RESTART_WAIT_MS = 1_000;
 
@@ -369,11 +376,22 @@ class TabSync implements DeviceSync {
               return () => held.changeListeners.delete(changed);
             },
             onStatus: (onStatus) => {
-              const statusChanged = (status: CopyStatus) => onStatus(status.phase === "stalled");
-              const stateChanged = () => onStatus(false);
+              const answers = () => this.#state.status === "ready" && held.status.version !== null;
+              let answered = answers();
+              let later: ReturnType<typeof setTimeout> | undefined;
+              const heard = (outdated: boolean) => {
+                const before = answered;
+                answered = answers();
+                if (answered) clearTimeout(later);
+                else if (before && !outdated) later = setTimeout(() => onStatus(true), HAND_OVER_MS);
+                onStatus(outdated);
+              };
+              const statusChanged = ({ phase }: CopyStatus) => heard(phase === "stalled" || STOPPED.has(phase));
+              const stateChanged = ({ status }: DeviceSyncState) => heard(status !== "ready" && !BETWEEN_HOLDERS.has(status));
               held.statusListeners.add(statusChanged);
               this.#stateListeners.add(stateChanged);
               return () => {
+                clearTimeout(later);
                 held.statusListeners.delete(statusChanged);
                 this.#stateListeners.delete(stateChanged);
               };

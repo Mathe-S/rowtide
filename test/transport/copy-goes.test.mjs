@@ -25,6 +25,50 @@ async function watching() {
   return { holder, holding, sync, copy, answers };
 }
 
+describe("a watched query in a tab whose copy went", () => {
+  it("hears that the copy can't answer once another build has it", async () => {
+    const { holding, sync, copy, answers } = await watching();
+    holding.send({ t: "holder-yield", generation: "one" });
+    await until(() => expect(sync.state.status).toBe("waiting"));
+    f.board.commit({ upsert: [["a", PERSON, "someone else changed this", 0]] });
+    await pause(1_100);
+    expect(await copy.query("cards.mine", {})).toEqual({ local: false, reason: "not-ready" });
+    const last = answers.at(-1);
+    await sync.stop();
+    expect(last).toEqual({ local: false, reason: "not-ready" });
+  });
+
+  for (const [how, schema] of [["asks for a reload", "9.00000000000000ff"], ["is of another schema", "2.00000000000000bb"]])
+    it(`hears it once the object ${how}`, async () => {
+      const { sync, copy, answers } = await watching();
+      f.board.schema = schema;
+      f.server.openSockets(f.board)[0].connection.close(1006, "deploy");
+      await until(() => expect(["reload", "schema-mismatch"]).toContain(copy.status.phase));
+      await pause(300);
+      expect((await copy.query("cards.mine", {})).local).toBe(false);
+      const last = answers.at(-1);
+      await sync.stop();
+      expect(last.local).toBe(false);
+    });
+});
+
+describe("a hand-over", () => {
+  it("that is over in a moment gives a watched query no answer but the copy's", async () => {
+    const { holder, holding, sync, answers } = await watching();
+    holding.send({ t: "bye" });
+    await until(() => expect(sync.state.status).toBe("waiting"));
+    await holder.close();
+    f.hold(f.tab());
+    await until(() => expect(sync.state.status).toBe("ready"));
+    f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
+    await until(() => expect(bodies(answers.at(-1))).toEqual(["house", "car", "cat"]));
+    await pause(1_100);
+    await sync.stop();
+    expect(answers.filter(({ local }) => local).map(bodies)).toEqual([["house", "car"], ["house", "car", "cat"]]);
+    expect(answers.slice(0, 2).every(({ local }) => local)).toBe(true);
+  });
+});
+
 describe("a hand-over while the device is offline", () => {
   /** The holder closes with the network gone, and this tab's build has another. */
   async function offline(use) {

@@ -132,7 +132,7 @@ function drivenSource() {
       await new Promise((resolve) => setTimeout(resolve, 0));
     },
     change: (...tables) => changes.forEach((listener) => listener(tables)),
-    status: (stalled = false) => statuses.forEach((listener) => listener(stalled)),
+    status: (outdated = false) => statuses.forEach((listener) => listener(outdated)),
     listening: () => changes.size + statuses.size,
   };
 }
@@ -210,7 +210,7 @@ describe("a watched query", () => {
     expect(seen.map((answer) => !answer.local && answer.reason)).toEqual(["not-ready", "unavailable", "unruled"]);
   });
 
-  it("runs again after a local answer only when the copy is marked stalled", async () => {
+  it("runs again after a local answer only when that is outdated", async () => {
     const driven = drivenSource();
     const seen = [];
     watchCopy(driven.source, (answer) => seen.push(answer));
