@@ -143,6 +143,18 @@ describe("a token refresh", () => {
     expect(cleared.state.asked).toEqual([]);
   });
 
+  it("waits for the end of a token that is good for longer than a timer can wait", async () => {
+    const days = 24 * 3_600_000;
+    const { state, refresh } = connection(async () => issue(`t${state.asked.length}`, Date.now() + 60 * days));
+    refresh.schedule(issue("first", Date.now() + 60 * days));
+    await vi.advanceTimersByTimeAsync(60 * days - 60_001);
+    expect(state.asked).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.sent).toEqual(["t1"]);
+    await vi.advanceTimersByTimeAsync(days);
+    expect(state.asked).toEqual(["first"]);
+  });
+
   it("pauses between refreshes when every token reads as about to expire, and skips one it can't read", async () => {
     const { state, refresh } = connection(async () => issue(`t${state.asked.length}`, Date.now() + 1_000));
     refresh.schedule(issue("first", Date.now() + 1_000));
