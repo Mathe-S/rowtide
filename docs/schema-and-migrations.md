@@ -117,7 +117,7 @@ the replica stays as it was, and is opened again later.
    calls `onReload`; pass it to `startDeviceSync` to ask the person to
    reload. Otherwise the replica tries again after ten minutes.
 
-### Triggers and CHECKs
+### Triggers, CHECKs and generated columns
 
 A replica has everything your migrations make, but the object's rows arrive
 finished: its triggers and CHECKs have been over them.
@@ -134,6 +134,12 @@ finished: its triggers and CHECKs have been over them.
   holds a filler on a device (an empty text or 0, say), and a CHECK over it is
   looked at when a write inserts a row or changes a column the CHECK names.
   Such a write may run on the server only.
+- **Generated columns** (`GENERATED ALWAYS AS`) are worked out by the device's
+  own SQLite; the value the server sends is left out. When one is made of a
+  column that a role isn't sent, it is made of the filler there and differs
+  from the server's. Leave it out of that role's `columns` too. Otherwise the
+  device shows the wrong value, and [a check](./recovery.md#a-replica-that-differs-from-the-server)
+  finds a difference that no snapshot mends.
 - **Foreign keys** aren't enforced on a device, and don't cascade there.
 
 Writes still waiting for the server when a replica stops this way settle

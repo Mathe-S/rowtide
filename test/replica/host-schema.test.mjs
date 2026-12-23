@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CopyStore, CopyWrites } from "../../src/browser/index.ts";
-import { createCopyRunner } from "../../src/core/index.ts";
+import { Checksum, createCopyRunner } from "../../src/core/index.ts";
 import { diskFiles } from "../support/copies.mjs";
 import { loadSqlite } from "../support/todo-list.mjs";
 
-// What a host's migrations may have besides plain tables: triggers and CHECKs. The rows sent are what the object's own SQLite holds.
+// What a host's migrations may have besides plain tables: triggers, CHECKs and columns
+// worked out from others. The rows sent are what the object's own SQLite holds.
 
 const CONFIG = { location: { poolName: "test", root: "/lists/", suffix: ".db" }, unusedMs: 1000, loadSqlite };
 
@@ -111,5 +112,37 @@ describe("a CHECK", () => {
     expect(run("w1", "UPDATE notes SET title = ''")).toMatchObject({ local: false, reason: "unavailable" });
     expect(run("w2", "UPDATE notes SET title = 'salt'")).toMatchObject({ local: true });
     expect([refuse("w2"), held("notes")]).toEqual(["applied", [["n", "tea", ""]]]);
+  });
+});
+
+describe("a generated column", () => {
+  const NOTES = ["CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, slug TEXT GENERATED ALWAYS AS (lower(title)) STORED, size INTEGER AS (length(title)))"];
+  const COLUMNS = ["id", "title", "slug", "size"];
+
+  it("is worked out here, for the object's rows and for a write's", async () => {
+    await opened(NOTES, [rows("notes", COLUMNS, ["n", "Tea", "tea", 3])]);
+    expect(held("notes")).toEqual([["n", "Tea", "tea", 3]]);
+    run("w", "UPDATE notes SET title = 'Salt'");
+    // The object's row is the one here, so nothing is undone.
+    expect(writes.drain(runner, [delta(1, [change("notes", COLUMNS, ["n", "Salt", "salt", 4])], ["w"])])).toMatchObject({ status: "applied", inPlace: true });
+    expect(held("notes")).toEqual([["n", "Salt", "salt", 4]]);
+    const sum = new Checksum();
+    sum.add("n", ["n", "Salt", "salt", 4]);
+    expect(copy.check({ t: "check", version: 2, tables: [{ table: "notes", columns: COLUMNS, ...sum.value }] })).toEqual({ version: 2, mismatches: [] });
+  });
+
+  it("comes from a filler where the role isn't sent what it is made of", async () => {
+    await opened(NOTES, [rows("notes", ["id", "slug"], ["n", "tea"])]);
+    // docs/schema-and-migrations.md says so.
+    expect(held("notes")).toEqual([["n", "", "", 0]]);
+  });
+
+  it("or an expression may be unique, though the role isn't sent what it is made of", async () => {
+    const index = "CREATE UNIQUE INDEX notes_by_slug ON notes (slug)";
+    await opened([...NOTES, index, "CREATE TABLE tags (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)", "CREATE UNIQUE INDEX tags_by_name ON tags (lower(name))"], [
+      rows("notes", ["id"], ["a"], ["b"]),
+      rows("tags", ["id"], ["a"], ["b"]),
+    ]);
+    for (const table of ["notes", "tags"]) expect(copy.db.selectValues(`SELECT id FROM ${table} ORDER BY id`)).toEqual(["a", "b"]);
   });
 });
