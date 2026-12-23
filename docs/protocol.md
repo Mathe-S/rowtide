@@ -41,7 +41,7 @@ the rules below rely on.
 | Message | Fields | Meaning |
 | --- | --- | --- |
 | `sync` | `protocol`, `schema`, `version`, `n`, `life`, `scopes?` | Start, or resume from `version` (null: no replica). `schema` is the replica's label, `<schema version>:<role>`. `n` rises with every `sync` of a device. `life` is null when the replica never heard one. |
-| `rows` | `table`, `ids` | The rows it lacks after a `visible`, 5,000 IDs at most. |
+| `rows` | `table`, `ids` | The rows it lacks after a `visible`, 5,000 IDs at most, each as the object listed it: an ID has no limit of its own. An object of 0.2 refuses one over 1,000 characters. |
 | `check` | | It takes the offer of a `checks`. |
 | `outcome` | `id` | Did my write with this ID run? Sent once the object has answered `sync` in protocol 2. |
 | `follow` | `scope`, `args` | One more [part of the object](#parts-of-an-object). |

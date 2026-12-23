@@ -42,7 +42,7 @@ describe("a device's messages", () => {
         expect(Number.isSafeInteger(read.protocol) && (read.version === null || Number.isSafeInteger(read.version)), `seed ${seed}`).toBe(true);
       } else {
         expect(Object.keys(read)).toEqual(["t", "table", "ids"]);
-        expect(read.ids.length > 0 && read.ids.length <= MAX_SYNC_ROW_IDS && read.ids.every((id) => id.length <= 1_000), `seed ${seed}`).toBe(true);
+        expect(read.ids.length > 0 && read.ids.length <= MAX_SYNC_ROW_IDS && read.ids.every((id) => typeof id === "string"), `seed ${seed}`).toBe(true);
       }
     }
     expect(refused).toBeGreaterThan(RUNS / 4);

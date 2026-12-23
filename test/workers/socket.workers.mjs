@@ -1013,6 +1013,15 @@ describe("a numbered sync", () => {
     const again = await drain(reader);
     expect(again.length).toBeGreaterThan(0);
     expect(again.every((message) => message.n === 9)).toBe(true);
+  it("bring every row a list named, however long its ID", async () => {
+    const id = "x".repeat(1_001);
+    await mutate("cards.add", { id: "short", body: "x", owner: READER });
+    await object.inObject((state) => state.storage.sql.exec("UPDATE cards SET id = ? WHERE id = 'short'", id));
+    const reader = await synced(READER, "reader");
+    reader.send({ t: "rows", table: "cards", ids: [id] });
+    expect((await reader.next("delta")).tables[0].upsert.ids).toEqual([id]);
+  });
+
     // A new role's snapshot too.
     await object.setMember(READER, "editor");
     await mutate("cards.add", { id: "d", body: "car", owner: READER });
