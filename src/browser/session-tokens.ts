@@ -80,6 +80,9 @@ export class TokenSource {
   }
 }
 
+/** The longest `setTimeout` can wait, about 24.8 days: with more it runs at once. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
 export type TokenRefreshHost = {
   expiryOf: (token: string) => number | null;
   /** A token that expires later than `token`, or null when signed out. Rejects while no one can answer. */
@@ -110,9 +113,12 @@ export class TokenRefresh {
     const host = this.#host;
     const expiresAt = host.expiryOf(token);
     if (expiresAt === null) return;
+    const wait = Math.max(atLeastMs, expiresAt - Date.now() - host.beforeExpiryMs);
     this.#timer = setTimeout(
       async () => {
         this.#timer = null;
+        // Woken before its time: the rest is still to wait.
+        if (wait > MAX_TIMEOUT_MS) return this.schedule(token);
         let fresh: string | null;
         try {
           fresh = await host.newer(token);
@@ -128,7 +134,7 @@ export class TokenRefresh {
         host.send(fresh);
         this.schedule(fresh, host.atLeastAfterMs);
       },
-      Math.max(atLeastMs, expiresAt - Date.now() - host.beforeExpiryMs),
+      Math.min(wait, MAX_TIMEOUT_MS),
     );
   }
 

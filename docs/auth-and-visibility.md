@@ -334,7 +334,7 @@ socket's token goes to that host.
 - `TokenRefresh` sends a socket a fresh token (`auth`)
   `refreshBeforeExpiryMs` before expiry. When no tab answers, it asks again
   after `refreshAtLeastAfterMs`. When `expiryOf` returns null, no refresh is
-  scheduled.
+  scheduled. A token may be good for months.
 - A null token means signed out, and deletes the person's replicas. When
   `getToken` fails for another reason, such as the network, throw instead.
 - The close codes are yours, in `LinkWire.close`. `tokenExpired` reconnects
