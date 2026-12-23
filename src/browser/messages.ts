@@ -1,6 +1,6 @@
 import type { ReplicaMigrations, ReplicaObject, Json, NotLocalReason, RowsRead, SyncErrorCode, WireError, WriteOutcome } from "../core/index.js";
 import type { CheckMismatch } from "./replica.js";
-import type { ChangedRows, ReplicaPoint } from "./row-changes.js";
+import type { ChangedRows, ReplicaPoint, TableRows } from "./row-changes.js";
 import type { LateOutcome } from "./saved-writes.js";
 
 /** Where a replica lives: `saved` in the private file system (or memory where refused), `memory` never saved. */
@@ -116,6 +116,12 @@ export type ScopeState = { ready: boolean; refused: SyncErrorCode | null };
 /** The holder's `query` operation: one client query over one open replica, as the person. */
 export type ReplicaQueryArgs<Caller> = { id: number; method: string; args: Json; caller: Caller | null };
 
+/** The tables a page reads whole: for each, the point its rows stand at (null for none yet) and the parts (`scopeKey`) it is about, of a table sent in parts. */
+export type RowsAsked = { [table: string]: { since: ReplicaPoint | null; needs: string[] } };
+
+/** The rows of each table asked for, all at one version, or why it isn't given. */
+export type RowsAnswer = { local: true; version: number; point: ReplicaPoint; tables: { [table: string]: TableRows | { reason: NotLocalReason } } } | { local: false; reason: NotLocalReason };
+
 /** The hub's state, as each tab sees it. */
 export type HubState = {
   /** A holder is attached: replicas can open. */
@@ -159,6 +165,8 @@ export type TabMessage =
   | { t: "call"; id: number; op: "inspect"; object: ReplicaObject }
   /** Runs a client query over the replica as the hub's token's person; answered with a `ReplicaAnswer`. */
   | { t: "call"; id: number; op: "query"; object: ReplicaObject; method: string; args: Json }
+  /** Reads whole tables of the replica, or what changed in them; answered with a `RowsAnswer`. */
+  | { t: "call"; id: number; op: "rows"; object: ReplicaObject; tables: RowsAsked }
   /** Runs an instant write in the replica and sends it to the object; answered with a `WriteAnswer`, then `settled` once the object decided. */
   | { t: "call"; id: number; op: "write"; object: ReplicaObject; write: TabWrite }
   /** The object's waiting writes, oldest first; answered with `WaitingWrite[]`. */
@@ -258,6 +266,8 @@ export type ReplicaInspection = {
   scopes: string[];
   /** Rows per table. */
   tables: Record<string, number>;
+  /** The size of its file, or of its memory; missing from a holder of an older build. */
+  bytes?: number;
   /** Instant writes whose effects the replica shows (its undo log), oldest first. */
   writes: string[];
   /** The hub's side: its socket for this object, the holder that opened the replica, and the pending writes it keeps. */
@@ -277,6 +287,13 @@ export type LinkCounters = {
   mismatches: number;
 };
 
+/**
+ * The last time the replica became current after it wasn't: when (`at`, ms
+ * since the epoch), how long it had been connecting and catching up, and
+ * whether a whole snapshot came or only what had changed.
+ */
+export type CaughtUp = { at: number; ms: number; by: "changes" | "snapshot" };
+
 export type LinkInspection = {
   /** Sockets the hub opened for this object so far; the same number before and after a hand-over means the socket stayed. */
   sockets: number;
@@ -289,4 +306,6 @@ export type LinkInspection = {
   lost: boolean;
   /** What happened to the replica since the hub started; missing from an older hub. */
   counters?: LinkCounters;
+  /** Null until it has; missing from an older hub. */
+  caughtUp?: CaughtUp | null;
 };

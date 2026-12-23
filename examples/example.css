@@ -55,6 +55,7 @@ input,
 select,
 button {
   font: inherit;
+  box-sizing: border-box;
   padding: 0.45rem 0.7rem;
   border-radius: 0.4rem;
   border: 1px solid color-mix(in srgb, CanvasText 35%, Canvas);

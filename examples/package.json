@@ -3,13 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p tsconfig.worker.json && tsc -p tsconfig.browser.json",
+    "typecheck": "tsc -p tsconfig.worker.json && tsc -p tsconfig.browser.json && vue-tsc -p tsconfig.vue.json",
     "build:notes": "vite build notes",
     "build:workspace": "vite build workspace",
+    "build:shelf": "vite build shelf",
     "build:demo": "vite build demo",
-    "build": "pnpm build:notes && pnpm build:workspace && pnpm build:demo",
+    "build": "pnpm build:notes && pnpm build:workspace && pnpm build:shelf && pnpm build:demo",
     "dev:notes": "pnpm build:notes && wrangler dev --config notes/wrangler.jsonc --port 8801",
     "dev:workspace": "pnpm build:workspace && wrangler dev --config workspace/wrangler.jsonc --port 8802",
+    "dev:shelf": "pnpm build:shelf && wrangler dev --config shelf/wrangler.jsonc --port 8804",
     "dev:demo": "pnpm build:demo && wrangler dev --config demo/wrangler.jsonc --port 8803 --var TOKEN_SECRET:local-demo-secret",
     "deploy:demo": "pnpm build:demo && wrangler deploy --config demo/wrangler.jsonc --domain demo.rowtide.dev",
     "verify": "node verify/run.mjs"
@@ -17,17 +19,22 @@
   "dependencies": {
     "@rowtide/sync": "file:./rowtide-sync-0.3.0-alpha.0.tgz",
     "@sqlite.org/sqlite-wasm": "3.54.1-build1",
+    "@tanstack/db": "1.0.0-rc.1.10",
+    "@tanstack/vue-db": "1.0.0-rc.1.10",
     "drizzle-orm": "0.45.3",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "vue": "3.5.48"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261110.1",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-vue": "6.1.2",
     "playwright": "1.64.1",
     "typescript": "5.9.3",
     "vite": "8.3.7",
+    "vue-tsc": "3.4.4",
     "wrangler": "4.160.0"
   },
   "pnpm": {

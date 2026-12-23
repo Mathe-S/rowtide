@@ -1,12 +1,13 @@
-import { scopeKey, type ReplicaObject, type Json, type ScopeRef, type SyncErrorCode, type WireError, type WriteOutcome } from "../core/index.js";
-import { watchReplica } from "./replica-watch.js";
+import { scopeKey, type ReplicaObject, type Json, type NotLocalReason, type ScopeRef, type SyncErrorCode, type WireError, type WriteOutcome } from "../core/index.js";
+import { watchReplica, type WatchSource } from "./replica-watch.js";
+import { feedRows, type FedRows, type RowsFeed } from "./rows-feed.js";
 import { objectKeyOf } from "./endpoints.js";
 import type { CheckResult } from "./replica.js";
-import type { ChangedRows } from "./row-changes.js";
+import type { ChangedRows, TableRows } from "./row-changes.js";
 import { HandOver, handOverChannel } from "./hand-over.js";
 import { afterFirstPaint, holdReplicas, type Hold } from "./holder-tab.js";
 import type { LinkSocket, SocketHandlers } from "./link-wire.js";
-import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, ScopeState, TabMessage, TabWrite, WaitingWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
+import type { ReplicaAnswer, ReplicaInspection, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, RowsAnswer, ScopeState, TabMessage, TabWrite, WaitingWrite, WriteAnswer, WriteNotLocalReason } from "./messages.js";
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
 
@@ -178,6 +179,8 @@ export type ReplicaHandle = {
   query(method: string, args: Json): Promise<ReplicaAnswer>;
   /** Runs the query, then again when a table it read changes; stops when the returned function is called. */
   watch(method: string, args: Json, listener: (answer: ReplicaAnswer) => void): () => void;
+  /** Gives whole tables of the replica, then what changes in them, for a store of the page's own (`RowsFeed`). */
+  feedRows(listener: (rows: FedRows) => void): RowsFeed;
   /**
    * Uses a part of the object's rows, of the tables it sends in parts: the
    * replica fetches it unless it holds it already. Queries that need it are
@@ -221,8 +224,36 @@ export type ReplicaHandle = {
   close(): void;
 };
 
+/**
+ * A query this tab keeps current (`watch`). `runs` of how many `changes` to
+ * the replica since it began: the others didn't matter to it. `reason`: why
+ * it wasn't answered here the last time.
+ */
+export type WatchedQuery = { method: string; args: Json; runs: number; changes: number; ms: number | null; tables: string[]; reason: NotLocalReason | null };
+
+/** A replica this tab has open, for diagnostics. */
+export type OpenReplica = {
+  readonly key: string;
+  readonly status: ReplicaStatus;
+  /** The parts this tab uses, with what became of each. */
+  readonly uses: readonly ({ key: string } & ScopeState)[];
+  readonly queries: readonly WatchedQuery[];
+  /** Changes this tab heard of. */
+  readonly changes: number;
+  /** What the hub and the holder know of it. */
+  inspect(): Promise<ReplicaInspection>;
+  waiting(): Promise<readonly WaitingWrite[]>;
+  /** Every row of one table, or why this page can't have it. */
+  rows(table: string): Promise<TableRows | { reason: NotLocalReason }>;
+};
+
+/** What this tab has open and who it shares it with, for diagnostics (`@rowtide/sync/inspector`). `tabs`: this person's on the hub, or null when the hub doesn't say. */
+export type TabInspection = { tabs: number | null; sharedWorker: boolean; replicas: OpenReplica[] };
+
 export type DeviceSync = {
   readonly state: DeviceSyncState;
+  /** What this tab has open now. */
+  inspect(): TabInspection;
   subscribe(listener: (state: DeviceSyncState) => void): () => void;
   open(object: DeviceObjectSpec): ReplicaHandle;
   /** Deletes the person's replicas on this device, then stops. */
@@ -267,6 +298,9 @@ type Entry = {
   uses: Map<string, number>;
   usesTold: string;
   scopeListeners: Set<() => void>;
+  /** The queries this tab watches, each with the changes there had been when it began. */
+  queries: Map<Omit<WatchedQuery, "changes">, number>;
+  changes: number;
 };
 
 /** A live client's channel on the hub (`liveSocket`): `resolve` until it opens or is refused. */
@@ -275,10 +309,11 @@ type LiveChannel = { handlers: SocketHandlers; open: boolean; resolve: ((socket:
 type Made = { key: string; write: MadeWrite; resolve(outcome: WriteOutcome): void };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type Asked = DistributiveOmit<Extract<TabMessage, { t: "call" }>, "t" | "id">;
 
 const WAITING: ReplicaStatus = { phase: "waiting", version: null };
 /** What a read of a stalled replica answers: the object's turn. */
-const STALLED: ReplicaAnswer = { local: false, reason: "unavailable" };
+const STALLED: { local: false; reason: NotLocalReason } = { local: false, reason: "unavailable" };
 const NO_INSTANT: readonly string[] = [];
 const RELEASE_ANSWER_MS = 2_000;
 /** Without a shared worker, how long a live socket waits to see whether this tab becomes the one running the hub. */
@@ -289,6 +324,8 @@ const HUB_RESTART_WAIT_MS = 1_000;
 
 /** The tab's person has no session any more: it doesn't introduce itself to a new hub. */
 const endedForGood = (state: HubState | null) => state?.ended === "signed-out" || state?.ended === "replaced";
+
+const scopeStateOf = ({ scopes }: Entry, key: string): ScopeState => ({ ready: scopes.held.has(key), refused: scopes.refused.get(key) ?? null });
 
 class TabSync implements DeviceSync {
   readonly #options: DeviceSyncOptions;
@@ -368,6 +405,8 @@ class TabSync implements DeviceSync {
         uses: new Map(),
         usesTold: "",
         scopeListeners: new Set(),
+        queries: new Map(),
+        changes: 0,
       };
       this.#entries.set(key, entry);
       this.#send({ t: "open", object: spec });
@@ -401,32 +440,9 @@ class TabSync implements DeviceSync {
       },
       inspect: () => this.#call<ReplicaInspection>({ op: "inspect", object: { kind: spec.kind, name: spec.name } }),
       query: (method, args) => this.#query(held, method, args),
-      watch: (method, args, listener) =>
-        watchReplica(
-          {
-            run: () => this.#query(held, method, args),
-            onChange: (onTables) => {
-              const changed = (change: ReplicaChange) => onTables(change.tables, change.changedRows);
-              held.changeListeners.add(changed);
-              return () => held.changeListeners.delete(changed);
-            },
-            onStatus: (onStatus) => {
-              const statusChanged = (status: ReplicaStatus) => onStatus(status.phase === "stalled");
-              const stateChanged = () => onStatus(false);
-              held.statusListeners.add(statusChanged);
-              this.#stateListeners.add(stateChanged);
-              // A local answer may have read the part that went.
-              const scopesChanged = () => onStatus(true);
-              held.scopeListeners.add(scopesChanged);
-              return () => {
-                held.scopeListeners.delete(scopesChanged);
-                held.statusListeners.delete(statusChanged);
-                this.#stateListeners.delete(stateChanged);
-              };
-            },
-          },
-          listener,
-        ),
+      watch: (method, args, listener) => this.#watch(held, method, args, listener),
+      feedRows: (listener) =>
+        feedRows({ read: (tables) => this.#read<RowsAnswer>(held, { op: "rows", object: { kind: spec.kind, name: spec.name }, tables }), ...this.#signals(held) }, listener),
       holdScope: (ref) => this.#holdScope(held, ref),
       write: (method, args) => this.#write(held, method, args),
       pendingWrites: () => this.#call<WaitingWrite[]>({ op: "waiting", object: { kind: spec.kind, name: spec.name } }).catch(() => []),
@@ -444,12 +460,80 @@ class TabSync implements DeviceSync {
     };
   }
 
+  /** `watchReplica`, with a count of its runs. */
+  #watch(entry: Entry, method: string, args: Json, listener: (answer: ReplicaAnswer) => void): () => void {
+    const query: Omit<WatchedQuery, "changes"> = { method, args, runs: 0, ms: null, tables: [], reason: null };
+    entry.queries.set(query, entry.changes);
+    const run = async () => {
+      const started = performance.now();
+      const answer = await this.#query(entry, method, args);
+      // Asked before the replica was open, nothing ran.
+      if (answer.local || answer.reason !== "not-ready") {
+        query.runs++;
+        query.ms = performance.now() - started;
+      }
+      query.tables = answer.local ? answer.tables : [];
+      query.reason = answer.local ? null : answer.reason;
+      return answer;
+    };
+    const stop = watchReplica({ run, ...this.#signals(entry) }, listener);
+    return () => {
+      entry.queries.delete(query);
+      stop();
+    };
+  }
+
+  inspect(): TabInspection {
+    const replicas = [...this.#entries].map(([key, entry]): OpenReplica => {
+      const object = { kind: entry.spec.kind, name: entry.spec.name };
+      return {
+        key,
+        status: entry.status,
+        uses: [...entry.uses.keys()].map((part) => ({ key: part, ...scopeStateOf(entry, part) })),
+        queries: [...entry.queries].map(([query, since]) => ({ ...query, changes: entry.changes - since })),
+        changes: entry.changes,
+        inspect: () => this.#call<ReplicaInspection>({ op: "inspect", object }),
+        waiting: () => this.#call<WaitingWrite[]>({ op: "waiting", object }),
+        rows: async (table) => {
+          // Of a table sent in parts, those of every part there is.
+          const read = (needs: string[]) => this.#read<RowsAnswer>(entry, { op: "rows", object, tables: { [table]: { since: null, needs } } });
+          const rowsIn = (answer: RowsAnswer) => (answer.local ? (answer.tables[table] ?? { reason: "unavailable" as const }) : answer);
+          const rows = rowsIn(await read([]));
+          return "reason" in rows && rows.reason === "unscoped" && entry.scopes.held.size ? rowsIn(await read([...entry.scopes.held])) : rows;
+        },
+      };
+    });
+    return { tabs: this.#hubState?.tabs ?? null, sharedWorker: this.#shared, replicas };
+  }
+
+  /** What tells a reader that the replica may answer otherwise now. */
+  #signals(entry: Entry): Pick<WatchSource, "onChange" | "onStatus"> {
+    return {
+      onChange: (onTables) => {
+        const changed = (change: ReplicaChange) => onTables(change.tables, change.changedRows);
+        entry.changeListeners.add(changed);
+        return () => entry.changeListeners.delete(changed);
+      },
+      onStatus: (onStatus) => {
+        const statusChanged = (status: ReplicaStatus) => onStatus(status.phase === "stalled");
+        const stateChanged = () => onStatus(false);
+        entry.statusListeners.add(statusChanged);
+        this.#stateListeners.add(stateChanged);
+        // A local answer may have read the part that went.
+        const scopesChanged = () => onStatus(true);
+        entry.scopeListeners.add(scopesChanged);
+        return () => {
+          entry.scopeListeners.delete(scopesChanged);
+          entry.statusListeners.delete(statusChanged);
+          this.#stateListeners.delete(stateChanged);
+        };
+      },
+    };
+  }
+
   #holdScope(entry: Entry, ref: ScopeRef): ScopeHandle {
     const key = scopeKey(ref);
-    const read = (): ScopeState => {
-      const refused = entry.scopes.refused.get(key) ?? null;
-      return { ready: entry.scopes.held.has(key), refused };
-    };
+    const read = () => scopeStateOf(entry, key);
     let state = read();
     entry.uses.set(key, (entry.uses.get(key) ?? 0) + 1);
     this.#tellUses(entry);
@@ -870,6 +954,7 @@ class TabSync implements DeviceSync {
       case "changed": {
         const entry = this.#entries.get(message.object);
         const { tables, version, notice, changedRows } = message;
+        if (entry) entry.changes++;
         const change: ReplicaChange = { tables, version, ...(notice ? { notice } : {}), ...(changedRows ? { changedRows } : {}) };
         for (const listener of [...(entry?.changeListeners ?? [])]) listener(change);
         return;
@@ -955,18 +1040,23 @@ class TabSync implements DeviceSync {
   }
 
   /** A query over the entry's replica; not ready without a holder or a snapshot, unavailable when the hub fails. */
-  async #query(entry: Entry, method: string, args: Json): Promise<ReplicaAnswer> {
+  #query(entry: Entry, method: string, args: Json): Promise<ReplicaAnswer> {
+    return this.#read<ReplicaAnswer>(entry, { op: "query", object: { kind: entry.spec.kind, name: entry.spec.name }, method, args });
+  }
+
+  /** Asks the replica, when it can answer. */
+  async #read<T>(entry: Entry, request: Extract<Asked, { op: "query" | "rows" }>): Promise<T | typeof STALLED> {
     if (this.#state.status !== "ready" || entry.status.version === null || this.#entries.get(objectKeyOf(entry.spec)) !== entry)
       return { local: false, reason: "not-ready" };
     if (entry.status.phase === "stalled") return STALLED;
     // A query the frozen holder never answers ends when the replica is marked stalled, so the read can go to the object.
     let stalled = () => {};
-    const whenStalled = new Promise<ReplicaAnswer>((resolve) => {
+    const whenStalled = new Promise<typeof STALLED>((resolve) => {
       stalled = () => resolve(STALLED);
       entry.stallWaiters.add(stalled);
     });
     try {
-      return await Promise.race([this.#call<ReplicaAnswer>({ op: "query", object: { kind: entry.spec.kind, name: entry.spec.name }, method, args }), whenStalled]);
+      return await Promise.race([this.#call<T>(request), whenStalled]);
     } catch {
       return { local: false, reason: "unavailable" };
     } finally {
@@ -997,7 +1087,7 @@ class TabSync implements DeviceSync {
     return { local: true, id: write.id, value: answer.value, settled };
   }
 
-  #call<T>(request: DistributiveOmit<Extract<TabMessage, { t: "call" }>, "t" | "id">): Promise<T> {
+  #call<T>(request: Asked): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const id = this.#nextCall++;
       this.#calls.set(id, { resolve: resolve as (value: unknown) => void, reject });

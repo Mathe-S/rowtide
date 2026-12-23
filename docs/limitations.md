@@ -120,6 +120,15 @@ methods must be right then, or refuse
 
 [The kit's own page](./kit.md#limits) says more of each.
 
+## TanStack DB
+
+- It is a release candidate, and its API may still change. [The adapter](./tanstack-db.md)
+  is tested with 1.0.0-rc.1.10.
+- A collection keeps every row the replica holds of its table in memory, and is for
+  reading only.
+- It sorts text differently from SQLite
+  ([how](./tanstack-db.md#where-it-differs-from-sqlite)).
+
 ## Authorization is yours
 
 Rowtide filters what leaves the server by the role your server derives. It

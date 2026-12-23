@@ -100,6 +100,12 @@ export type ReplicaRunner<Caller> = {
   instant: readonly string[];
   /** Runs an instant mutation over the replica, in whatever transaction the caller opened; it never commits or rolls back itself. */
   write(storage: ReplicaStorage, input: ReplicaWriteInput<Caller>): ReplicaWriteResult;
+  /**
+   * Whether a page may read a whole table of the replica (`ReplicaHandle.feedRows`),
+   * and the columns the role is sent, or null for all of them. `needs`: the
+   * parts it was asked for, of a table sent in parts.
+   */
+  table?(input: { role: string; table: string; needs: readonly string[]; scopes?: ReadonlySet<string> }): { local: true; columns: readonly string[] | null } | { local: false; reason: NotLocalReason };
   /** The parts (`scopeKey`) a query or instant write says it needs. */
   needs?(method: string, args: Json): string[];
   /** `ReplicaMethods.migrateWrite`. */

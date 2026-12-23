@@ -1,13 +1,14 @@
-import { CATCH_UP_WINDOW_MS, MAX_SCOPE_SIZE, MAX_SCOPES, scopeKey, scopeOf, SYNC_PROTOCOL, type Json, type SyncErrorCode } from "../core/index.js";
+import { CATCH_UP_WINDOW_MS, MAX_SCOPE_SIZE, MAX_SCOPES, scopeKey, scopeOf, SYNC_PROTOCOL, type Json, type NotLocalReason, type SyncErrorCode } from "../core/index.js";
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
 import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./replica.js";
 import type { ChangedRows } from "./row-changes.js";
-import type { ReplicaState, DrainArgs, ForgetArgs, HolderDrainResult, HolderWriteResult, OpenArgs, OpenedReplica, RememberArgs, SnapshotOutcome, UseScopesArgs, WriteArgs } from "./holder.js";
+import type { ReplicaState, DrainArgs, ForgetArgs, HolderDrainResult, HolderWriteResult, OpenArgs, OpenedReplica, RememberArgs, RowsArgs, SnapshotOutcome, UseScopesArgs, WriteArgs } from "./holder.js";
 import type { ReplicaInboxItem, DrainResult, WriteSettled } from "./instant-writes.js";
 import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
 import type {
+  CaughtUp,
   ReplicaAnswer,
   ReplicaInspection,
   ReplicaMode,
@@ -19,12 +20,14 @@ import type {
   HubMessage,
   LinkCounters,
   MadeWrite,
+  RowsAnswer,
+  RowsAsked,
   TabWrite,
   WaitingWrite,
   WriteAnswer,
 } from "./messages.js";
 import { replicaWrite, type PendingWrite, type PendingWrites } from "./pending-writes.js";
-import { HOLDER_GONE } from "./rpc.js";
+import { HOLDER_GONE, type RpcClient } from "./rpc.js";
 import { sizeOfWrite, type LateOutcome } from "./saved-writes.js";
 import { TokenRefresh } from "./session-tokens.js";
 
@@ -230,6 +233,9 @@ export class ObjectLink<Caller> {
   /** Instant writes waiting for the object (`link-writes.ts`). */
   readonly #writes: LinkWrites<Caller>;
   readonly #counters: LinkCounters = { syncs: 0, outOfStep: 0, snapshots: 0, resets: 0, failures: 0, checks: 0, mismatches: 0 };
+  /** When the catch-up that is under way began, and the snapshots there had been. */
+  #behindSince: { at: number; snapshots: number } | null = null;
+  #caughtUp: CaughtUp | null = null;
   /** The number of the `sync` after which the object offered to compare the replica, or null. */
   #checkOffered: number | null = null;
   /** Every row the replica asked for had come after the last messages. */
@@ -901,11 +907,12 @@ export class ObjectLink<Caller> {
       pending: this.pending.ids(),
       lost: this.#writes.lost,
       counters: { ...this.#counters },
+      caughtUp: this.#caughtUp,
     };
     const holder = this.#host.holder();
     const replica = this.#replica;
     if (!holder || !replica || replica.generation !== holder.generation) return { label: null, version: null, savedVersion: null, scopes: [], tables: {}, writes: [], link };
-    const state = await holder.call<ReplicaState & { tables: Record<string, number>; writes: string[] }>("inspect", { id: replica.id });
+    const state = await holder.call<ReplicaState & { tables: Record<string, number>; bytes?: number; writes: string[] }>("inspect", { id: replica.id });
     return { ...state, link };
   }
 
@@ -916,7 +923,16 @@ export class ObjectLink<Caller> {
    * wait in the link's queue: the holder runs it at once, over the rows as
    * they are, and says which version they show.
    */
-  async query(method: string, args: Json, caller: Caller | null): Promise<ReplicaAnswer> {
+  query(method: string, args: Json, caller: Caller | null): Promise<ReplicaAnswer> {
+    return this.#ask(caller, (holder, id) => holder.call<ReplicaAnswer>("query", { id, method, args, caller } satisfies ReplicaQueryArgs<Caller>));
+  }
+
+  /** Reads whole tables of the replica, or what changed in them, whenever a query could. */
+  rows(tables: RowsAsked, caller: Caller | null): Promise<RowsAnswer> {
+    return this.#ask(caller, (holder, id) => holder.call<RowsAnswer>("rows", { id, tables } satisfies RowsArgs));
+  }
+
+  async #ask<T>(caller: Caller | null, run: (holder: Pick<RpcClient, "call">, id: number) => Promise<T>): Promise<T | { local: false; reason: NotLocalReason }> {
     const holder = this.#host.holder();
     const replica = this.#replica;
     if (!caller || !holder || !replica || replica.generation !== holder.generation || this.#stopped || this.#closed) return { local: false, reason: "not-ready" };
@@ -924,7 +940,7 @@ export class ObjectLink<Caller> {
     if (this.#handedOff) return { local: false, reason: "unavailable" };
     try {
       // Watched as the queue's turns are: an idle replica's holder may have frozen with no turn to tell.
-      return await this.#watched(() => holder.call<ReplicaAnswer>("query", { id: replica.id, method, args, caller } satisfies ReplicaQueryArgs<Caller>));
+      return await this.#watched(() => run(holder, replica.id));
     } catch (error) {
       if (this.#host.holder() !== holder || isHolderGone(error) || (error instanceof Error && error.name === "ReplicaGoneError"))
         return { local: false, reason: "not-ready" };
@@ -1674,6 +1690,7 @@ export class ObjectLink<Caller> {
   #changed(tables: string[], version: number | null, phase: ReplicaPhase, notice: string[] | undefined, heldAtVersion = true, changedRows?: ChangedRows, readable = false) {
     const before = this.#status;
     const wasHandedOff = this.#handedOff;
+    this.#timeCatchUp(phase);
     this.#status = { phase, version };
     this.#watchBehind();
     // With nothing changed, a tab whose query found the replica waiting for rows hears that it can ask again.
@@ -1990,8 +2007,19 @@ export class ObjectLink<Caller> {
     this.#host.notify({ t: "problem", object: this.key, message });
   }
 
+  /** Notes how long the replica took to become current, for diagnostics. */
+  #timeCatchUp(phase: ReplicaPhase) {
+    if (phase === "connecting" || phase === "catching-up") this.#behindSince ??= { at: Date.now(), snapshots: this.#counters.snapshots };
+    else {
+      if (phase === "current" && this.#behindSince)
+        this.#caughtUp = { at: Date.now(), ms: Date.now() - this.#behindSince.at, by: this.#counters.snapshots > this.#behindSince.snapshots ? "snapshot" : "changes" };
+      this.#behindSince = null;
+    }
+  }
+
   #setPhase(phase: ReplicaPhase) {
     if (this.#status.phase === phase) return;
+    this.#timeCatchUp(phase);
     this.#status = { ...this.#status, phase };
     this.#watchBehind();
     if (!this.#handedOff) this.#host.notify({ t: "status", object: this.key, status: this.#status });

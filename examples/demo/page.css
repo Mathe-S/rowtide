@@ -410,6 +410,10 @@ input::placeholder {
   color: var(--quiet);
   font-size: 0.8125rem;
 }
+/* The inspector lies over the foot of the page: what is under it can still be scrolled to. */
+body:has(> rowtide-inspector) {
+  padding-bottom: min(21rem, 62dvh);
+}
 .status {
   display: flex;
   flex-wrap: wrap;

@@ -598,6 +598,7 @@ stopped, also when the person is given access afterwards. Call
 | `defineSync`, `visibility`, `drizzleSql` | Rules over Drizzle tables, for a `SocketSync` in an object of yours. |
 | `trackedStorage`, `rowsRead`, `tablesIn` | Which tables and rows each statement read and wrote, also told ahead of it. |
 | `deviceRunner(definition)` | A `ReplicaRunner`, for `deviceCode` in a worker of yours. `objectSpec` makes what `DeviceSync.open` takes, and `replicaVerdict` says whether a role may trust its replica over some tables. |
+| `rowsOf(table)` | A Drizzle table for a [TanStack DB collection](./tanstack-db.md). |
 | `migrate(sql, migrations)` | Runs the migrations that haven't run, and answers which did. |
 | `rulesProblem`, `ruleTexts` | The [rule check](#when-you-change-a-rule), for an object of yours or a test. |
 | `schemaProblem` | What the schema has and no migration made, for the same. |
@@ -626,4 +627,6 @@ stopped, also when the person is given access afterwards. Call
   couldn't start, or a tab without `SharedWorker` that doesn't hold the replicas.
   `useQuery` asks the server there, and again after the page's own writes and when
   the tab is looked at again.
-- **React** is the only library with hooks.
+- **React** is the only library with hooks. For another, start sync with `startSync`
+  and read through [TanStack DB](./tanstack-db.md), as the
+  [shelf example](../examples/shelf/replica.ts) does in Vue.

@@ -20,6 +20,7 @@ const paths = {
   more: <path d="M3.5 8h.01M8 8h.01M12.5 8h.01" strokeWidth="2.2" />,
   pen: <path d="M3 13l.6-2.7 7-7a1.3 1.3 0 0 1 1.9 0l.2.2a1.3 1.3 0 0 1 0 1.9l-7 7L3 13Z" />,
   bin: <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5" />,
+  inspect: <path d="M2.5 12.5h11M3 9.5l3-4 2.5 2.5L13 3" />,
   undo: <path d="M5.5 3 2.5 6l3 3M2.5 6H10a3.5 3.5 0 0 1 0 7H7" />,
   keys: <path d="M3 4h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM5 6.7h.01M8 6.7h.01M11 6.7h.01M5.5 9.5h5" />,
   close: <path d="M4 4l8 8M12 4l-8 8" />,

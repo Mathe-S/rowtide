@@ -17,7 +17,7 @@ import { random, World } from "./world.mjs";
  * |-------------|----------------------------------------------------------------------|-----------|
  * | `replica`   | A replica that says it is current holds the rows its person may see, within the parts it holds | whenever nothing is on its way to it |
  * |             | A write that waits shows in the replica                               | every step |
- * | `shown`     | What a tab shows of a watched query is what the replica says, also when a change was told not to matter to it | whenever nothing is on its way to it |
+ * | `shown`     | What a tab shows of a watched query is what the replica says, also when a change was told not to matter to it; and so are its TanStack DB collections and a live join of two | whenever nothing is on its way to it |
  * | `leak`      | No message holds a row, column or removed ID its person may not see, nor a row of a part the device didn't ask for | every message |
  * | `ran-twice`, `told` | A write runs once, or ended refused or expired, and someone was told which | every write |
  * | `schema`    | An object gets no write as another release of the application made it   | every write sent |
@@ -170,7 +170,7 @@ export async function trace(seed, length) {
 export async function simulate({ setup, steps }, { log = null } = {}) {
   const sqlite3 = await loadSqlite();
   const counts = Object.fromEntries(
-    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread", "outages"].map(
+    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread", "fed", "refed", "outages"].map(
       (name) => [name, 0],
     ),
   );

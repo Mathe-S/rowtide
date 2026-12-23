@@ -33,6 +33,16 @@ export type ReplicaPoint = { opening: number; changes: number };
  */
 export type ChangedRows = { point: ReplicaPoint; tables: { [table: string]: { [column: string]: unknown[] } | null } };
 
+/**
+ * A table's rows as they are. `whole`: all there are, so a row it doesn't have
+ * is gone. Otherwise what differs from the rows at the point that was asked
+ * about: `remove` holds the key values, in `key`'s order, of those that aren't
+ * there now.
+ */
+export type TableRows = { whole: boolean; key: string[]; columns: string[]; rows: unknown[][]; remove: unknown[][] };
+
+/** Past this many changes, a reader that comes back reads whole tables again. */
+const REMEMBERED = 200;
 /** Past this many rows of one table, or this much text in them, any of its rows may have changed. */
 const MAX_ROWS = 200;
 const MAX_TEXT = 200_000;
@@ -44,6 +54,7 @@ type Row = unknown[] | null;
 type TableColumns = { key: string[] | null; columns: string[]; virtual: boolean };
 /** `whole`: any of its rows may have changed. */
 type Touched = { key: string[]; columns: string[]; rows: Map<string, { key: unknown[]; before: Row }>; text: number; whole: boolean };
+type Differing = { key: unknown[]; before: Row; now: Row };
 type Sqlite = Pick<Sqlite3Static, "capi" | "wasm">;
 
 /** What SQLite calls, made once: each is a small module to compile. It runs one transaction at a time, so one replica listens at a time. */
@@ -60,6 +71,8 @@ export class RowChanges {
   /** The tables written while it listens, or null. */
   #touched: Map<string, Touched> | null = null;
   #emptied = false;
+  /** The keys of the rows that each of the last changes changed, per table; null: any row of it. A change that isn't here may have changed anything. */
+  readonly #changed = new Map<number, Map<string, unknown[][] | null>>();
 
   constructor(sqlite3: Sqlite, db: Database) {
     this.#sqlite3 = sqlite3;
@@ -115,15 +128,19 @@ export class RowChanges {
     }
     const tables = new Set("tables" in result && Array.isArray(result.tables) ? (result.tables as string[]) : []);
     const rows: ChangedRows["tables"] = {};
+    const keys = new Map<string, unknown[][] | null>();
     for (const [name, table] of touched) {
       const changed = this.#differing(name, table);
       if (changed?.length === 0) continue;
       tables.add(name);
       if (changed) rows[name] = this.#valuesOf(name, table, changed);
+      keys.set(name, changed && changed.map(({ key }) => key));
     }
     if (tables.size === 0) return result;
     this.#changes++;
     if (!hears) return result;
+    this.#changed.set(this.#changes, keys);
+    this.#changed.delete(this.#changes - REMEMBERED);
     for (const name of tables) {
       // Written, or so it says, and the same after it. Nothing is heard of a virtual table.
       const about = this.#tables().get(name);
@@ -132,7 +149,49 @@ export class RowChanges {
     return { ...result, tables: [...tables], changedRows: { point: this.point, tables: rows } };
   }
 
+  /** A table's rows as they are, or what differs in them from the rows at `since`; `only` these columns when given. Null for a table that isn't there or has no key to tell its rows apart by. */
+  read(name: string, since: ReplicaPoint | null, only: readonly string[] | null = null): TableRows | null {
+    const about = this.#tables().get(name);
+    if (!about?.key) return null;
+    const { key } = about;
+    const columns = only ? about.columns.filter((column) => key.includes(column) || only.includes(column)) : about.columns;
+    const changed = this.#keysSince(name, since);
+    const table: TableRows = { whole: changed === null, key, columns, rows: [], remove: [] };
+    const select = `SELECT ${columns.map(quote).join(", ")} FROM ${quote(name)}`;
+    if (!changed) table.rows = this.#db.selectArrays(select);
+    else if (changed.length) this.#each(`${select} WHERE ${sameKey(key)}`, changed, (row, at) => (row ? table.rows.push(row) : table.remove.push(changed[at]!)));
+    return table;
+  }
+
   // ---- Internals ------------------------------------------------------------
+
+  /** The rows of a table that changed after a point, or null when that isn't known. */
+  #keysSince(name: string, since: ReplicaPoint | null): unknown[][] | null {
+    if (since?.opening !== this.#opening || since.changes > this.#changes) return null;
+    const keys = new Map<string, unknown[]>();
+    for (let change = since.changes + 1; change <= this.#changes; change++) {
+      const changed = this.#changed.get(change);
+      const its = changed?.has(name) ? changed.get(name)! : [];
+      if (!changed || !its) return null;
+      for (const key of its) keys.set(key.map(exactly).join(), key);
+    }
+    return [...keys.values()];
+  }
+
+  /** Runs one statement for each list of values, with the row it gives or null. */
+  #each(sql: string, values: readonly unknown[][], took: (row: Row, at: number) => void) {
+    const statement = this.#db.prepare(sql);
+    try {
+      values.forEach((bound, at) => {
+        bindAll(this.#sqlite3, statement, bound);
+        const row = statement.step() ? (statement.get([]) as unknown[]) : null;
+        statement.reset();
+        took(row, at);
+      });
+    } finally {
+      statement.finalize();
+    }
+  }
 
   /** Every table's columns, in SQLite's order: read before the first change, as nothing can be read while a row is written. */
   #tables(): Map<string, TableColumns> {
@@ -213,22 +272,16 @@ export class RowChanges {
   }
 
   /** The rows that differ now, as they were and as they are; null when that isn't known. */
-  #differing(name: string, table: Touched): Row[] | null {
+  #differing(name: string, table: Touched): Differing[] | null {
     if (table.whole) return null;
-    const { key, columns, rows } = table;
-    const differ: Row[] = [];
+    const { key, columns } = table;
+    const rows = [...table.rows.values()];
+    const differ: Differing[] = [];
     try {
-      const statement = this.#db.prepare(`SELECT ${columns.map(quote).join(", ")} FROM ${quote(name)} WHERE ${key.map((column) => `${quote(column)} IS ?`).join(" AND ")}`);
-      try {
-        for (const { key, before } of rows.values()) {
-          bindAll(this.#sqlite3, statement, key);
-          const now = statement.step() ? (statement.get([]) as unknown[]) : null;
-          statement.reset();
-          if (before === null ? now !== null : now === null || before.some((value, at) => exactly(value) !== exactly(now[at]))) differ.push(before, now);
-        }
-      } finally {
-        statement.finalize();
-      }
+      this.#each(`SELECT ${columns.map(quote).join(", ")} FROM ${quote(name)} WHERE ${sameKey(key)}`, rows.map((row) => row.key), (now, at) => {
+        const { key, before } = rows[at]!;
+        if (before === null ? now !== null : now === null || before.some((value, at) => exactly(value) !== exactly(now[at]))) differ.push({ key, before, now });
+      });
     } catch {
       // The transaction is over all the same.
       table.whole = true;
@@ -237,18 +290,20 @@ export class RowChanges {
     return differ;
   }
 
-  #valuesOf(name: string, { columns }: Touched, changed: readonly Row[]): { [column: string]: unknown[] } {
+  #valuesOf(name: string, { columns }: Touched, changed: readonly Differing[]): { [column: string]: unknown[] } {
     const told: { [column: string]: unknown[] } = {};
     for (const column of this.#followed.get(name) ?? []) {
       const at = columns.indexOf(column);
       if (at < 0) continue;
       const values = new Map<string, unknown>();
-      for (const row of changed) if (row) values.set(loosely(row[at]), row[at]);
+      for (const { before, now } of changed) for (const row of [before, now]) if (row) values.set(loosely(row[at]), row[at]);
       if (![...values.keys()].some((value) => value.length > MAX_VALUE)) told[column] = [...values.values()];
     }
     return told;
   }
 }
+
+const sameKey = (key: readonly string[]) => key.map((column) => `${quote(column)} IS ?`).join(" AND ");
 
 /** A value as SQLite holds it: the text "1" isn't the number. */
 const exactly = (value: unknown) => (typeof value === "string" ? JSON.stringify(value) : value instanceof Uint8Array ? `x${value.join()}` : String(value));

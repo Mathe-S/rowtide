@@ -50,6 +50,7 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
     scopes: rules.scopes,
     needs: (name, args) => methodOf(definition, name)?.needs?.(args),
     verdict: (role, read) => replicaVerdict(rules.tables, role, read),
+    columns: (role, table) => rules.tables.get(table)?.roles.get(role)?.columns,
     query(name) {
       const method = methodOf(definition, name);
       if (method?.type !== "query") return undefined;

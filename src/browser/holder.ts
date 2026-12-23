@@ -5,7 +5,7 @@ import { userTables, quote } from "./replica-tables.js";
 import type { DeltaMessage, DeltaResult, Replica, ScopeResult, SnapshotResult, SyncMessage, VisibleMessage, VisibleResult } from "./replica.js";
 import { ReplicaWrites, type ReplicaInboxItem, type ReplicaWrite, type DrainResult } from "./instant-writes.js";
 import type { LateOutcome } from "./saved-writes.js";
-import type { ReplicaAnswer, ReplicaMode, ReplicaQueryArgs, DeviceObjectSpec } from "./messages.js";
+import type { ReplicaAnswer, ReplicaMode, ReplicaQueryArgs, DeviceObjectSpec, RowsAnswer, RowsAsked } from "./messages.js";
 import type { RpcHandler } from "./rpc.js";
 
 /**
@@ -29,7 +29,8 @@ import type { RpcHandler } from "./rpc.js";
  *   the hub names. They don't wait in the call queue (`HOLDER_IMMEDIATE_OPS`):
  *   a query is synchronous, so it never sees a message half applied, and it
  *   needn't wait behind a snapshot download. Each answer carries the
- *   version its rows show.
+ *   version its rows show. `rows` reads whole tables the same way, or what
+ *   changed in them.
  * - **Instant writes**: `open` undoes
  *   whatever the replica's undo log holds (a worker that died with writes
  *   waiting left it), then runs the hub's waiting writes in order, before
@@ -43,7 +44,7 @@ import type { RpcHandler } from "./rpc.js";
  */
 
 /** Operations served as they arrive rather than after the calls before them (`serveRpc`). */
-export const HOLDER_IMMEDIATE_OPS = ["query"] as const;
+export const HOLDER_IMMEDIATE_OPS = ["query", "rows"] as const;
 
 export type HolderDeps<Caller> = {
   /** Opens a store; the worker's default retries the file system while a closing holder still holds it. */
@@ -104,6 +105,7 @@ export type OpenArgs<Caller = unknown> = {
 export type RememberArgs<Caller = unknown> = ReplicaArgs & { caller: Caller; at: number };
 export type ForgetArgs = ReplicaArgs & { ids: string[] };
 export type ReplicaArgs = { id: number };
+export type RowsArgs = ReplicaArgs & { tables: RowsAsked };
 /** `keep`: list the write even if it doesn't run here (one the hub already sent). */
 export type WriteArgs<Caller = unknown> = ReplicaArgs & { write: ReplicaWrite<Caller>; keep?: boolean };
 /** `used`: the parts in use now, or until now. Of the others, those last used at `before` or earlier go, and the `room` last used longest ago. */
@@ -291,11 +293,11 @@ export class ReplicaHolder<Caller> {
     return stateOf(replica);
   }
 
-  inspect({ id }: ReplicaArgs): ReplicaState & { tables: Record<string, number>; writes: string[] } {
+  inspect({ id }: ReplicaArgs): ReplicaState & { tables: Record<string, number>; bytes: number; writes: string[] } {
     const replica = this.#replica(id);
     const tables: Record<string, number> = {};
     for (const table of userTables(replica.db)) tables[table] = Number(replica.db.selectValue(`SELECT count(*) FROM ${quote(table)}`));
-    return { ...stateOf(replica), tables, writes: replica.undo.writes() };
+    return { ...stateOf(replica), tables, bytes: replica.storage().sql.databaseSize, writes: replica.undo.writes() };
   }
 
   /**
@@ -316,6 +318,22 @@ export class ReplicaHolder<Caller> {
     if (!result.local) return result;
     if (result.rows) replica.rowChanges.follow(result.rows);
     return { ...result, version, point: replica.rowChanges.point };
+  }
+
+  /** Whole tables of a replica, or what changed in each since a point: those that a query here could read, with the columns the role is sent. */
+  async rows({ id, tables: asked }: RowsArgs): Promise<RowsAnswer> {
+    const kind = this.#replica(id).object.split("/")[0] ?? "";
+    const runner = await this.#runner(kind);
+    // Looked up again: the replica may have closed while the device code loaded.
+    const { label, shown: version, pending, scopes, rowChanges } = this.#replica(id);
+    if (label === null || version === null || pending > 0) return { local: false, reason: "not-ready" };
+    const role = label.slice(label.lastIndexOf(":") + 1);
+    const tables: Extract<RowsAnswer, { local: true }>["tables"] = {};
+    for (const [table, { since, needs }] of Object.entries(asked)) {
+      const may = runner?.table?.({ role, table, needs, scopes }) ?? { local: false as const, reason: "no-method" as const };
+      tables[table] = may.local ? (rowChanges.read(table, since, may.columns) ?? { reason: "unruled" }) : { reason: may.reason };
+    }
+    return { local: true, version, point: rowChanges.point, tables };
   }
 
   /** Deletes one person's replica of one object in the given stores (the object answered `forbidden`). */
@@ -359,6 +377,7 @@ export class ReplicaHolder<Caller> {
       reset: (args: ReplicaArgs) => this.reset(args),
       inspect: (args: ReplicaArgs) => this.inspect(args),
       query: (args: ReplicaQueryArgs<Caller>) => this.query(args),
+      rows: (args: RowsArgs) => this.rows(args),
       wipeReplica: (args: WipeReplicaArgs) => this.wipeReplica(args),
       wipePerson: (args: WipePersonArgs) => this.wipePerson(args),
       // Answered in turn, so once the calls before it have ended.

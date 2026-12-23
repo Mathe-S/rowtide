@@ -181,6 +181,25 @@ export async function verifyDemo(browser, port) {
       await until(async () => (await status(one)).waiting === 0, "the writes never settled");
     });
 
+    await check("the inspector says what sync does, by the keys alone, and no contents until asked", async () => {
+      const panel = one.locator("rowtide-inspector");
+      await card(one, "Written offline").focus();
+      await one.keyboard.press("i");
+      await panel.getByRole("tab", { name: "Replica", selected: true }).waitFor();
+      await panel.getByText("in a file on this device").waitFor();
+      await one.keyboard.press("ArrowRight");
+      await panel.getByRole("cell", { name: "the replica" }).waitFor();
+      await one.keyboard.press("End");
+      await panel.getByRole("cell", { name: "cards" }).waitFor();
+      expect(!(await panel.locator("section").textContent()).includes("Written offline"), "it shows a card's title");
+      await panel.getByLabel("Show contents").check();
+      await panel.getByRole("button", { name: "cards" }).click();
+      await panel.getByRole("cell", { name: "Written offline" }).waitFor();
+      await one.keyboard.press("Escape");
+      await panel.waitFor({ state: "detached" });
+      await until(() => one.evaluate(() => document.activeElement?.dataset.card === "Written offline"), "the card didn't get the focus back");
+    });
+
     await check("a board the demo didn't make isn't there", async () => {
       const forged = link.replace(/.$/, (digit) => (digit === "0" ? "1" : "0"));
       const page = await open(bo, forged, "bo");

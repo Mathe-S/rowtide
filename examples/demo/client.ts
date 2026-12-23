@@ -8,7 +8,7 @@ export type Card = { id: string; title: string; column: Column; author: string; 
 export const shown = { person: lastPerson() };
 
 // The board's description, and Drizzle with it, loads after the page is up.
-export const { SyncProvider, useQuery, useReplica, useStatus, useWrite } = createClient(() => import("./board").then((module) => module.board), {
+export const { SyncProvider, useQuery, useReplica, useStatus, useSync, useWrite } = createClient(() => import("./board").then((module) => module.board), {
   app: "rowtide-demo",
   async getToken() {
     const { person, token } = await visit();

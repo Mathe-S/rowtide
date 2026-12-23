@@ -1,7 +1,7 @@
 import { refusalText } from "@rowtide/sync/drizzle/react";
 import { useLateOutcomes } from "@rowtide/sync/react";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { useQuery, useReplica, useStatus, useWrite, type Card } from "./client";
+import { useQuery, useReplica, useStatus, useSync, useWrite, type Card } from "./client";
 import { useDrag, useGlide, type Landing } from "./drag";
 import { ColumnIcon, Face, Mark, PriorityIcon, Sign, type IconName } from "./icons";
 import { Keys, Menu, type Item, type Spot } from "./menu";
@@ -32,6 +32,7 @@ export function Project({ name, person, ended }: { name: string; person: string;
   const replica = useReplica(name);
   const { value: stored, error } = useQuery(replica, "list");
   const status = useStatus(replica);
+  const sync = useSync();
   const [offline, setOffline] = useOffline();
   const late = useLateOutcomes(replica.handle);
   const [notice, setNotice] = useState<{ text: string; bad?: boolean; undo?: boolean } | null>(null);
@@ -131,6 +132,12 @@ export function Project({ name, person, ended }: { name: string; person: string;
       () => setNotice({ text: "Link copied. Anyone who has it can use this board." }),
       () => setNotice({ bad: true, text: "The browser didn't allow that. Copy the page's address instead." }),
     );
+  /** The package's own panel, loaded by the first one to ask. */
+  const inspect = () =>
+    void import("@rowtide/sync/inspector").then(
+      ({ openInspector }) => sync && openInspector(sync),
+      () => setNotice({ bad: true, text: "The inspector couldn't be loaded. Try again when you are online." }),
+    );
   const rename = (id: string) => setRenaming(id);
   const beside = (list: Open["list"], id: string): void => {
     const card = board.current?.querySelector(`[data-id="${id}"]`)?.getBoundingClientRect();
@@ -174,6 +181,7 @@ export function Project({ name, person, ended }: { name: string; person: string;
       { group, label: "Undo", icon: sign("undo"), keys: "Mod Z", run: undo },
       { group, label: "Copy the link", icon: sign("link"), run: copyLink },
       { group, label: "Open a second tab", icon: sign("tab"), run: () => window.open(location.href, "_blank") },
+      { group, label: "Look inside: the inspector", icon: sign("inspect"), keys: "I", run: inspect },
       { group, label: "Keyboard shortcuts", icon: sign("keys"), keys: "?", run: () => setOpen({ list: "keys" }) },
       ...cards.map((each): Item => ({ group: "Go to a card", label: each.title, icon: <ColumnIcon column={each.column} />, run: () => board.current?.querySelector<HTMLElement>(`[data-id="${each.id}"]`)?.focus() })),
     ];
@@ -192,6 +200,7 @@ export function Project({ name, person, ended }: { name: string; person: string;
     if (mod) return key === "z" && !event.shiftKey ? (done(), undo()) : undefined;
     if (key === "c") return done(), setAdding(cardOf(active)?.column ?? "todo");
     if (key === "o") return done(), setOffline(!offline);
+    if (key === "i") return done(), inspect();
     if (key === "?") return done(), setOpen({ list: "keys" });
 
     const card = cardOf(active);
@@ -340,7 +349,7 @@ export function Project({ name, person, ended }: { name: string; person: string;
       ) : null}
 
       <footer>
-        <Status status={status} offline={offline} />
+        <Status status={status} offline={offline} inspect={inspect} />
         <p className="about">
           Made-up data only: anyone with the link can read and change it, and it is deleted a day after it was made. Built with <a href="https://github.com/Mathe-S/rowtide">Rowtide</a>.
         </p>
@@ -507,6 +516,7 @@ const SHORTCUTS = [
   ["⌫", "Remove it"],
   ["Mod Z", "Undo"],
   ["O", "Go offline, or back online"],
+  ["I", "Look inside: the inspector"],
 ] as const;
 
 function Shortcuts({ close }: { close(): void }) {

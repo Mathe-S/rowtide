@@ -10,7 +10,7 @@ const PHASES: Partial<Record<SyncStatus["phase"], string>> = {
 };
 
 /** Where this browser's copy of the board stands. */
-export function Status({ status, offline }: { status: SyncStatus; offline: boolean }) {
+export function Status({ status, offline, inspect }: { status: SyncStatus; offline: boolean; inspect(): void }) {
   const waiting = status.waiting === 1 ? "1 change waits here" : `${status.waiting} changes wait here`;
   return (
     <p className="status" role="status" data-testid="status" data-status={JSON.stringify(status)}>
@@ -27,6 +27,9 @@ export function Status({ status, offline }: { status: SyncStatus; offline: boole
         <small>{status.holding ? "This tab keeps the copy for all your tabs." : "Another tab of yours keeps the copy."}</small>
         {status.saved ? "" : " This browser can't save it, so it goes when you close the tab."}
       </span>
+      <button type="button" onClick={inspect}>
+        Look inside
+      </button>
     </p>
   );
 }

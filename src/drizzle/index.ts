@@ -4,6 +4,7 @@ export * from "./caller.js";
 export * from "./device.js";
 export * from "./object.js";
 export * from "./refusal.js";
+export * from "./rows-of.js";
 export * from "./rule-text.js";
 export * from "./rules.js";
 export * from "./spec.js";

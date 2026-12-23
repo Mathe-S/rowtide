@@ -179,10 +179,10 @@ const SHOWN = {
 };
 export const WATCHED = Object.keys(SHOWN);
 
-/** `ReplicaRunner.run` for those. They read cards without the archived ones, which no device has, so an answer is whole. */
+/** `ReplicaRunner.run` for those, and `table` for whole tables. They read cards without the archived ones, which no device has, so an answer is whole. */
 export function watchedRunner({ kind, schema, sync, migrations }) {
   const names = tableNames(schema);
-  return createReplicaRunner({
+  const { run, table } = createReplicaRunner({
     kind,
     schemaVersion: null,
     migrations,
@@ -197,7 +197,9 @@ export function watchedRunner({ kind, schema, sync, migrations }) {
     instant: [],
     mutation: () => undefined,
     refusal: () => null,
-  }).run;
+  });
+  // A page that wants every part it has says so by naming none.
+  return { run, table: (input) => (sync.tables.get(input.table)?.roles.has(input.role) ? { local: true, columns: null } : table(input)) };
 }
 
 /**

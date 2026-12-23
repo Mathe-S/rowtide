@@ -98,7 +98,7 @@ try {
   step("Type-check and build the examples");
   run("pnpm", ["typecheck"], out);
   run("pnpm", ["build"], out);
-  for (const example of ["notes", "workspace", "demo"]) {
+  for (const example of ["notes", "workspace", "shelf", "demo"]) {
     const assets = readdirSync(path.join(out, example, "dist/assets"));
     const has = (pattern) => assets.some((name) => pattern.test(name));
     const parts = { worker: has(/^sync-.*\.js$/), wasm: has(/^sqlite3-.*\.wasm$/) };
@@ -106,15 +106,16 @@ try {
     // What the page loads before anyone is signed in: the kit's hooks, and no Drizzle or engine where the definition is loaded later.
     const html = readFileSync(path.join(out, example, "dist/index.html"), "utf8");
     const first = [...html.matchAll(/(?:src|href)="\/([^"]+\.js)"/g)].map(([, file]) => readFileSync(path.join(out, example, "dist", file), "utf8"));
-    const later = /createClient\(\s*\(\) =>/.test(readFileSync(path.join(out, example, "page.tsx"), "utf8"));
+    const later = ["page.tsx", "client.ts"].some((name) => existsSync(path.join(out, example, name)) && /createClient\(\s*\(\) =>/.test(readFileSync(path.join(out, example, name), "utf8")));
     if (!first.length || (later && first.some((text) => text.includes("drizzle:")))) throw new Error(`${example}: Drizzle is in the page's first load`);
+    if (first.some((text) => text.includes("rowtide-inspector"))) throw new Error(`${example}: the inspector is in the page's first load`);
     console.log(`  ${example}: ${assets.length} files, with its own sync worker and WASM; the page first loads ${Math.round(first.join("").length / 1024)} KB${later ? ", without Drizzle" : ""}`);
   }
 
   step(`Search for forbidden references (${LEAKS.length} patterns)`);
   const leaks = [
     ...leaksIn(path.join(out, "node_modules/@rowtide/sync"), () => true).map((leak) => `tarball ${leak}`),
-    ...["notes", "workspace", "demo"].flatMap((example) =>
+    ...["notes", "workspace", "shelf", "demo"].flatMap((example) =>
       leaksIn(path.join(out, example, "dist"), (file) => /\.(js|map|html|css)$/.test(file)).map((leak) => `${example} ${leak}`),
     ),
   ];

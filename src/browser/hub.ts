@@ -305,15 +305,17 @@ export class SyncHub<Caller> {
         const work =
           message.op === "query"
             ? this.#caller().then((caller) => link.query(message.method, message.args, caller))
-            : message.op === "write"
-              ? this.#runWrite(() => this.#caller().then((caller) => link.write(message.write, caller, tab.id)))
-              : message.op === "waiting"
-                ? Promise.resolve(link.waiting())
-                : message.op === "cancel"
-                  ? link.cancel(message.write)
-                  : message.op === "outcome"
-                    ? link.outcome(message.write)
-                    : link.inspect();
+            : message.op === "rows"
+              ? this.#caller().then((caller) => link.rows(message.tables, caller))
+              : message.op === "write"
+                ? this.#runWrite(() => this.#caller().then((caller) => link.write(message.write, caller, tab.id)))
+                : message.op === "waiting"
+                  ? Promise.resolve(link.waiting())
+                  : message.op === "cancel"
+                    ? link.cancel(message.write)
+                    : message.op === "outcome"
+                      ? link.outcome(message.write)
+                      : link.inspect();
         return void work.then(
           (value) => this.#post(tab, { t: "answer", id: message.id, value }),
           (error: unknown) => this.#post(tab, { t: "answer", id: message.id, error: error instanceof Error ? error.message : String(error) }),

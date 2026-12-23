@@ -41,6 +41,8 @@ export type ReplicaMethods<Caller> = {
    * touches: one left out would be answered from half the rows.
    */
   needs?(method: string, args: Json): ScopeRef | readonly ScopeRef[] | null | undefined;
+  /** The columns the role is sent of a table, by their SQL names. Left out, a page that reads whole tables is given every column the replica has. */
+  columns?(role: string, table: string): readonly string[] | undefined;
   /** The query a client may run on a replica, or undefined. */
   query(method: string): ((storage: ReplicaStorage, input: ReplicaRunInput<Caller>) => ReplicaQueryAttempt) | undefined;
   /** The names of the instant mutations. */
@@ -112,6 +114,13 @@ export function createReplicaRunner<Caller>(methods: ReplicaMethods<Caller>): Re
       if ("value" in outcome) return { local: true, value: outcome.value, tables, ...looked };
       const error = methods.refusal(outcome.error);
       return error ? { local: true, error, tables, ...looked } : { local: false, reason: "unavailable" };
+    },
+    table({ role, table, needs: needed, scopes }) {
+      const reason = verdict ? verdict(role, [table]) : "unruled";
+      if (reason) return { local: false, reason };
+      if (unscoped([table], needed)) return { local: false, reason: "unscoped" };
+      if (!needed.every((key) => scopes?.has(key))) return { local: false, reason: "not-held" };
+      return { local: true, columns: methods.columns?.(role, table) ?? null };
     },
     instant: methods.instant,
     needs,

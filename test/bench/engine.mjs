@@ -1,11 +1,13 @@
 import initialize from "@sqlite.org/sqlite-wasm";
+import { createCollection, createLiveQueryCollection } from "@tanstack/db";
 import { and, asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { ReplicaStore, ReplicaWrites, deviceStorage } from "../../src/browser/index.ts";
+import { deviceStorage, feedRows, ReplicaStore, ReplicaWrites } from "../../src/browser/index.ts";
 import { concerns } from "../../src/browser/row-changes.ts";
 import { createSyncTables, raiseVersion, readSnapshot, reconcileTriggers, SocketSync, syncState } from "../../src/cloudflare/index.ts";
 import { all, notSent, scope, syncReplicaSchema } from "../../src/core/index.ts";
 import { defineSync, deviceRunner, drizzleSql, schemaVersionOf, visibility } from "../../src/drizzle/index.ts";
+import { replicaTables } from "../../src/tanstack-db/index.ts";
 import { cards, cardsDefinition, cardsSchema } from "../workers/definitions.mjs";
 
 /**
@@ -33,6 +35,7 @@ const definition = {
   methods: {
     "cards.get": { type: "query", run: (ctx, args) => ctx.db.select().from(cards).where(eq(cards.id, args.id)).get() ?? null },
     "cards.page": { type: "query", run: (ctx) => ctx.db.select().from(cards).orderBy(asc(cards.id)).limit(50).all() },
+    "cards.sorted": { type: "query", run: (ctx) => ctx.db.select().from(cards).orderBy(asc(cards.body)).all() },
     "cards.of": { type: "query", run: (ctx, args) => ctx.db.select().from(cards).where(and(eq(cards.owner, args.owner), eq(cards.archived, false))).all() },
     "cards.edit": { type: "mutation", instant: true, run: (ctx, args) => (ctx.db.update(cards).set({ body: args.body }).where(eq(cards.id, args.id)).run(), null) },
   },
@@ -152,6 +155,24 @@ const must = (holds, what) => {
   if (!holds) throw new Error(`The benchmark measured nothing: ${what}`);
 };
 
+/** What an answer costs on its way from the holder to the page: it is copied to the hub, and again to the tab. */
+const crossing = (value) => structuredClone(structuredClone(value));
+
+/** The replica's cards as a TanStack DB collection, with a live query of all of them in order. */
+async function sortedLive({ replica }) {
+  let changed;
+  const read = async (asked) =>
+    crossing({ local: true, version: replica.shown, point: replica.rowChanges.point, tables: Object.fromEntries(Object.entries(asked).map(([table, { since }]) => [table, replica.rowChanges.read(table, since)])) });
+  const source = { read, onChange: (listener) => ((changed = listener), () => undefined), onStatus: () => () => undefined };
+  const tables = replicaTables({ key: "bench", feedRows: (listener) => feedRows(source, listener), subscribe: () => () => undefined, holdScope: () => ({ release() {} }) });
+  const collection = createCollection(tables.collection({ table: "cards", getKey: (card) => card.id }));
+  const live = createLiveQueryCollection((q) => q.from({ card: collection }).orderBy(({ card }) => card.body));
+  let heard = () => undefined;
+  live.subscribeChanges(() => heard());
+  await live.preload();
+  return { live, tell: ({ tables, changedRows }) => new Promise((resolve) => ((heard = resolve), changed(tables, changedRows))) };
+}
+
 // ---- What is measured ----------------------------------------------------------------------
 
 /** `setup` once, `before` ahead of each run (not timed), `run` timed; `runs` at most. */
@@ -219,6 +240,32 @@ const CASES = [
       });
       must(ran === expected, `${ran} of 50 queries ran again`);
     },
+  })),
+  // What TanStack DB is for: a long list that stays in order. Its price is the opening.
+  {
+    name: "sorted list of 10000 rows: opened as a live query",
+    setup: () => replica(10_000),
+    run: async (made) => must((await sortedLive(made)).live.size === 10_000, "a live query"),
+  },
+  ...["the query run again", "a live query"].map((how) => ({
+    name: `sorted list of 10000 rows: one changed, by ${how}`,
+    setup: async () => {
+      const made = await replica(10_000);
+      return how === "a live query" ? { ...made, ...(await sortedLive(made)) } : made;
+    },
+    before: (state, turn) => {
+      const write = edit((turn * 37) % 10_000);
+      write.args.body = bodyOf((turn * 7_919) % 10_000) + turn;
+      state.changed = state.writes.write(runner, write);
+      state.body = write.args.body;
+    },
+    run: async (state) => {
+      if (state.tell) await state.tell(state.changed);
+      const rows = state.tell ? state.live.toArray : crossing(ask(state.replica, "cards.sorted"));
+      must(rows.length === 10_000, "a list");
+      state.rows = rows;
+    },
+    after: ({ rows, body }) => must(rows.some((row) => row.body === body), "the change"),
   })),
   {
     name: "replica: a delta of 500 rows",
@@ -291,7 +338,7 @@ const percentile = (sorted, share) => sorted[Math.min(sorted.length - 1, Math.ce
 export async function bench({ ms = 700, only = null, say = () => undefined } = {}) {
   sqlite3 ??= await initialize();
   const results = {};
-  for (const { name, setup, before, run, close = (state) => state.close?.() } of CASES) {
+  for (const { name, setup, before, run, after, close = (state) => state.close?.() } of CASES) {
     if (only && !name.includes(only)) continue;
     const state = await setup();
     const times = [];
@@ -300,8 +347,10 @@ export async function bench({ ms = 700, only = null, say = () => undefined } = {
     for (let turn = 0; turn < 5_000 && (measured < ms || times.length < 5); turn++) {
       await before?.(state, turn);
       const started = performance.now();
-      run(state, turn);
+      const running = run(state, turn);
+      if (running) await running;
       const took = performance.now() - started;
+      after?.(state);
       if (turn < 3) continue;
       times.push(took);
       measured += took;

@@ -25,6 +25,18 @@ to 11.
   column by dropping the table and renaming a copy. In a Durable Object that also
   deletes the rows of every table that points at it with `ON DELETE CASCADE`. The
   kit stops such a migration and says what to do.
+- **An adapter for TanStack DB**, `@rowtide/sync/tanstack-db`
+  ([the guide](docs/tanstack-db.md)): a replica's tables as collections, for live
+  queries that work on changes and for pages in Vue, Svelte or Solid. `rowsOf` in
+  `/drizzle` describes a table for it. `@tanstack/db` is an optional peer. Under it,
+  for a store of your own: `ReplicaHandle.feedRows`.
+- **An inspector**, `@rowtide/sync/inspector` ([the guide](docs/inspector.md)): a panel
+  that shows the connection, versions, queries with their reruns, waiting writes, tabs
+  and sizes, and no contents until they are switched on. `DeviceSync.inspect()`
+  has the same facts for a panel of your own.
+- **"Why does this person see this row?"** `explainRow` answers it on the server, from
+  the rules that rows are sent by
+  ([how](docs/auth-and-visibility.md#why-does-this-person-see-this-row)).
 - **`drizzle-orm` is an optional peer dependency** (0.44 or later, before 1.0), for
   those four entries only.
 - **The kit's object notices a rule that changed without a new `rulesRevision`**,

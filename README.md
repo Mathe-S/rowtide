@@ -194,11 +194,13 @@ or hide the code of a method, which is in the browser too. The
 | [Auth and visibility](docs/auth-and-visibility.md) | Tokens, roles, rules and what the host must check |
 | [Large objects](docs/scopes.md) | Scopes: a device holds the parts it uses |
 | [Writes](docs/writes.md) | Optimistic writes, replay, receipts and their limits |
+| [TanStack DB](docs/tanstack-db.md) | Live queries over a replica, and pages in Vue, Svelte or Solid |
+| [The inspector](docs/inspector.md) | A panel that shows what sync is doing |
 | [Recovery](docs/recovery.md) | What mends itself, and troubleshooting |
 | [Limitations](docs/limitations.md) | Limits, supported browsers, stability and upgrades |
 | [Protocol](docs/protocol.md) | The messages and the files, and [why](docs/decisions/README.md) |
 | [Moving to 0.3](docs/migrating-to-0.3.md) | What a host on 0.2 changes |
-| [Examples](examples/README.md) | Three applications that run from the tarball |
+| [Examples](examples/README.md) | Four applications that run from the tarball |
 
 [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) ·
 [Releasing](RELEASING.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
@@ -215,8 +217,10 @@ or hide the code of a method, which is in the browser too. The
 | `@rowtide/sync/drizzle/cloudflare` | Core, cloudflare, drizzle and `cloudflare:workers` | Cloudflare Workers |
 | `@rowtide/sync/drizzle/browser` | Core, browser, drizzle and SQLite WASM | Browser |
 | `@rowtide/sync/drizzle/react` | Core, browser, react, drizzle and its browser entry | Browser |
+| `@rowtide/sync/tanstack-db` | Core, browser and optional TanStack DB peer | Browser |
+| `@rowtide/sync/inspector` | Core and browser, for their types | Browser |
 
-These eight entries are the whole public API; the last four are the kit. Inside
+These ten entries are the whole public API; the four under `drizzle` are the kit. Inside
 this repository they
 point to TypeScript, so a fresh install needs no build step; the published
 package points them to `dist/`. Cross-layer imports use a relative public

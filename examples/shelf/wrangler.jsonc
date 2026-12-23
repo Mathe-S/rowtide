@@ -1,0 +1,13 @@
+{
+  "name": "rowtide-example-shelf",
+  // #region setup-wrangler
+  "main": "worker.ts",
+  "compatibility_date": "2026-10-01",
+  // The built page (vite build). The Worker answers /api and /live itself.
+  "assets": { "directory": "./dist", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/live/*"] },
+  "durable_objects": { "bindings": [{ "name": "SHELF", "class_name": "ShelfObject" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ShelfObject"] }],
+  // #endregion setup-wrangler
+  // For local runs only. Set a real secret with `wrangler secret put TOKEN_SECRET` before deploying.
+  "vars": { "TOKEN_SECRET": "local-demo-secret" }
+}

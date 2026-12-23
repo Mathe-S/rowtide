@@ -34,6 +34,10 @@ it.each([
   ["drizzle/browser/hub.ts", 'import { eq } from "drizzle-orm"'],
   ["drizzle/spec.ts", 'import { is } from "drizzle-orm"'],
   ["drizzle/react/index.ts", 'import("@sqlite.org/sqlite-wasm")'],
+  ["tanstack-db/index.ts", 'import { rowReader } from "../drizzle/index.js"'],
+  ["browser/index.ts", 'import { createTransaction } from "@tanstack/db"'],
+  // The panel brings nothing of the engine into its own file.
+  ["inspector/index.ts", 'import { watchReplica } from "../browser/index.js"'],
 ])("rejects %s containing %s", (file, source) => {
   expect(() => checkImports(file, source)).toThrow("cannot import");
 });
@@ -47,5 +51,7 @@ it("allows imports within a layer and through the public entry of a dependency",
   checkImports("drizzle/rules.ts", 'import "../core/index.js"; import "drizzle-orm"; import "./caller.js"');
   checkImports("drizzle/browser/serve.ts", 'import "../../browser/index.js"; import "../caller.js"; import type { AnyObject } from "../object.js"; import("../device.js"); import("@sqlite.org/sqlite-wasm")');
   checkImports("drizzle/cloudflare/sync-object.ts", 'import "cloudflare:workers"; import "../../cloudflare/index.js"; import "drizzle-orm/durable-sqlite"');
+  checkImports("tanstack-db/index.ts", 'import "@tanstack/db"; import { scopeKey } from "../core/index.js"');
+  checkImports("inspector/index.ts", 'import type { DeviceSync } from "../browser/index.js"; import "./dom.js"');
   checkImports("drizzle/react/client.ts", 'import "react"; import "../../react/index.js"; import("../browser/index.js")');
 });

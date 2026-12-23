@@ -13,6 +13,9 @@ const layers = new Map([
   ["drizzle/browser", ["core", "browser", "drizzle"]],
   ["drizzle/cloudflare", ["core", "cloudflare", "drizzle"]],
   ["drizzle/react", ["core", "browser", "react", "drizzle", "drizzle/browser"]],
+  ["tanstack-db", ["core", "browser"]],
+  // Of the engine it may have types alone: a page that opens it has the engine already.
+  ["inspector", ["core", "browser"]],
 ]);
 
 /** The kit's modules without Drizzle: a page's first load and the hub may have these, and nothing else of the shared layer. */
@@ -37,6 +40,7 @@ export function checkImports(file, text) {
     if ((layer === "react" || layer === "drizzle/react") && /^react(?:\/jsx(?:-dev)?-runtime)?$/.test(specifier)) return;
     if ((layer === "cloudflare" || layer === "drizzle/cloudflare") && specifier === "cloudflare:workers") return;
     if (/^drizzle(?:\/cloudflare)?$/.test(layer) && !light.has(file.replace(/\.ts$/, ".js")) && /^drizzle-orm(?:\/(?:sqlite-core|durable-sqlite|version))?$/.test(specifier)) return;
+    if (layer === "tanstack-db" && specifier === "@tanstack/db") return;
     // The kit's worker loads SQLite itself.
     if (layer === "drizzle/browser" && specifier === "@sqlite.org/sqlite-wasm") return;
     // The host worker controls the WASM import. Only SQLite types belong here.
@@ -49,6 +53,7 @@ export function checkImports(file, text) {
       reject(specifier);
     }
     if (layer === "drizzle/react" && target === "drizzle/browser/wake.js") return;
+    if (layer === "inspector" && !typeOnly) reject(specifier);
     if (!allowed.some((entry) => target === entry + "/index.js")) reject(specifier);
   }
   for (const ref of [...source.referencedFiles, ...source.typeReferenceDirectives, ...source.libReferenceDirectives]) reject(ref.fileName);

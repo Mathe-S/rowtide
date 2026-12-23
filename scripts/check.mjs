@@ -16,10 +16,10 @@ function inspect(dir) {
 }
 
 try {
-  const entries = ["core", "browser", "cloudflare", "react", "drizzle", "drizzle/browser", "drizzle/cloudflare", "drizzle/react"];
+  const entries = ["core", "browser", "cloudflare", "react", "drizzle", "drizzle/browser", "drizzle/cloudflare", "drizzle/react", "tanstack-db", "inspector"];
   if (Object.keys(manifest.exports).join() !== entries.map((entry) => "./" + entry).join()) throw new Error(`Expected a package with the entries ${entries.join(", ")}`);
   inspect(path.join(root, "src"));
-  for (const config of ["tsconfig.json", "tsconfig.browser.json", "tsconfig.cloudflare.json", "tsconfig.drizzle.json", "tsconfig.drizzle-browser.json", "tsconfig.drizzle-cloudflare.json"]) {
+  for (const config of ["tsconfig.json", "tsconfig.browser.json", "tsconfig.cloudflare.json", "tsconfig.drizzle.json", "tsconfig.drizzle-browser.json", "tsconfig.drizzle-cloudflare.json", "tsconfig.tanstack-db.json", "tsconfig.inspector.json"]) {
     execFileSync(process.execPath, ["node_modules/@typescript/native/bin/tsc", "-p", config, "--outDir", output], { cwd: root, stdio: "inherit" });
   }
   inspect(output);

@@ -16,7 +16,8 @@ everyone needs. It runs at [demo.rowtide.dev](https://demo.rowtide.dev).
   connection, for all tabs of the browser.
 - [project.tsx](./project.tsx): the board's page, with its keys, undo and
   what each write came to. [drag.ts](./drag.ts) carries cards,
-  [menu.tsx](./menu.tsx) is the menu, both without a library.
+  [menu.tsx](./menu.tsx) is the menu, both without a library. "Look inside", or
+  the key `I`, loads [the inspector](../../docs/inspector.md).
 - [client.ts](./client.ts), [page.tsx](./page.tsx), [sync.ts](./sync.ts),
   [visit.ts](./visit.ts), and [parts.ts](./parts.ts), which the page and the
   server share.

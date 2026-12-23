@@ -2,17 +2,18 @@ import { chromium, firefox, webkit } from "playwright";
 import { freePort, profiles } from "./harness.mjs";
 import { verifyDemo } from "./demo.mjs";
 import { verifyNotes } from "./notes.mjs";
+import { verifyShelf } from "./shelf.mjs";
 import { verifyWorkspace } from "./workspace.mjs";
 
 /**
- * Runs the examples' browser checks: `node verify/run.mjs [notes] [workspace] [demo] [--browser <names>]`.
+ * Runs the examples' browser checks: `node verify/run.mjs [notes] [workspace] [shelf] [demo] [--browser <names>]`.
  * Build the pages first (`pnpm build`).
  *
  * `--browser` (or `ROWTIDE_BROWSER`) names the engines, separated by commas:
  * `chromium` (the default), `webkit`, `firefox`, or `all`. They run one after
  * another, each person in a browser profile of their own.
- * `ROWTIDE_EXAMPLES_PORT` fixes the ports (it, the next two, and it
- * plus 50 for the notes proxy); by default each server gets a free port.
+ * `ROWTIDE_EXAMPLES_PORT` fixes the ports (it, the next three, and it
+ * plus 50 and 53 for two proxies); by default each server gets a free port.
  */
 
 const TYPES = { chromium, webkit, firefox };
@@ -28,6 +29,7 @@ const port = async (offset) => (fixed === null ? freePort() : fixed + offset);
 const suites = {
   notes: async (browser, engine) => verifyNotes(browser, await port(0), await port(50), engine),
   workspace: async (browser, engine) => verifyWorkspace(browser, await port(1), engine),
+  shelf: async (browser) => verifyShelf(browser, await port(3), await port(53)),
   demo: async (browser) => verifyDemo(browser, await port(2)),
 };
 

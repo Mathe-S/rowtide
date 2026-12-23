@@ -3,7 +3,9 @@ import { deviceRunner } from "../../src/drizzle/index.ts";
 import * as previous from "../support/previous.mjs";
 import { diskFiles } from "../support/replicas.mjs";
 import { createHub, fakeToken, LOCATION, TAB_LOCK_PREFIX, TRANSPORT_VERSION } from "../support/transport/app.mjs";
+import { createCollection, createLiveQueryCollection, eq } from "@tanstack/db";
 import { scopeKey } from "../../src/core/index.ts";
+import { replicaTables } from "../../src/tanstack-db/index.ts";
 import { argsIn, definition, identityOf, migrateWrite, NO_PART, RELEASES, RELEASES_IN_PARTS, RULED, WATCHED, watchedRunner } from "./definition.mjs";
 
 /**
@@ -21,7 +23,7 @@ const OBJECT = { kind: definition.kind, name: "home" };
 const codeOf = (releases) => Object.fromEntries(
   Object.entries(releases).map(([release, { definition: its, schemaVersion }]) => [
     release,
-    { spec: { ...OBJECT, schemaVersion, migrations: its.migrations }, runner: { ...deviceRunner(its), run: watchedRunner(its), ...(release === "2" ? { migrateWrite } : {}) } },
+    { spec: { ...OBJECT, schemaVersion, migrations: its.migrations }, runner: { ...deviceRunner(its), ...watchedRunner(its), ...(release === "2" ? { migrateWrite } : {}) } },
   ]),
 );
 const CODE = codeOf(RELEASES);
@@ -185,6 +187,7 @@ export class SimDevice {
   #releaseDisk() {
     this.replica = null;
     this.query = null;
+    this.rows = null;
     this.failAfter = null;
     this.disk.files.release();
   }
@@ -300,7 +303,10 @@ export class SimDevice {
     const opens = holder.open.bind(holder);
     holder.open = async (args) => {
       const opened = await opens(args);
-      if (tab.holder) this.query = (method) => holder.query({ id: opened.id, method, args: null, caller: this.caller() });
+      if (tab.holder) {
+        this.query = (method) => holder.query({ id: opened.id, method, args: null, caller: this.caller() });
+        this.rows = (tables) => holder.rows({ id: opened.id, tables });
+      }
       return opened;
     };
     const channel = world.channel(`${tab.id} holder`, this);
@@ -342,11 +348,63 @@ export class SimDevice {
       );
       return watch;
     });
+    this.#collect(tab);
+  }
+
+  /** The same rows as TanStack DB collections, with a live query over two of them. A tab keeps them as it keeps its queries. */
+  #collect(tab) {
+    const listeners = { changed: new Set(), heard: new Set(), status: new Set() };
+    const listen = (set) => (listener) => (set.add(listener), () => set.delete(listener));
+    const source = {
+      read: async (tables) => {
+        const { replica } = this;
+        if (!replica || replica.closed || !this.rows) return { local: false, reason: "not-ready" };
+        if (tab.status?.phase === "stalled") return { local: false, reason: "unavailable" };
+        this.#look(() => replica.scopes);
+        const answer = await this.rows(tables);
+        if (answer.local) {
+          this.counts.fed += Object.values(answer.tables).filter((rows) => rows.whole === false).length;
+          tab.fed.newest = Math.max(tab.fed.newest, answer.version);
+        }
+        return structuredClone(answer);
+      },
+      onChange: listen(listeners.changed),
+      onStatus: listen(listeners.heard),
+    };
+    const tables = replicaTables({ key: tab.id, feedRows: (listener) => BUILDS.now.feedRows(source, listener), subscribe: listen(listeners.status), holdScope: () => ({ release() {} }) });
+    const cards = createCollection(tables.collection({ table: "cards", getKey: (card) => card.id }));
+    const tags = createCollection(tables.collection({ table: "card_tags", getKey: ({ card_id, tag }) => `${card_id} ${tag}` }));
+    const tagged = createLiveQueryCollection((q) => q.from({ tag: tags }).join({ card: cards }, ({ tag, card }) => eq(tag.card_id, card.id), "inner").select(({ tag, card }) => ({ id: card.id, tag: tag.tag, body: card.body })));
+    tagged.subscribeChanges(() => undefined);
+    const tell = (set) => (...args) => set.forEach((listener) => listener(...args));
+    tab.fed = { cards, tags, tagged, newest: -1, changed: tell(listeners.changed), heard: tell(listeners.heard), status: tell(listeners.status), stop: () => [tagged, cards, tags].forEach((collection) => void collection.cleanup()) };
+  }
+
+  /** How a tab's collections differ from the replica. */
+  #unfed({ id, fed }) {
+    const { db, shown } = this.replica;
+    if (!fed || fed.newest > shown || [fed.cards, fed.tags].some(({ status }) => status !== "ready")) return null;
+    this.counts.refed++;
+    const plain = (rows) => JSON.stringify(rows.map((row) => JSON.stringify(row)).sort());
+    const held = {
+      cards: fed.cards.toArray.map((card) => [card.id, card.owner, card.body]),
+      tags: fed.tags.toArray.map((tag) => [tag.card_id, tag.tag]),
+      tagged: fed.tagged.toArray.map((tag) => [tag.id, tag.tag, tag.body]),
+    };
+    const now = {
+      cards: db.selectArrays("SELECT id, owner, body FROM cards"),
+      tags: db.selectArrays("SELECT card_id, tag FROM card_tags"),
+      tagged: db.selectArrays("SELECT c.id, t.tag, c.body FROM card_tags t JOIN cards c ON c.id = t.card_id"),
+    };
+    for (const name of Object.keys(now)) if (plain(held[name]) !== plain(now[name])) return `${id} has its ${name} as ${plain(held[name])}, and the replica as ${plain(now[name])}`;
+    return null;
   }
 
   #unwatch(tab) {
     for (const watch of tab.watches) watch.stop();
     tab.watches = [];
+    tab.fed?.stop();
+    tab.fed = null;
   }
 
   /** As the link answers (`ObjectLink.query`). */
@@ -363,6 +421,10 @@ export class SimDevice {
   async outdated() {
     if (this.build !== "now" || this.world.busy(this)) return null;
     for (const tab of this.tabs) {
+      if (tab.fed && (await this.#ask(tab, "how many cards")).local) {
+        const wrong = this.#look(() => this.#unfed(tab));
+        if (wrong) return wrong;
+      }
       for (const watch of tab.watches) {
         if (watch.back) return watch.back;
         const now = await this.#ask(tab, watch.method);
@@ -381,6 +443,7 @@ export class SimDevice {
   #heard(tab, message) {
     switch (message.t) {
       case "changed":
+        tab.fed?.changed(message.tables, message.changedRows);
         for (const watch of tab.watches) {
           const { runs } = watch;
           watch.changed(message.tables, message.changedRows);
@@ -389,6 +452,7 @@ export class SimDevice {
         }
         return;
       case "state":
+        tab.fed?.heard(false);
         for (const watch of tab.watches) watch.heard(false);
         return;
       case "token?":
@@ -400,9 +464,12 @@ export class SimDevice {
         if (!tab.status && this.build === "now") this.#watch(tab);
         tab.status = message.status;
         for (const watch of tab.watches) watch.heard(message.status.phase === "stalled");
+        tab.fed?.status(message.status);
+        tab.fed?.heard(message.status.phase === "stalled");
         return;
       case "scopes":
         tab.held = message.held;
+        tab.fed?.heard(true);
         for (const watch of tab.watches) watch.heard(true);
         return;
       case "answer":
