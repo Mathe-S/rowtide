@@ -408,11 +408,15 @@ export class CopyWrites<Caller> {
     };
     copy.db.exec("SAVEPOINT instant_write");
     let result: CopyWriteResult;
+    let failure: unknown = new Error("SQLite ended the transaction as a write ran in it");
     try {
       result = copy.undo.record(write.id, () => runner.write(copy.storage(), input));
-    } catch {
+    } catch (error) {
+      failure = error;
       result = { local: false, reason: "unavailable" };
     }
+    // The disk failed. What the caller did before is taken back too, so this isn't about one write.
+    if (!copy.inOpenTransaction) throw failure;
     if (result.local && "value" in result) copy.db.exec("RELEASE instant_write");
     else copy.db.exec("ROLLBACK TO instant_write; RELEASE instant_write");
     return result;

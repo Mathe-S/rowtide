@@ -16,6 +16,7 @@ import {
 } from "../core/index.js";
 import { quote, readShape, TableWriter, userTables, type TableShape } from "./copy-tables.js";
 import { addClockOffset, installSavedWrites, SavedWrites } from "./saved-writes.js";
+import { savepoint, transaction } from "./transactions.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
 import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
 
@@ -112,7 +113,7 @@ export function upgradeCopy(db: Database) {
   const format = Number(db.selectValue("PRAGMA user_version"));
   if (format === COPY_FORMAT) return addClockOffset(db);
   if (format !== UPGRADABLE_FORMAT) return;
-  db.transaction(() => {
+  transaction(db, () => {
     installSavedWrites(db);
     db.exec(`PRAGMA user_version = ${COPY_FORMAT}`);
   });
@@ -160,7 +161,7 @@ export class CopyMigrationError extends Error {
  * job in `_jobs`, say) and is left out here.
  */
 export function createCopy(db: Database, header: NewCopyHeader, migrations: CopyMigrations) {
-  db.transaction(() => buildCopy(db, header, migrations));
+  transaction(db, () => buildCopy(db, header, migrations));
 }
 
 type NewCopyHeader = Omit<CopyHeader, "label" | "version" | "usedAt">;
@@ -171,7 +172,7 @@ type NewCopyHeader = Omit<CopyHeader, "label" | "version" | "usedAt">;
  * into the new) exist nowhere else, so there is no moment without them.
  */
 export function rebuildCopy(db: Database, header: NewCopyHeader, migrations: CopyMigrations, carry: () => void) {
-  db.transaction(() => {
+  transaction(db, () => {
     const named = (type: string) =>
       // Virtual tables first: those they keep their data in go with them.
       db.selectValues("SELECT name FROM sqlite_schema WHERE type = ? AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC", [type]) as string[];
@@ -318,7 +319,7 @@ export class DeviceCopy {
       pending: new Map([...this.#pending].map(([table, ids]) => [table, new Set(ids)])),
     };
     try {
-      return this.db.transaction(() => run());
+      return transaction(this.db, run);
     } catch (error) {
       this.#label = saved.label;
       this.#saved = saved.saved;
@@ -328,6 +329,12 @@ export class DeviceCopy {
       this.#pending = saved.pending;
       throw error;
     }
+  }
+
+  /** Whether the transaction it was in is still open: SQLite ends one by itself when the disk fails. */
+  get inOpenTransaction(): boolean {
+    this.#assertOpen();
+    return this.#sqlite3.capi.sqlite3_get_autocommit(this.db.pointer!) === 0;
   }
 
   /** The database as the object's storage, for Drizzle's `durable-sqlite` driver. */
@@ -546,7 +553,7 @@ export class DeviceCopy {
    * released; `inTransaction` puts them back if the whole rolls back.
    */
   #write(run: () => void) {
-    this.db.savepoint(() => run());
+    savepoint(this.db, run);
   }
 
   #applyChange(change: SyncTableChanges, changed: Set<string>, answered: Map<string, string[]>, rowsHeld: boolean) {

@@ -2,6 +2,7 @@ import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { copyPath, memoryFiles, personFolder, savedOrMemoryFiles, type CopyFiles, type CopyLocation } from "./copy-files.js";
 import { createCopy, DeviceCopy, objectKey, readHeader, rebuildCopy, upgradeCopy, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
 import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
+import { transaction } from "./transactions.js";
 import type { CopyWrite } from "../core/index.js";
 import type { Clock } from "../core/index.js";
 
@@ -239,7 +240,7 @@ export class CopyStore {
         db.exec(foreignKeysOff);
         createCopy(db, made, input.migrations);
         const built = db;
-        if (carried) built.transaction(() => carry(built));
+        if (carried) transaction(built, () => carry(built));
       } catch (error) {
         this.#files.close(path, db);
         this.#files.remove(path);
