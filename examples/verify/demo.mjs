@@ -2,8 +2,9 @@ import { current, expect, results, startWorker, status, until } from "./harness.
 
 /**
  * The public demo in a real browser: a board of one's own, a second person
- * with its link, the "go offline" button with two tabs, a title the server
- * refuses, and the limits that keep it affordable.
+ * with its link, cards moved by mouse, finger and keys, the "go offline"
+ * button with two tabs, a title the server refuses, and the limits that
+ * keep it affordable.
  */
 
 const titles = (page) => page.locator("[data-card]").evaluateAll((cards) => cards.map((card) => card.dataset.card));
@@ -14,9 +15,31 @@ const inColumn = (page, name, title) => until(async () => (await column(page, na
 const press = (page, name) => page.getByRole("button", { name, exact: true }).click();
 const card = (page, title) => page.locator(`[data-card="${title}"]`);
 
+const order = (page, name) => column(page, name).locator("[data-card]").evaluateAll((cards) => cards.map((card) => card.dataset.card));
+const ordered = async (page, name, wanted) => {
+  let last;
+  await until(async () => (last = await order(page, name)).join() === wanted.join(), `${name} never read ${wanted.join(", ")}`).catch((error) => {
+    throw new Error(`${error.message}: it reads ${last?.join(", ")}`);
+  });
+};
+const middle = async (locator) => {
+  const { x, y, width, height } = await locator.boundingBox();
+  return [x + width / 2, y + height / 2];
+};
+
 async function add(page, title, to = "To do") {
-  await page.getByLabel(`New card in ${to}`).fill(title);
-  await column(page, to).getByRole("button", { name: "Add" }).click();
+  await page.getByRole("button", { name: `New card in ${to}` }).click();
+  await page.getByRole("textbox", { name: `New card in ${to}` }).fill(title);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+}
+
+/** Through the status menu, as S opens it. */
+async function moveTo(page, title, to) {
+  await card(page, title).focus();
+  await page.keyboard.press("s");
+  await page.getByRole("combobox", { name: "Change status" }).fill(to);
+  await page.keyboard.press("Enter");
 }
 
 export async function verifyDemo(browser, port) {
@@ -48,9 +71,84 @@ export async function verifyDemo(browser, port) {
       two = await open(bo, link, "bo");
       await add(one, "Paint the fence");
       await has(two, "Paint the fence");
-      await card(two, "Paint the fence").getByRole("button", { name: "Move to Doing" }).click();
+      await moveTo(two, "Paint the fence", "Doing");
       await inColumn(one, "Doing", "Paint the fence");
       expect((await one.getByTestId("me").textContent()) !== (await two.getByTestId("me").textContent()), "both have the same name");
+    });
+
+    await check("a card dragged with the mouse lands between two others, for everyone", async () => {
+      await ordered(one, "Doing", ["Open this board in a second tab", "Paint the fence"]);
+      const [fromX, fromY] = await middle(card(one, "Drag this card to Doing").locator(".title"));
+      const [toX, toY] = await middle(card(one, "Paint the fence"));
+      await one.mouse.move(fromX, fromY);
+      await one.mouse.down();
+      await one.mouse.move(fromX + 20, fromY + 10, { steps: 4 });
+      await one.mouse.move(toX, toY - 28, { steps: 12 });
+      await one.mouse.up();
+      const wanted = ["Open this board in a second tab", "Drag this card to Doing", "Paint the fence"];
+      await ordered(one, "Doing", wanted);
+      await ordered(two, "Doing", wanted);
+      // Escape leaves a card where it was.
+      await one.mouse.move(toX, toY);
+      await one.mouse.down();
+      await one.mouse.move(fromX, fromY, { steps: 8 });
+      await one.locator("[data-dragged]").waitFor();
+      await one.keyboard.press("Escape");
+      await one.mouse.up();
+      await ordered(one, "Doing", wanted);
+    });
+
+    await check("a finger carries a card once it has rested on it, and scrolls when it hasn't", async () => {
+      const swipe = (restMs) =>
+        two.evaluate(async (restMs) => {
+          const card = document.querySelector('[data-card="Drag this card to Doing"]');
+          const list = document.querySelector('[data-column="done"] [data-list]').getBoundingClientRect();
+          const from = card.getBoundingClientRect();
+          const send = (type, target, clientX, clientY) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, clientX, clientY }));
+          send("pointerdown", card, from.x + 30, from.y + 15);
+          await new Promise((resolve) => setTimeout(resolve, restMs));
+          send("pointermove", window, list.x + 40, list.bottom + 200);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          send("pointerup", window, list.x + 40, list.bottom + 200);
+        }, restMs);
+      await swipe(0);
+      expect((await order(two, "Done")).join() === "Start a board", "a swipe moved it");
+      await swipe(400);
+      await ordered(two, "Done", ["Start a board", "Drag this card to Doing"]);
+      await ordered(one, "Done", ["Start a board", "Drag this card to Doing"]);
+    });
+
+    await check("the keys walk, move, rename, rank, remove and undo", async () => {
+      await card(one, "Drag this card to Doing").focus();
+      await one.keyboard.press("Shift+ArrowUp");
+      await ordered(two, "Done", ["Drag this card to Doing", "Start a board"]);
+      await one.keyboard.press("ArrowDown");
+      await one.keyboard.press("Enter");
+      await one.keyboard.type("Start a second board");
+      await one.keyboard.press("Enter");
+      await has(two, "Start a second board");
+      await until(() => one.evaluate(() => document.activeElement?.dataset.card === "Start a second board"), "the renamed card lost the focus");
+      await one.keyboard.press("p");
+      await one.keyboard.type("urgent");
+      await one.keyboard.press("Enter");
+      await card(two, "Start a second board").getByRole("button", { name: "Priority: Urgent" }).waitFor();
+      await one.keyboard.press("Backspace");
+      await gone(two, "Start a second board");
+      await one.keyboard.press("ControlOrMeta+z");
+      await card(two, "Start a second board").getByRole("button", { name: "Priority: Urgent" }).waitFor();
+      await ordered(two, "Done", ["Drag this card to Doing", "Start a second board"]);
+    });
+
+    await check("the menu finds a card and a command", async () => {
+      await one.keyboard.press("ControlOrMeta+k");
+      await one.keyboard.type("paint fence");
+      await one.keyboard.press("Enter");
+      await until(() => one.evaluate(() => document.activeElement?.dataset.card === "Paint the fence"), "the card has no focus");
+      await one.keyboard.press("ControlOrMeta+k");
+      await one.keyboard.type("shortcuts");
+      await one.keyboard.press("Enter");
+      await one.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
+      await one.keyboard.press("Escape");
     });
 
     await check("a title with an address in it shows at once, and the server's refusal undoes it", async () => {
@@ -67,7 +165,7 @@ export async function verifyDemo(browser, port) {
       await second.getByRole("button", { name: "Go online" }).waitFor();
       await add(second, "Written offline");
       await has(one, "Written offline");
-      await card(one, "Paint the fence").getByRole("button", { name: "Move to Done" }).click();
+      await moveTo(one, "Paint the fence", "Done");
       await inColumn(second, "Done", "Paint the fence");
       // Longer than a replica may hear nothing while its device is online.
       await new Promise((resolve) => setTimeout(resolve, 6_000));
@@ -99,7 +197,7 @@ export async function verifyDemo(browser, port) {
     if (process.env.ROWTIDE_SHOTS) {
       await one.screenshot({ path: `${process.env.ROWTIDE_SHOTS}/demo-wide.png` });
       await one.setViewportSize({ width: 375, height: 812 });
-      await one.screenshot({ path: `${process.env.ROWTIDE_SHOTS}/demo-narrow.png`, fullPage: true });
+      await one.screenshot({ path: `${process.env.ROWTIDE_SHOTS}/demo-narrow.png` });
       const welcome = await open(bo, worker.origin, "bo");
       await welcome.screenshot({ path: `${process.env.ROWTIDE_SHOTS}/demo-welcome.png` });
     }

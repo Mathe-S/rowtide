@@ -5,14 +5,24 @@ kit ([docs/kit.md](../../docs/kit.md)) with the limits a page open to
 everyone needs. It runs at [demo.rowtide.dev](https://demo.rowtide.dev).
 
 - [board.ts](./board.ts): the tables, rules and methods. Everyone with a
-  board's link is a member.
+  board's link is a member. A card moves "before that card", and the server
+  finds its place when the write gets there, so two people who move cards at
+  once end with the same order.
 - [worker.ts](./worker.ts): the Durable Objects, the limits, and visitors
   known by a cookie.
 - [filter.ts](./filter.ts): what a title may not say. Only the server has
   it, so a refused card shows for a moment and is then undone.
 - [network.ts](./network.ts): the "Go offline" button. It cuts the hub's
   connection, for all tabs of the browser.
-- [page.tsx](./page.tsx), [sync.ts](./sync.ts), [visit.ts](./visit.ts).
+- [project.tsx](./project.tsx): the board's page, with its keys, undo and
+  what each write came to. [drag.ts](./drag.ts) carries cards,
+  [menu.tsx](./menu.tsx) is the menu, both without a library.
+- [client.ts](./client.ts), [page.tsx](./page.tsx), [sync.ts](./sync.ts),
+  [visit.ts](./visit.ts), and [parts.ts](./parts.ts), which the page and the
+  server share.
+
+Press `?` on a board for its keys. The typeface is Geist, under the
+[Open Font License](./public/fonts/OFL.txt).
 
 ## Run it
 
@@ -63,5 +73,6 @@ openssl rand -hex 32 | pnpm wrangler secret put TOKEN_SECRET --config demo/wrang
 The first puts it at `demo.rowtide.dev`; for your own, give another `--domain`.
 Without the secret it answers no one. Another secret ends every board.
 `no-transform` in [_headers](./public/_headers) keeps Cloudflare from adding its
-analytics script to the pages, which the content policy refuses anyway. To close it, set `BOARDS_PER_DAY` to 0
-and deploy again: the last board ends within a day.
+analytics script to the pages, which the content policy refuses anyway. To
+close it, set `BOARDS_PER_DAY` to 0 and deploy again: the last board ends within
+a day.

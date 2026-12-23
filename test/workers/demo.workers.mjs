@@ -1,7 +1,8 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { MAX_CARDS } from "../../examples/demo/board";
+import { board } from "../../examples/demo/board";
 import { refusedTitle } from "../../examples/demo/filter";
+import { between, MAX_CARDS } from "../../examples/demo/parts";
 import demo, { Board, isBoard, makeName } from "../../examples/demo/worker";
 import { SOCKET_PROTOCOL, TOKEN_PROTOCOL_PREFIX } from "../../src/drizzle/index.ts";
 import { TestSocket, tokenFor } from "./support.mjs";
@@ -47,6 +48,20 @@ describe("a title", () => {
   });
 });
 
+describe("a place", () => {
+  it("is always between its two neighbours, wherever cards go", () => {
+    let seed = 7;
+    const places = [];
+    for (let round = 0; round < 500; round++) {
+      // A run at one spot, as someone moves cards there again and again, then anywhere.
+      const at = round < 200 ? 1 : (seed = (seed * 1103515245 + 12345) % 2 ** 31) % (places.length + 1);
+      places.splice(at, 0, between(places[at - 1] ?? "", places[at] ?? null));
+    }
+    expect(places).toEqual([...new Set(places)].sort());
+    expect(Math.max(...places.map((place) => place.length))).toBeLessThan(120);
+  });
+});
+
 describe("a board", () => {
   it("is reached only under a name the demo made, and until it ends", async () => {
     const now = Date.now();
@@ -68,6 +83,38 @@ describe("a board", () => {
     for (let held = 5; held < MAX_CARDS; held++) expect((await add(name, `Card ${held}`)).ok).toBe(true);
     expect(await add(name, "One more")).toMatchObject({ status: 409, error: { code: "conflict" } });
     expect((await call(name, { method: "list" })).value).toHaveLength(MAX_CARDS);
+  });
+
+  it("keeps the order cards are given", async () => {
+    const name = await makeName(env);
+    const change = (args) => call(name, { method: "change", args });
+    const column = async (wanted) => (await call(name, { method: "list" })).value.filter((card) => card.column === wanted).map((card) => card.id.slice(-1)).join("");
+    expect(await column("todo")).toBe("012");
+    await change({ id: "first-card-2", before: "first-card-0" });
+    expect(await column("todo")).toBe("201");
+    await change({ id: "first-card-0", before: "end" });
+    expect(await column("todo")).toBe("210");
+    await change({ id: "first-card-1", column: "doing", before: "first-card-3" });
+    expect([await column("todo"), await column("doing")]).toEqual(["20", "13"]);
+    // Before a card that has gone: at the end. Its other values alone: where it was.
+    await change({ id: "first-card-2", column: "doing", before: "someone-removed-it" });
+    await change({ id: "first-card-1", title: "Renamed", priority: 1 });
+    expect(await column("doing")).toBe("132");
+    expect(await change({ id: "first-card-1", priority: 5 })).toMatchObject({ status: 400 });
+    expect(await change({ id: "no-such-card", priority: 1 })).toMatchObject({ status: 404 });
+  });
+
+  it("gives the cards of a board made before places their order", async () => {
+    const [first, second] = Object.values(board.migrations.migrations);
+    const rows = await runInDurableObject(env.LEDGER.get(env.LEDGER.idFromName("an old board")), (_instance, state) => {
+      const { sql } = state.storage;
+      sql.exec(first);
+      for (let at = 0; at < 40; at++) sql.exec("INSERT INTO cards VALUES (?, 'x', 'todo', 'demo', ?)", `card-${39 - at}`, at);
+      sql.exec(second);
+      return sql.exec("SELECT created_at AS at, place FROM cards ORDER BY place").toArray();
+    });
+    expect(rows.map(({ at }) => at)).toEqual(Array.from({ length: 40 }, (_, at) => at));
+    for (const { place } of rows) expect(place).toMatch(/^[b-y][b-y]$/);
   });
 
   it("takes so many writes and no more", async () => {

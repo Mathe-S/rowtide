@@ -4,6 +4,7 @@ import { signedTokens, syncObject, syncWorker, type Verify } from "@rowtide/sync
 import { sql } from "drizzle-orm";
 import { board, cards, usage } from "./board";
 import { refusedTitle } from "./filter";
+import { between } from "./parts";
 
 /**
  * The public demo's Worker. Anyone may use it, so what they can do is
@@ -60,11 +61,11 @@ export async function isBoard(env: Env, name: string, now = Date.now()): Promise
 }
 
 const FIRST_CARDS = [
-  ["Open this board in a second tab", "todo"],
-  ["Go offline, then move a card", "todo"],
-  ["Add a card with a web address in it", "todo"],
-  ["Read the quickstart", "doing"],
-  ["Start a board", "done"],
+  ["Drag this card to Doing", "todo", 2],
+  ["Go offline, then move a card", "todo", 3],
+  ["Add a card with a web address in it", "todo", 4],
+  ["Open this board in a second tab", "doing", 0],
+  ["Start a board", "done", 0],
 ] as const;
 
 export class Board extends syncObject<typeof board.schema, typeof board.methods, Env>(board, {
@@ -95,7 +96,13 @@ export class Board extends syncObject<typeof board.schema, typeof board.methods,
     // Its first visit: some cards, and the time it ends.
     if ((await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(endOf(name));
-      this.write((db) => FIRST_CARDS.forEach(([title, column], at) => db.insert(cards).values({ id: `first-card-${at}`, title, column, author: "demo", createdAt: at }).run()));
+      this.write((db) => {
+        let place = "";
+        FIRST_CARDS.forEach(([title, column, priority], at) => {
+          place = between(place, null);
+          db.insert(cards).values({ id: `first-card-${at}`, title, column, priority, place, author: "demo", createdAt: at }).run();
+        });
+      });
     }
     if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS && request.headers.get("upgrade")) return new Response("This board is full", { status: 429 });
     return super.fetch(request);
