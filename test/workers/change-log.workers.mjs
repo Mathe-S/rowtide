@@ -1,6 +1,7 @@
-import { raiseVersion, reconcileTriggers } from "@rowtide/sync/cloudflare";
+import { changedRows, changedScopes, createSyncTables, pruneChanges, raiseVersion, reconcileTriggers } from "@rowtide/sync/cloudflare";
 import { all, notSent, own } from "@rowtide/sync/core";
 import { eq, inArray } from "drizzle-orm";
+import * as previous from "rowtide-previous/cloudflare";
 import { beforeEach, describe, expect, it } from "vitest";
 import { defineSync, visibility } from "../../examples/shared/define";
 import { cardComments, cards, cardsSchema, cardTags, roleOf } from "./definitions.mjs";
@@ -99,6 +100,36 @@ it("costs one row written for each row a statement writes, and reads no others",
     raiseVersion(sql, Date.now());
     expect(sql.exec("UPDATE things SET owner = 'cat' WHERE id = 500").rowsRead).toBeLessThan(10);
     expect(written("DELETE FROM things WHERE id = 1")).toBe(2);
+  }));
+
+it("takes over from the release before, and leaves a log that one reads", () =>
+  inObject("log-releases", ({ storage }) => {
+    const { sql } = storage;
+    createSyncTables(sql);
+    sql.exec("CREATE TABLE things (id INTEGER PRIMARY KEY, owner TEXT, n INTEGER)");
+    previous.reconcileTriggers(storage, rules);
+    const commit = (...statements) =>
+      storage.transactionSync(() => {
+        const at = raiseVersion(sql, Date.now());
+        for (const text of statements) sql.exec(text);
+        return at;
+      });
+    commit("INSERT INTO things (id, owner) VALUES (1, 'ann')");
+    expect(reconcileTriggers(storage, rules).created).toHaveLength(3);
+    expect(reconcileTriggers(storage, rules).created).toEqual([]);
+    for (const trigger of HOST["marks the row"]) sql.exec(trigger);
+    const at = commit("UPDATE things SET owner = 'bob'", "UPDATE things SET owner = 'cat'");
+    // The second write was logged inside out.
+    expect(sql.exec("SELECT typeof(at) AS at FROM _changes WHERE version = ?", at).one()).toEqual({ at: "real" });
+    for (const read of [changedScopes, previous.changedScopes]) expect(read(sql, at - 1, at).get("things").get("1")).toEqual(new Set(["ann", "cat"]));
+
+    // A rollback.
+    expect(previous.reconcileTriggers(storage, rules).created).toHaveLength(3);
+    expect(Object.fromEntries(previous.changedRows(sql, 0))).toEqual(Object.fromEntries(changedRows(sql, 0)));
+    commit("DELETE FROM things");
+    expect(Number.isFinite(previous.nextPruneDelay(sql, Date.now(), 1_000, false))).toBe(true);
+    expect(previous.pruneChanges(storage, Date.now() + 10, 0)).toEqual({ deleted: 3, more: false });
+    expect(pruneChanges(storage, Date.now() + 10, 0)).toEqual({ deleted: 0, more: false });
   }));
 
 describe("a row given to someone else", () => {
