@@ -81,7 +81,9 @@ export type VisibleResult =
 /**
  * The copy's own layout (`_copy`, `_undo`, `_undo_state`, the undo triggers,
  * and since 3 `_pending` and `_pending_ended`, `saved-writes.ts`). A copy of
- * layout 2 is upgraded in place when it opens (`upgradeCopy`); one of any
+ * layout 2 is upgraded in place when it opens (`upgradeCopy`). One of a later
+ * release (`isLater`), which a page meets after a rollback, or a tab left open
+ * across a deploy, is rebuilt with the writes that wait in it. One of any
  * other layout is rebuilt. A column that code of the same layout can do
  * without (`_pending.clock_offset`) is added without a new number.
  */
@@ -108,6 +110,9 @@ export function labelSchemaVersion(label: string): string {
   return at < 0 ? label : label.slice(0, at);
 }
 
+/** Whether a later release made the file: this one can't use it, and can read its header and the writes that wait in it. */
+export const isLater = (db: Database): boolean => Number(db.selectValue("PRAGMA user_version")) > COPY_FORMAT;
+
 /** Brings a copy of the layout before saved writes up to this one, in one transaction, and adds what this layout gained since; other layouts are left as they are. */
 export function upgradeCopy(db: Database) {
   const format = Number(db.selectValue("PRAGMA user_version"));
@@ -119,11 +124,13 @@ export function upgradeCopy(db: Database) {
   });
 }
 
-/** The copy's header, or null when the database isn't a copy of this layout or of the one it upgrades from. */
+/** The copy's header, or null when the database isn't a copy of this layout, of the one it upgrades from or of a later one. */
 export function readHeader(db: Database): CopyHeader | null {
   const format = Number(db.selectValue("PRAGMA user_version"));
-  if (format !== COPY_FORMAT && format !== UPGRADABLE_FORMAT) return null;
-  const row = db.selectObject("SELECT person, object, schema_version, label, version, created_at, used_at FROM _copy WHERE id = 1") as
+  if (format < UPGRADABLE_FORMAT) return null;
+  // Layout 4 (0.3) has these columns in `_replica`, and later ones keep them there.
+  const table = format > COPY_FORMAT && db.selectValue("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_replica'") ? "_replica" : "_copy";
+  const row = db.selectObject(`SELECT person, object, schema_version, label, version, created_at, used_at FROM ${table} WHERE id = 1`) as
     | { person: string; object: string; schema_version: string; label: string | null; version: number | null; created_at: number; used_at: number }
     | undefined;
   if (!row) return null;

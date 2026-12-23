@@ -46,8 +46,8 @@ not kept:
 - when the replica is deleted: sign-out, another person signing in, access
   lost, the browser evicting its files, or a file that is damaged or that the
   disk failed to read three times in a row;
-- when a page of an older version of Rowtide opens the replica: it rebuilds
-  it without them.
+- when a page of 0.1 opens a replica of 0.2, or one of 0.2.0-beta.6 or earlier
+  a replica of 0.3: it rebuilds it without them.
 
 A refusal counts as told once it was sent to the tab that made the write. If
 that tab closes or crashes in the moment before it reads it, no other tab

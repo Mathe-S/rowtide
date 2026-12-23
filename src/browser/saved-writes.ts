@@ -93,9 +93,11 @@ export function readEndedWrites(db: Database): LateOutcome[] {
   if (!columnsOf(db, "_pending_ended").size) return [];
   const rows = db.selectArrays("SELECT id, method, made_at, ended_at, outcome, error FROM _pending_ended ORDER BY ended_at, rowid") as EndedRow[];
   return rows.map(([id, method, madeAt, endedAt, outcome, error]) => {
-    const late: LateOutcome = { id, method, madeAt: Number(madeAt), endedAt: Number(endedAt), outcome: outcome === "expired" || outcome === "too-large" ? outcome : "refused" };
+    const late = { id, method, madeAt: Number(madeAt), endedAt: Number(endedAt) };
     const parsed = parse<WireError | null>(error, null);
-    return parsed ? { ...late, error: parsed } : late;
+    // 0.3's word for one it gave up though the object may have run it, with the reason as its error: `expired` and `too-large` say so here.
+    if (outcome === "unknown") return { ...late, outcome: parsed?.code === "too_large" ? "too-large" : "expired" };
+    return { ...late, outcome: outcome === "expired" || outcome === "too-large" ? outcome : "refused", ...(parsed ? { error: parsed } : {}) };
   });
 }
 

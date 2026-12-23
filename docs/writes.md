@@ -292,11 +292,17 @@ A confirmed write leaves no record: the person sees its rows.
 - **`unusedMs` without use** deletes the replica (30 days in the examples).
 - **An older build.** A page running 0.1 treats a 0.2 replica as unreadable
   and rebuilds it, without its saved writes. This happens while pages of
-  both versions are open after a deploy, and after rolling back.
+  both versions are open after a deploy, and after rolling back. 0.2.0-beta.6
+  and earlier do the same to a replica of 0.3.
 
 A schema change does keep them: the replica is built again, its saved writes
 and records are carried into the new file, and the writes run over the new
 snapshot.
+
+So does a page of this version that meets a replica of 0.3, after a rollback
+or in a tab left open across a deploy. A late outcome that 0.3 calls `unknown`
+reads `expired` or `too-large` here, which also mean that the server may have
+run the write.
 
 ## Ordering across a reconnect
 

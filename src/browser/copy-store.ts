@@ -1,6 +1,6 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { copyPath, memoryFiles, personFolder, savedOrMemoryFiles, type CopyFiles, type CopyLocation } from "./copy-files.js";
-import { createCopy, DeviceCopy, objectKey, readHeader, rebuildCopy, upgradeCopy, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
+import { createCopy, DeviceCopy, isLater, objectKey, readHeader, rebuildCopy, upgradeCopy, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
 import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
 import { setHostRules } from "./undo-log.js";
 import type { CopyWrite } from "../core/index.js";
@@ -190,11 +190,13 @@ export class CopyStore {
     let db: Database | null = null;
     let header: CopyHeader | null = null;
     let empty = false;
+    let later = false;
     // The writes a copy of this person and object saved: they go into one built in its place. Read before anything is written to the file.
     let carried: { writes: CopyWrite<unknown>[]; ended: LateOutcome[] } | null = null;
     try {
       db = await this.#files.open(path);
       header = readHeader(db);
+      later = header !== null && isLater(db);
       empty = !header && Number(db.selectValue("SELECT count(*) FROM sqlite_schema")) === 0;
       if (header && header.person === input.person && header.object === object) carried = { writes: readSavedWrites(db), ended: readEndedWrites(db) };
     } catch (error) {
@@ -207,7 +209,7 @@ export class CopyStore {
       }
     }
     this.#unread.delete(path);
-    let usable = carried !== null && header?.schemaVersion === input.schemaVersion;
+    let usable = carried !== null && !later && header?.schemaVersion === input.schemaVersion;
     if (db && usable) {
       try {
         upgradeCopy(db);

@@ -161,7 +161,8 @@ older one after a rollback.
    no instant write waiting or running in any of its tabs. The other tabs of
    its build go to the end of the lock's queue then.
 3. The asking build's tab takes the lock and opens the replicas from their
-   files.
+   files. A file of a later release is built again from a snapshot, with the
+   writes that wait in it.
 
 Tabs that let go read `waiting`, their queries and instant writes answer
 `not-ready`, and the host uses the server. They don't ask for the replicas
