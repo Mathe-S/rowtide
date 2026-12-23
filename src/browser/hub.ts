@@ -690,7 +690,7 @@ export class SyncHub<Caller> {
       },
       wipeCopy: async (spec) => {
         const session = this.#session;
-        if (!session) return;
+        if (!session || session !== made) return;
         // With no holder now, the copy stays until the object refuses again; it is unreachable meanwhile, since the link stopped.
         await this.#queueHolderWork(async () => {
           await this.#holder?.call("wipeCopy", { person: session.person, object: { kind: spec.kind, name: spec.name }, modes: [session.mode] });
