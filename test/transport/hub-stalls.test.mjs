@@ -102,6 +102,27 @@ describe("a holder that stops answering", () => {
     expect(f.board.ran).toEqual(["w1"]);
   });
 
+  it("tells the other tabs of a closed tab's write when it runs after all", async () => {
+    f.restart({ stallMs: 50 });
+    const frozen = freezable();
+    const on = f.tab();
+    f.hold(on, frozen.given);
+    on.open();
+    await f.current(on);
+    const closing = f.tab();
+    closing.open();
+    await f.current(closing);
+    // The object doesn't answer it: nothing else tells of its rows.
+    f.board.holdMutations = true;
+    frozen.freeze();
+    closing.send({ t: "call", id: 900, op: "write", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "house!" } } });
+    closing.send({ t: "bye" });
+    await until(() => expect(f.board.held).toHaveLength(1));
+    const before = on.changes().length;
+    frozen.thaw();
+    await until(() => expect(on.changes().slice(before)).toContainEqual(expect.objectContaining({ tables: ["cards"], changedRows: expect.anything() })));
+  });
+
   it("ends a tab's query the holder isn't answering, and its watch runs again", async () => {
     f.restart({ stallMs: 50 });
     const frozen = freezable();

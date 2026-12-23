@@ -1001,7 +1001,12 @@ export class ObjectLink<Caller> {
         this.#undoing++;
         void run
           .then(
-            (late) => (late.local && !attempt.taken ? this.#undoLate(holder, replica.id, write.id) : undefined),
+            (late) => {
+              if (!late.local) return;
+              if (!attempt.taken) return this.#undoLate(holder, replica.id, write.id);
+              // Its tab closed and the link sends it, so it stays.
+              if ("value" in late) this.#wrote(late);
+            },
             () => void (attempt.taken || this.#leaveOut.add(write.id)),
           )
           .finally(() => {
