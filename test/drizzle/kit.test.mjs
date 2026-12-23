@@ -45,6 +45,19 @@ describe("arguments", () => {
     for (const args of [null, "x", 1, []]) expect(refusal(() => parseArgs({}, args))).toBe("invalid_args: arguments must be an object");
   });
 
+  it("hold no half characters, however deep, so that the object and a replica store the same", () => {
+    const half = "\ud83d";
+    const given = { note: `a${half}`, more: [{ [`k${half}`]: half, fine: "😀", n: 1, no: null }] };
+    const got = { note: "a\ufffd", more: [{ "k\ufffd": "\ufffd", fine: "😀", n: 1, no: null }] };
+    const any = { check: (value) => value };
+    expect(parseArgs({ note: text(), more: any }, given)).toEqual(got);
+    expect(parseArgs({ "~standard": { version: 1, vendor: "test", validate: (value) => ({ value }) } }, given)).toEqual(got);
+    expect(given.note).toBe(`a${half}`);
+    // A key that would be a setter stays a key.
+    const odd = parseArgs({ more: any }, JSON.parse('{"more":{"__proto__":{"x":1}}}')).more;
+    expect([Object.keys(odd), odd.x]).toEqual([["__proto__"], undefined]);
+  });
+
   it("may be described by a schema library", () => {
     const standard = (validate) => ({ "~standard": { version: 1, vendor: "test", validate } });
     expect(parseArgs(standard((value) => ({ value: { doubled: value.n * 2 } })), { n: 2 })).toEqual({ doubled: 4 });

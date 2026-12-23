@@ -188,6 +188,14 @@ write under the same ID is their own. Confirmed writes use the same receipts
 when the host sends a mutation ID with them, as the kit does. The kit sends such
 a write once more, under the same ID, when the answer is lost.
 
+The arguments need a check of their own: text cut in the middle of an emoji holds
+half a character, of which the object and a replica each store something else. A
+row with it in its key then never reaches a device. The kit replaces such halves
+with `\ufffd` in every string of the described arguments, on both sides. Without the
+kit, do the same in the code both sides run, with `toWellFormed()` on every
+string before the method sees it. A method that cuts text itself, with or without
+the kit, must do so on what it cut.
+
 A device learns that a write was committed in one of two ways:
 
 - A delta's `applied` lists the caller's mutation IDs committed in its
