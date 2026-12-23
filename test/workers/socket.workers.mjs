@@ -6,7 +6,7 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineSync, drizzleSql, schemaVersionOf, syncCallerFor, visibility, wireError } from "../../src/drizzle/index.ts";
 import { cardComments, cards, cardsDefinition, cardsSchema, cardsSync, cardTags, members } from "./definitions.mjs";
-import { drain, EDITOR, label, OTHER, READER, tableOf, testObject } from "./support.mjs";
+import { drain, EDITOR, label, OTHER, READER, serving, tableOf, testObject } from "./support.mjs";
 
 /**
  * Replicas over the live socket (`SocketSync`), in the kit's object on
@@ -946,6 +946,55 @@ describe("rules beyond the definition's", () => {
   });
 });
 
+describe("a device that syncs again and again", () => {
+  const unavailable = { t: "error", error: { code: "unavailable" } };
+  /** How many answers a socket gets to that many `sync`s in a row, with the rows read for them. */
+  const answers = ({ ask, sync }, ws, count) => {
+    const read = sync.counters.rowsRead;
+    ws.sent.length = 0;
+    for (let at = 0; at < count; at++) ask(ws, 0);
+    const refused = ws.sent.filter(({ t }) => t === "error");
+    expect(refused).toEqual(refused.map(() => unavailable));
+    return { answered: count - refused.length, read: sync.counters.rowsRead - read };
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("is answered twenty times, then once every two seconds, and past that no row is read", async () => {
+    await serving(object)(cardsSync, [EDITOR, EDITOR], (served) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+      const [ws, other] = served.sockets;
+      // One went on the sync that `serving` opens with.
+      const first = answers(served, ws, 19);
+      expect(first.answered).toBe(19);
+      expect(first.read).toBeGreaterThan(0);
+      expect(answers(served, ws, 500)).toEqual({ answered: 0, read: 0 });
+      vi.setSystemTime(Date.now() + 1_900);
+      expect(answers(served, ws, 5).answered).toBe(0);
+      vi.setSystemTime(Date.now() + 200);
+      expect(answers(served, ws, 5).answered).toBe(1);
+      // Each socket has its own.
+      expect(answers(served, other, 5).answered).toBe(5);
+      vi.setSystemTime(Date.now() + 3_600_000);
+      expect(answers(served, ws, 30).answered).toBe(20);
+    });
+  });
+
+  it("gets no deltas once refused, and catches up with the sync that is answered", async () => {
+    await serving(object)(cardsSync, [EDITOR], (served) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+      const [ws] = served.sockets;
+      const { version: from } = syncState(served.sql);
+      answers(served, ws, 20);
+      ws.sent.length = 0;
+      served.commit("cards", "INSERT INTO cards (id, owner, body) VALUES ('late', 'x', 'y')");
+      expect(ws.sent).toEqual([]);
+      vi.setSystemTime(Date.now() + 2_000);
+      served.ask(ws, from);
+      expect(tableOf(ws.sent[0], "cards").upsert.ids).toEqual(["late"]);
+    });
+  });
+});
+
 describe("rows", () => {
   it("answers with the rows the person may hold, and the asked IDs they may not as removals", async () => {
     const reader = await synced(READER, "reader");
@@ -962,6 +1011,15 @@ describe("rows", () => {
     expect((await reader.next("delta")).tables).toEqual([{ table: "card_comments", upsert: { columns: [], ids: [], rows: [] }, remove: ["1"] }]);
     reader.send({ t: "rows", table: "notes", ids: ["n1"] });
     expect(await reader.next("error")).toEqual({ t: "error", error: { code: "invalid_args" } });
+  });
+
+  it("bring every row a list named, however long its ID", async () => {
+    const id = "x".repeat(1_001);
+    await mutate("cards.add", { id: "short", body: "x", owner: READER });
+    await object.inObject((state) => state.storage.sql.exec("UPDATE cards SET id = ? WHERE id = 'short'", id));
+    const reader = await synced(READER, "reader");
+    reader.send({ t: "rows", table: "cards", ids: [id] });
+    expect((await reader.next("delta")).tables[0].upsert.ids).toEqual([id]);
   });
 
   it("are ignored once the socket stopped being synced: the device hears why, and asks again after", async () => {
@@ -1012,15 +1070,6 @@ describe("a numbered sync", () => {
     const again = await drain(reader);
     expect(again.length).toBeGreaterThan(0);
     expect(again.every((message) => message.n === 9)).toBe(true);
-  it("bring every row a list named, however long its ID", async () => {
-    const id = "x".repeat(1_001);
-    await mutate("cards.add", { id: "short", body: "x", owner: READER });
-    await object.inObject((state) => state.storage.sql.exec("UPDATE cards SET id = ? WHERE id = 'short'", id));
-    const reader = await synced(READER, "reader");
-    reader.send({ t: "rows", table: "cards", ids: [id] });
-    expect((await reader.next("delta")).tables[0].upsert.ids).toEqual([id]);
-  });
-
     // A new role's snapshot too.
     await object.setMember(READER, "editor");
     await mutate("cards.add", { id: "d", body: "car", owner: READER });

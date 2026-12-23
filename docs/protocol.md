@@ -47,6 +47,11 @@ the rules below rely on.
 | `follow` | `scope`, `args` | One more [part of the object](#parts-of-an-object). |
 | `unfollow` | `scopes` | These parts no longer: a list of `{ scope, args }`. |
 
+A socket gets 20 whole answers in a row, to a `sync` or to a `follow` of a part
+it has, and then one every two seconds (`SyncLimits.wholeAnswers`). Past that the
+object answers `unavailable` without reading a row, the socket is no longer
+synced, and the device sends `sync` again later.
+
 Two more are the host's to handle, in the shape the link sends them:
 `auth` (`token`), answered with `authOk`, and `mut` (`id`, `method`, `args`,
 `now`, `life?`), answered with `mutResult` or an `error` with its `id`. A

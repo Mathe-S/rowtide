@@ -139,6 +139,10 @@ replica. See [auth and visibility](./auth-and-visibility.md#who-does-what).
 ## Transactions stop at one object
 
 Each object is one Durable Object, and each write is one of its
+Limits on sockets per person and on requests per address are yours too. Rowtide
+limits what one socket may ask for, and a part it doesn't hold is sent each time it
+asks ([what you must do](./auth-and-visibility.md#who-does-what)).
+
 transactions. No transaction spans two objects. On the server the engine never
 opens a write's transaction: the host does, and records the write's receipt
 inside it. The kit's object is such a host.
