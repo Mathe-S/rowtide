@@ -960,8 +960,11 @@ describe("rows", () => {
     });
     reader.send({ t: "rows", table: "card_comments", ids: ["1"] });
     expect((await reader.next("delta")).tables).toEqual([{ table: "card_comments", upsert: { columns: [], ids: [], rows: [] }, remove: ["1"] }]);
-    reader.send({ t: "rows", table: "notes", ids: ["n1"] });
-    expect(await reader.next("error")).toEqual({ t: "error", error: { code: "invalid_args" } });
+    // Tables without a rule: the host's, Rowtide's own, and none at all.
+    for (const table of ["notes", "_changes", 'cards"; DROP TABLE cards; --', "toString"]) {
+      reader.send({ t: "rows", table, ids: ["n1"] });
+      expect(await reader.next("error")).toEqual({ t: "error", error: { code: "invalid_args" } });
+    }
   });
 
   it("bring every row a list named, however long its ID", async () => {
