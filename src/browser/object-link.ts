@@ -485,13 +485,18 @@ export class ObjectLink<Caller> {
     return holder ? holder.saved === true : this.#saves;
   }
 
-  /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew. */
+  /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew, and one for `reload` when a page loaded since then does. */
   want() {
     this.#wanted++;
     if (this.#idleTimer) clearTimeout(this.#idleTimer);
     this.#idleTimer = null;
     this.#idleWithWrites = false;
     if (this.#stopped === "forbidden" && this.#wanted === 1) this.#stopped = null;
+    if (this.#stopped === "reload") {
+      this.#stopped = null;
+      // Opened again: it lists the writes the stop let go of here.
+      this.#replica = null;
+    }
     this.#drive();
   }
 

@@ -371,6 +371,25 @@ describe("wipes", () => {
     await until(() => expect(on.messages).toContainEqual({ t: "reload" }));
     expect(on.state()?.ended).toBe("reload");
   });
+
+  it("syncs again for a page that was reloaded, once the object is back at this code's schema", async () => {
+    const holding = await f.ready();
+    const ours = f.board.schema;
+    f.board.schema = "9.00000000000000ff";
+    f.server.openSockets(f.board)[0].connection.close(1006, "deploy");
+    await until(() => expect(holding.messages).toContainEqual({ t: "reload" }));
+    // The site still gives out this build: the object asks for the next one again.
+    const early = f.tab();
+    early.open();
+    await until(() => expect(early.messages).toContainEqual({ t: "reload" }));
+    f.board.schema = ours;
+    const reloaded = f.tab();
+    reloaded.open();
+    await f.current(reloaded);
+    expect(reloaded.state().ended).toBe(null);
+    expect((await reloaded.query("cards.mine")).value).toHaveLength(2);
+    expect([holding, early].map((tab) => tab.state().ended)).toEqual(["reload", "reload"]);
+  });
 });
 
 describe("view as", () => {
