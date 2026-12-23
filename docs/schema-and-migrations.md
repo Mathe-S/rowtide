@@ -187,6 +187,9 @@ it watches now runs itself, and without a `WHEN` that ends it every such
 write fails ("too many levels of trigger recursion"). An `updated_at`
 trigger needs `WHEN NEW.updated_at IS OLD.updated_at`, say. It makes no
 difference to the log whether your triggers run before Rowtide's or after.
+A table whose writes can set off another write of it, through a trigger of
+yours or a foreign key that acts, gets longer triggers for that. So add your
+triggers in a migration, before `reconcileTriggers` looks for them.
 
 ## Changing a rule
 

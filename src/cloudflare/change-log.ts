@@ -82,14 +82,20 @@ export const triggerName = (table: string, operation: Operation) => `${TRIGGER_P
  * - The first write logged inside another one doesn't begin where an entry
  *   from before both ends. The one around it, logged late, is no start then:
  *   half a millisecond on `at` says so, which nothing else reads.
+ *
+ * `nested: false` says that nothing writes the table while one of its own
+ * writes runs (`nestedWrites`), so writes are logged in their order and none of
+ * that is needed. The triggers are then a fifth as long, which every start of
+ * an object reads, and every first write of a table compiles.
  */
-export function triggerStatements(table: string, key: readonly string[], scope: string | null = null): Map<string, string> {
+export function triggerStatements(table: string, key: readonly string[], scope: string | null = null, { nested = true }: { nested?: boolean } = {}): Map<string, string> {
+  if (!nested) return plainStatements(table, key, scope);
   type Row = "NEW." | "OLD.";
   const scopeOf = (row: Row) => (scope ? `CAST(${row}${quote(scope)} AS TEXT)` : "NULL");
   const sameKey = `${rowIdSql(key, "OLD.")} IS ${rowIdSql(key, "NEW.")}`;
   /** `was`, `is`: whose the row was before this write and is after, `''` for no one's. */
   const merge = (was: string, is: string) => {
-    if (!scope) return "ON CONFLICT DO UPDATE SET deleted = excluded.deleted WHERE deleted <> excluded.deleted;";
+    if (!scope) return UNSCOPED_MERGE;
     const later = "(deleted <> excluded.deleted OR (excluded.deleted = 0 AND scope IS NOT excluded.scope))";
     const start = "coalesce(old_scope, scope, '')";
     const open = "typeof(at) = 'integer'";
@@ -119,6 +125,38 @@ export function triggerStatements(table: string, key: readonly string[], scope: 
       `CREATE TRIGGER ${quote(triggerName(table, "update"))} ${on("update")} BEGIN\n  ${log("NEW.", `CASE WHEN ${sameKey} THEN ${old} ELSE '' END`, now)}\n  ${log("OLD.", old, no, ` AND NOT (${sameKey})`)}\nEND`,
     ],
     [triggerName(table, "delete"), `CREATE TRIGGER ${quote(triggerName(table, "delete"))} ${on("delete")} BEGIN\n  ${log("OLD.", old, no)}\nEND`],
+  ]);
+}
+
+/** A row's second write in a version, in a table without a scope. */
+const UNSCOPED_MERGE = "ON CONFLICT DO UPDATE SET deleted = excluded.deleted WHERE deleted <> excluded.deleted;";
+
+/** The triggers where every write is logged in its order. */
+function plainStatements(table: string, key: readonly string[], scope: string | null): Map<string, string> {
+  const scopeOf = (prefix: "NEW." | "OLD.") => (scope ? `CAST(${prefix}${quote(scope)} AS TEXT)` : "NULL");
+  const sameKey = `${rowIdSql(key, "OLD.")} IS ${rowIdSql(key, "NEW.")}`;
+  // On a second write in the version, the start scope stays the first write's.
+  const start = "coalesce(old_scope, scope, '')";
+  const merge = scope
+    ? `ON CONFLICT DO UPDATE SET deleted = excluded.deleted, scope = excluded.scope,
+      old_scope = CASE WHEN ${start} IS excluded.scope THEN NULL ELSE ${start} END
+    WHERE deleted <> excluded.deleted OR scope IS NOT excluded.scope;`
+    : UNSCOPED_MERGE;
+  const log = (prefix: "NEW." | "OLD.", deleted: 0 | 1, oldScope: string, when = "") =>
+    `INSERT INTO _changes (version, tbl, row_id, deleted, at, scope, old_scope) SELECT v, ${literal(table)}, ${rowIdSql(key, prefix)}, ${deleted}, at, ${scopeOf(prefix)}, ${oldScope} FROM _sync_version WHERE id = 1${when}
+    ${merge}`;
+  const created = scope ? "''" : "NULL";
+  const movedFrom = scope
+    ? `CASE WHEN NOT (${sameKey}) THEN '' WHEN ${scopeOf("OLD.")} IS NOT ${scopeOf("NEW.")} THEN coalesce(${scopeOf("OLD.")}, '') END`
+    : "NULL";
+  const on = (operation: string) => `AFTER ${operation.toUpperCase()} ON ${quote(table)}`;
+  return new Map([
+    [triggerName(table, "insert"), `CREATE TRIGGER ${quote(triggerName(table, "insert"))} ${on("insert")} BEGIN\n  ${log("NEW.", 0, created)}\nEND`],
+    [
+      triggerName(table, "update"),
+      `CREATE TRIGGER ${quote(triggerName(table, "update"))} ${on("update")} BEGIN\n  ${log("NEW.", 0, movedFrom)}\n  ${log("OLD.", 1, "NULL", ` AND NOT (${sameKey})`)}\nEND`,
+    ],
+    [triggerName(table, "delete"), `CREATE TRIGGER ${quote(triggerName(table, "delete"))} ${on("delete")} BEGIN\n  ${log("OLD.", 1, "NULL")}\nEND`],
   ]);
 }
 
@@ -275,6 +313,7 @@ function reconcileRevision(storage: DurableObjectStorage, revision: string | und
 function reconcileTriggerNames(storage: DurableObjectStorage, rules: LoggedRules | undefined): { created: string[]; dropped: string[] } {
   const { sql } = storage;
   const wanted = new Map<string, string>();
+  const nested = rules?.tables.size ? nestedWrites(sql) : () => false;
   for (const rule of rules?.tables.values() ?? []) {
     const key = sql
       .exec<{ name: string }>("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", rule.name)
@@ -283,7 +322,7 @@ function reconcileTriggerNames(storage: DurableObjectStorage, rules: LoggedRules
     if (key.length === 0) throw new Error(`Ruled table ${rule.name} doesn't exist or has no primary key`);
     if (key.join("\n") !== rule.key.join("\n"))
       throw new Error(`Ruled table ${rule.name} has key (${key.join(", ")}) in SQLite but (${rule.key.join(", ")}) in its schema`);
-    for (const [name, statement] of triggerStatements(rule.name, rule.key, rule.scope?.column ?? null)) wanted.set(name, statement);
+    for (const [name, statement] of triggerStatements(rule.name, rule.key, rule.scope?.column ?? null, { nested: nested(rule.name) })) wanted.set(name, statement);
   }
   const present = sql
     .exec<{ name: string; sql: string }>(
@@ -320,6 +359,46 @@ function writtenBy(trigger: string): string[] {
   return [...text.matchAll(TRIGGER_WRITE)].map(([, name = ""]) => (/^["'`]/.test(name) ? name.slice(1, -1).replaceAll(name[0]! + name[0]!, name[0]!) : name.startsWith("[") ? name.slice(1, -1) : name));
 }
 
+/** By a table in lower case, those whose writes write it: through a trigger of the host's, or a foreign key that acts. */
+function tableWriters(sql: SqlStorage): Map<string, Set<string>> {
+  // The runtime's own tables (`_cf_KV`, `_cf_METADATA`, made by the alarm and KV APIs) refuse pragmas with SQLITE_AUTH.
+  const own = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'";
+  const known = new Map([...sql.exec<{ name: string }>(own)].map(({ name }) => [name.toLowerCase(), name]));
+  const writersOf = new Map<string, Set<string>>();
+  const writes = (writer: string, written: string) => {
+    const writers = writersOf.get(written.toLowerCase()) ?? new Set<string>();
+    writersOf.set(written.toLowerCase(), writers.add(known.get(writer.toLowerCase()) ?? writer));
+  };
+  const keys = sql.exec<{ child: string; parent: string }>(
+    `WITH tables AS MATERIALIZED (${own})
+    SELECT DISTINCT tables.name AS child, keys."table" AS parent FROM tables, pragma_foreign_key_list(tables.name) AS keys
+    WHERE upper(keys.on_update) IN ('CASCADE', 'SET NULL', 'SET DEFAULT') OR upper(keys.on_delete) IN ('CASCADE', 'SET NULL', 'SET DEFAULT')`,
+  );
+  for (const { child, parent } of keys) writes(parent, child);
+  const triggers = sql.exec<{ tbl_name: string; sql: string }>("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, ?) <> ?", TRIGGER_PREFIX.length, TRIGGER_PREFIX);
+  for (const trigger of triggers) for (const table of writtenBy(trigger.sql)) writes(trigger.tbl_name, table);
+  return writersOf;
+}
+
+/** Whether a write of a table can set off another write of it, before its own triggers have all run. */
+function nestedWrites(sql: SqlStorage): (table: string) => boolean {
+  const writersOf = tableWriters(sql);
+  return (table) => {
+    const own = table.toLowerCase();
+    const seen = new Set<string>();
+    const queue = [own];
+    while (queue.length) {
+      for (const writer of writersOf.get(queue.pop()!) ?? []) {
+        const name = writer.toLowerCase();
+        if (name === own) return true;
+        if (!seen.has(name)) queue.push(name);
+        seen.add(name);
+      }
+    }
+    return false;
+  };
+}
+
 /**
  * Tables whose writes can write a ruled table: the ruled tables, those that a
  * trigger on them has write one, and, through foreign keys with `CASCADE`,
@@ -329,27 +408,7 @@ function writtenBy(trigger: string): string[] {
 export function tablesReachingRules(sql: SqlStorage, ruled: Iterable<string>): Set<string> {
   const reaching = new Set(ruled);
   if (reaching.size === 0) return reaching;
-  // The runtime's own tables (`_cf_KV`, `_cf_METADATA`, made by the alarm and KV APIs) refuse pragmas with SQLITE_AUTH.
-  const tables = sql
-    .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'")
-    .toArray()
-    .map((row) => row.name);
-  /** By a table in lower case, those whose writes write it. */
-  const writersOf = new Map<string, Set<string>>();
-  const known = new Map(tables.map((name) => [name.toLowerCase(), name]));
-  const writes = (writer: string, written: string) => {
-    const writers = writersOf.get(written.toLowerCase()) ?? new Set<string>();
-    writersOf.set(written.toLowerCase(), writers.add(known.get(writer.toLowerCase()) ?? writer));
-  };
-  for (const child of tables) {
-    const keys = sql
-      .exec<{ table: string; on_update: string; on_delete: string }>('SELECT "table", on_update, on_delete FROM pragma_foreign_key_list(?)', child)
-      .toArray();
-    const acts = (action: string) => ["CASCADE", "SET NULL", "SET DEFAULT"].includes(action.toUpperCase());
-    for (const key of keys) if (acts(key.on_update) || acts(key.on_delete)) writes(key.table, child);
-  }
-  const triggers = sql.exec<{ tbl_name: string; sql: string }>("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, ?) <> ?", TRIGGER_PREFIX.length, TRIGGER_PREFIX);
-  for (const trigger of triggers) for (const table of writtenBy(trigger.sql)) writes(trigger.tbl_name, table);
+  const writersOf = tableWriters(sql);
   const queue = [...reaching];
   while (queue.length) {
     for (const writer of writersOf.get(queue.pop()!.toLowerCase()) ?? []) {
