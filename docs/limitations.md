@@ -188,11 +188,10 @@ browser:
 ## API stability before 1.0
 
 - Any 0.x minor release may break the API.
-- 1.0 waits for a review of the API's stability.
-- The public API is the eight entry points: `@rowtide/sync/core`, `/browser`,
-  `/cloudflare` and `/react`, and the kit's `@rowtide/sync/drizzle`,
-  `/drizzle/browser`, `/drizzle/cloudflare` and `/drizzle/react`. Deep imports into the package are not supported,
-  and the package's `exports` don't allow them.
+- The public API is the names listed in [Public names](./api.md), which also
+  says which of them 1.0 will keep and which are parts of the engine that may
+  still change after it. Deep imports into the package are not supported, and
+  the package's `exports` don't allow them.
 
 ## Upgrades and deploys
 

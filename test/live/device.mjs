@@ -1,6 +1,7 @@
 import sqlite3InitModule from "@sqlite.org/sqlite-wasm";
 import { ReplicaHolder, ReplicaStore, createSqliteLoader, HOLDER_IMMEDIATE_OPS, serveRpc, SyncHub } from "../../src/browser/index.ts";
-import { appNames, hubApp, UNUSED_MS } from "../../src/drizzle/browser/index.ts";
+import { appNames, hubApp } from "../../src/drizzle/browser/index.ts";
+import { UNUSED_MS } from "../../src/drizzle/browser/names.ts";
 import { deviceRunner } from "../../src/drizzle/index.ts";
 import { definition, SCHEMA_VERSION } from "./definition.mjs";
 

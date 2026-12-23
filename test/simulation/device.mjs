@@ -1,3 +1,4 @@
+import { feedRows } from "../../src/browser/rows-feed.ts";
 import * as browser from "../../src/browser/index.ts";
 import { deviceRunner } from "../../src/drizzle/index.ts";
 import * as previous from "../support/previous.mjs";
@@ -371,7 +372,7 @@ export class SimDevice {
       onChange: listen(listeners.changed),
       onStatus: listen(listeners.heard),
     };
-    const tables = replicaTables({ key: tab.id, feedRows: (listener) => BUILDS.now.feedRows(source, listener), subscribe: listen(listeners.status), holdScope: () => ({ release() {} }) });
+    const tables = replicaTables({ key: tab.id, feedRows: (listener) => feedRows(source, listener), subscribe: listen(listeners.status), holdScope: () => ({ release() {} }) });
     const cards = createCollection(tables.collection({ table: "cards", getKey: (card) => card.id }));
     const tags = createCollection(tables.collection({ table: "card_tags", getKey: ({ card_id, tag }) => `${card_id} ${tag}` }));
     const tagged = createLiveQueryCollection((q) => q.from({ tag: tags }).join({ card: cards }, ({ tag, card }) => eq(tag.card_id, card.id), "inner").select(({ tag, card }) => ({ id: card.id, tag: tag.tag, body: card.body })));

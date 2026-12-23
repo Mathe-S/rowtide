@@ -94,6 +94,14 @@ as a copy of it, you can keep the copy, with the changes above, or replace it:
 Every public name now says "replica" where it said "copy". The names on the
 left are gone; there are no aliases.
 
+Some names have left the package, since only Rowtide itself used them: the
+steps that build and upgrade a replica's file (`createCopy`, `upgradeCopy`,
+`rebuildCopy`, `readHeader`, `installUndoLog`, `installSavedWrites` and what
+goes with them), `deviceStorage`, `copyWrite`, `askHubToSignOut`, four waits of
+the link, and in `/cloudflare` `changedScopes`, `loggedVersions`,
+`appliedReceipts`, `countChangedRows` and `logSize`. What `/browser` repeated from
+`/core` is in `/core` alone. [Public names](api.md) lists all that is left.
+
 | 0.2 | 0.3 | Entry |
 |---|---|---|
 | `CopyMethods` | `ReplicaMethods` | core |
@@ -127,7 +135,7 @@ left are gone; there are no aliases.
 | `copyPath` | `replicaPath` | browser |
 | `CopyPhase` | `ReplicaPhase` | browser |
 | `CopyQueryArgs` | `ReplicaQueryArgs` | browser |
-| `CopySnapshot` | `ReplicaSnapshot` | browser |
+| `CopySnapshot` | `SyncSnapshot` | core |
 | `CopyState` | `ReplicaState` | browser |
 | `CopyStatus` | `ReplicaStatus` | browser |
 | `CopyStep` | `ReplicaStep` | browser |
@@ -137,9 +145,7 @@ left are gone; there are no aliases.
 | `CopyStoreConfig` | `ReplicaStoreConfig` | browser |
 | `CopyStoreOptions` | `ReplicaStoreOptions` | browser |
 | `CopyTableError` | `ReplicaTableError` | browser |
-| `copyWrite` | `replicaWrite` | browser |
 | `CopyWrites` | `ReplicaWrites` | browser |
-| `createCopy` | `createReplica` | browser |
 | `DeviceCopy` | `Replica` | browser |
 | `DeviceCopyHandle` | `ReplicaHandle` | browser |
 | `DeviceCopyOptions` | `ReplicaOptions` | browser |
@@ -148,13 +154,12 @@ left are gone; there are no aliases.
 | `OpenCopyInput` | `OpenReplicaInput` | browser |
 | `OpenedCopy` | `OpenedReplica` | browser |
 | `PendingWrites.forCopy` | `PendingWrites.forReplica` | browser |
-| `upgradeCopy` | `upgradeReplica` | browser |
 | `watchCopy` | `watchReplica` | browser |
 | `WipeCopyArgs` | `WipeReplicaArgs` | browser |
-| `CopyInboxItem` | `ReplicaInboxItem` | browser, core |
-| `CopyMigrations` | `ReplicaMigrations` | browser, core |
-| `CopyObject` | `ReplicaObject` | browser, core |
-| `CopyWrite` | `ReplicaWrite` | browser, core |
+| `CopyInboxItem` | `ReplicaInboxItem` | core |
+| `CopyMigrations` | `ReplicaMigrations` | core |
+| `CopyObject` | `ReplicaObject` | core |
+| `CopyWrite` | `ReplicaWrite` | core |
 | `CopyReader` | `ReplicaReader` | react |
 | `copyReader` | `replicaReader` | react |
 | `useCopyQuery` | `useReplicaQuery` | react |

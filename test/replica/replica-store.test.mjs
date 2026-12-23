@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ReplicaClosedError, ReplicaMigrationError, ReplicaStore, replicaPath, personFolder, readHeader } from "../../src/browser/index.ts";
+import { ReplicaClosedError, ReplicaMigrationError, ReplicaStore, replicaPath, personFolder } from "../../src/browser/index.ts";
+import { readHeader } from "../../src/browser/replica.ts";
 import { diskFiles, label, migrations, OTHER_SCHEMA, READER_CARD_COLUMNS, rowsOf, SCHEMA } from "../support/replicas.mjs";
 import { LOCATION, loadSqlite, storeConfig, UNUSED_MS } from "../support/replica/cards.mjs";
 

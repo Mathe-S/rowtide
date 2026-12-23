@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { STEADY_SOCKET_MS } from "../../src/browser/index.ts";
+import { STEADY_SOCKET_MS } from "../../src/browser/object-link.ts";
 import { CLOSE_TOKEN_EXPIRED, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
 import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
 import { PERSON, until } from "../support/transport/test-hub.mjs";

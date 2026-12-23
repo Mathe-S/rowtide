@@ -1,4 +1,5 @@
-import { changedScopes, createSyncTables, MAX_CATCH_UP_ROWS, MAX_DELTA_ROWS, pruneChanges, raiseVersion, ranges, reconcileTriggers, restartVersions, SocketSync, split, syncState } from "@rowtide/sync/cloudflare";
+import { createSyncTables, MAX_CATCH_UP_ROWS, MAX_DELTA_ROWS, pruneChanges, raiseVersion, ranges, reconcileTriggers, restartVersions, SocketSync, split, syncState } from "@rowtide/sync/cloudflare";
+import { changedScopes } from "../../src/cloudflare/change-log.ts";
 import { all, checksumOf, notSent, own, SYNC_PROTOCOL, syncReplicaSchema } from "@rowtide/sync/core";
 import { eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";

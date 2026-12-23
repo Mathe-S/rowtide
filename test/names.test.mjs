@@ -8,8 +8,7 @@ import { expect, it } from "vitest";
 const at = (path) => fileURLToPath(new URL(`../${path}`, import.meta.url));
 
 /** `<entry> <name>` of every export, and `<entry> <name>.<member>` of what it declares. */
-function publicNames() {
-  const entries = ["core", "browser", "cloudflare", "react"];
+function publicNames(entries = ["core", "browser", "cloudflare", "react"]) {
   const program = ts.createProgram(
     entries.map((entry) => at(`src/${entry}/index.ts`)),
     { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, target: ts.ScriptTarget.ES2022, skipLibCheck: true },
@@ -42,4 +41,19 @@ it("has every new name of the migration table, and no old one", () => {
     }
   }
   expect([...names].filter((name) => /cop(y|ies)/i.test(name))).toEqual([]);
+});
+
+it("lists every public name in docs/api.md, and no other", () => {
+  const listed = readFileSync(at("docs/api.md"), "utf8")
+    .split(/^## `@rowtide\/sync\//m)
+    .slice(1)
+    .flatMap((section) => {
+      const entry = section.slice(0, section.indexOf("`"));
+      const groups = section.slice(section.indexOf("**"));
+      return [...groups.matchAll(/`(\w+)`/g)].map(([, name]) => `${entry} ${name}`);
+    });
+  expect(new Set(listed).size).toBe(listed.length);
+  const entries = Object.keys(JSON.parse(readFileSync(at("package.json"), "utf8")).exports).map((entry) => entry.slice(2));
+  const exported = [...publicNames(entries)].filter((name) => !name.includes("."));
+  expect(listed.sort()).toEqual(exported.sort());
 });

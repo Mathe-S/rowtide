@@ -1,4 +1,5 @@
-import { appliedReceipts, raiseVersion, recordReceipt, RECEIPT_KEEP_MS } from "@rowtide/sync/cloudflare";
+import { raiseVersion, recordReceipt, RECEIPT_KEEP_MS } from "@rowtide/sync/cloudflare";
+import { appliedReceipts } from "../../src/cloudflare/receipts.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { drain, EDITOR, label, READER, testObject } from "./support.mjs";
 

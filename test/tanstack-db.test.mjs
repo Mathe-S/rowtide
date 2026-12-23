@@ -1,6 +1,7 @@
 import { createCollection, createLiveQueryCollection, createTransaction, eq } from "@tanstack/db";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { feedRows, ReplicaStore, ReplicaWrites } from "../src/browser/index.ts";
+import { ReplicaStore, ReplicaWrites } from "../src/browser/index.ts";
+import { feedRows } from "../src/browser/rows-feed.ts";
 import { createReplicaRunner, scope, scopeKey } from "../src/core/index.ts";
 import { replicaTables, TableUnavailableError } from "../src/tanstack-db/index.ts";
 import { EDITOR_CARD_COLUMNS, label, migrations, SCHEMA } from "./support/replicas.mjs";

@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { ReplicaStore, ReplicaTableError, rowIdSql } from "../../src/browser/index.ts";
+import { ReplicaStore, ReplicaTableError } from "../../src/browser/index.ts";
+import { rowIdSql } from "../../src/browser/replica-tables.ts";
 import { MAX_SYNC_ROW_IDS } from "../../src/core/index.ts";
 import { diskFiles, EDITOR_CARD_COLUMNS, label, migrations, OTHER_SCHEMA, READER_CARD_COLUMNS, rowsOf, SCHEMA } from "../support/replicas.mjs";
 import { loadSqlite, storeConfig } from "../support/replica/cards.mjs";

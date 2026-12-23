@@ -37,6 +37,10 @@ to 11.
 - **"Why does this person see this row?"** `explainRow` answers it on the server, from
   the rules that rows are sent by
   ([how](docs/auth-and-visibility.md#why-does-this-person-see-this-row)).
+- **Fewer public names, and a list of them** ([Public names](docs/api.md)): every
+  entry now names what it exports. 47 that only Rowtide used are gone, and what
+  `/browser` repeated from `/core` is in `/core` alone. The list says which names 1.0
+  will keep and which are engine parts that may still change after it.
 - **`drizzle-orm` is an optional peer dependency** (0.44 or later, before 1.0), for
   those four entries only.
 - **The kit's object notices a rule that changed without a new `rulesRevision`**,

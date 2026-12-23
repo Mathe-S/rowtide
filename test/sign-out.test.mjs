@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { askHubToSignOut, noChannels, objectKeyOf, signOuts } from "../src/browser/index.ts";
+import { noChannels, signOuts } from "../src/browser/index.ts";
+import { askHubToSignOut } from "../src/browser/sign-out.ts";
+import { objectKeyOf } from "../src/browser/endpoints.ts";
 
 function memoryStorage() {
   const items = new Map();

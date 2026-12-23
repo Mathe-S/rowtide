@@ -3,7 +3,8 @@ import { ReplicaStore, ReplicaWrites } from "../../src/browser/index.ts";
 import { concerns, RowChanges } from "../../src/browser/row-changes.ts";
 import { deviceStorage } from "../../src/browser/wasm-storage.ts";
 import { createReplicaRunner } from "../../src/core/index.ts";
-import { filterIn, rowsRead, trackedStorage } from "../../src/drizzle/index.ts";
+import { rowsRead, trackedStorage } from "../../src/drizzle/index.ts";
+import { filterIn } from "../../src/drizzle/tracking.ts";
 import { label, migrations, READER_CARD_COLUMNS, SCHEMA } from "../support/replicas.mjs";
 import { cardsRunner as runner, loadSqlite, MIA, storeConfig } from "../support/replica/cards.mjs";
 

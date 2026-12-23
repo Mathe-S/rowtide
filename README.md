@@ -199,6 +199,7 @@ or hide the code of a method, which is in the browser too. The
 | [Recovery](docs/recovery.md) | What mends itself, and troubleshooting |
 | [Limitations](docs/limitations.md) | Limits, supported browsers, stability and upgrades |
 | [Protocol](docs/protocol.md) | The messages and the files, and [why](docs/decisions/README.md) |
+| [Public names](docs/api.md) | Every name by entry, and which of them 1.0 keeps |
 | [Moving to 0.3](docs/migrating-to-0.3.md) | What a host on 0.2 changes |
 | [Examples](examples/README.md) | Four applications that run from the tarball |
 

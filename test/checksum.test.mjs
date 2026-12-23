@@ -1,6 +1,6 @@
 import initialize from "@sqlite.org/sqlite-wasm";
 import { expect, it } from "vitest";
-import { bindAll } from "../src/browser/index.ts";
+import { bindAll } from "../src/browser/replica-tables.ts";
 import { Checksum, checksumOf } from "../src/core/index.ts";
 
 // Both sides of a check: the object sums the values a message holds, the device what its own SQLite gives back for them.

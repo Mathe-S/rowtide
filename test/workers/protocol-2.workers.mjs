@@ -1,5 +1,6 @@
 import { SELF } from "cloudflare:test";
-import { objectLife, pruneChanges, raiseVersion, readSnapshot, recordReceipt, reconcileTriggers, snapshotLines, snapshotStream, SocketSync, syncState, visiblePage, writeOfAnotherLife } from "@rowtide/sync/cloudflare";
+import { objectLife, snapshotLines, pruneChanges, raiseVersion, readSnapshot, recordReceipt, reconcileTriggers, snapshotStream, SocketSync, syncState, writeOfAnotherLife } from "@rowtide/sync/cloudflare";
+import { visiblePage } from "../../src/cloudflare/visible-rows.ts";
 import { all, notSent, SNAPSHOT_PAGES, syncReplicaSchema } from "@rowtide/sync/core";
 import { and, eq, inArray, or, sql as statement } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";

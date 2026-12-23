@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { APPLIED_WINDOW_MS, RECEIPT_KEEP_MS, appliedReceipts, ranges, readReceipt, recordReceipt, split, writeTooOld } from "../src/cloudflare/index.ts";
+import { APPLIED_WINDOW_MS, RECEIPT_KEEP_MS, ranges, readReceipt, recordReceipt, split, writeTooOld } from "../src/cloudflare/index.ts";
+import { appliedReceipts } from "../src/cloudflare/receipts.ts";
 
 // A Durable Object's `sql.exec` over an in-memory database.
 function storage() {

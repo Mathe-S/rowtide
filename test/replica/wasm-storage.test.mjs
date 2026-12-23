@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { deviceStorage } from "../../src/browser/index.ts";
+import { deviceStorage } from "../../src/browser/wasm-storage.ts";
 import { loadSqlite } from "../support/replica/cards.mjs";
 
 // The replica's storage shape (the server's `ctx.storage`), over real SQLite WebAssembly in memory.
