@@ -21,8 +21,9 @@ beforeEach(async () => {
   await object.mutate("comments.add", { cardId: "c", body: "fine" });
 });
 
-const rulesOf = (tables) =>
+const rulesOf = (tables, rulesRevision) =>
   defineSync(cardsSchema, {
+    rulesRevision,
     roles: ["editor", "reader"],
     roleOf,
     tables: { members: notSent("test"), notes: notSent("test"), cards: visibility(cards, { roles: { editor: { rows: all }, reader: { rows: all } } }), cardTags: visibility(cardTags, { roles: { editor: { rows: all }, reader: { rows: all } } }), cardComments: visibility(cardComments, { roles: { editor: { rows: all } } }), ...tables },
@@ -73,6 +74,11 @@ it("a device that was away hears of it, by the log or by lists alone", async () 
   await object.mutate("cards.retag", { id: "a", tags: ["secret"] });
   expect(await askedAgain(rules, "cards", () => undefined, { from })).toEqual(["a", "c"]);
   expect(await askedAgain(rules, "cards", () => undefined, { from, limits: { catchUpRows: 0 } })).toEqual(["a", "c"]);
+});
+
+it("a new revision has every device ask once more, for the values an earlier release left there", async () => {
+  await askedAgain(rulesOf({ cards: masked(hidden, [cardTags]) }, "1"), "cards", tag);
+  expect(await askedAgain(rulesOf({ cards: masked(hidden, [cardTags]) }, "2"), "cards", () => undefined, { from: await object.version() })).toEqual(["a", "c"]);
 });
 
 it("a table without a rule may have been written at any time, so each sync asks again", async () => {

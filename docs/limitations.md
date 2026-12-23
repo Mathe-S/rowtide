@@ -215,6 +215,11 @@ shared worker from either build.
   closed near the end of a catch-up of over 500 rows, in tables whose rule
   has a `dependsOn` or a condition for the role. The server has the fix from
   0.2.0-beta.3 on. A new `revision` mends the replicas here too.
+- **0.2.0-beta.6 and earlier could keep rows or values a person may no longer
+  see,** with a rule in raw SQL that has an `OR`, triggers of the host's, a
+  scope column that compares loosely, or a mask that reads another table
+  ([the changelog](../CHANGELOG.md)). The server has the fixes from
+  0.2.0-beta.7 on. A new `revision` mends the replicas here too.
 
 Keep these stable across upgrades, or replicas and sign-out records are
 orphaned:

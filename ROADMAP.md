@@ -4,7 +4,7 @@ Rowtide is in beta. This is what stands between it and 1.0, in order.
 
 1. **Fixes** to replicas that miss rows or keep rows they shouldn't
    ([#14](https://github.com/Mathe-S/rowtide/issues/14)): 0.2.0-beta.2, and
-   0.2.0-beta.3 to 0.2.0-beta.6 for writes and rows that could be lost.
+   0.2.0-beta.3 to 0.2.0-beta.7 for writes and rows that could be lost.
 2. **A simulation** that runs the engine under a clock and a network it
    controls, and checks after every step that replicas hold what the server
    says ([#15](https://github.com/Mathe-S/rowtide/issues/15)).

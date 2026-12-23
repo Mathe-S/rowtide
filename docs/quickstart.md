@@ -25,7 +25,7 @@ pnpm add -D vite wrangler typescript @cloudflare/workers-types @types/react @typ
 pnpm pkg set type=module
 ```
 
-Keep the SQLite version: it is the one Rowtide 0.2.0-beta.6 depends on, and
+Keep the SQLite version: it is the one Rowtide 0.2.0-beta.7 depends on, and
 3.55 doesn't type-check beside it. pnpm may warn that it ignored the build
 scripts of `esbuild` and `workerd`; this guide works without them.
 
@@ -38,7 +38,7 @@ The package doesn't hold the examples, so take them from the repository, at
 the tag of the version you installed. Still in your folder:
 
 ```sh
-git clone --depth 1 --branch v0.2.0-beta.6 https://github.com/Mathe-S/rowtide.git ../rowtide
+git clone --depth 1 --branch v0.2.0-beta.7 https://github.com/Mathe-S/rowtide.git ../rowtide
 cp -R ../rowtide/examples/shared ../rowtide/examples/tsconfig*.json .
 mkdir -p notes/src
 cp ../rowtide/examples/notes/index.html ../rowtide/examples/notes/vite.config.ts ../rowtide/examples/notes/wrangler.jsonc notes/
