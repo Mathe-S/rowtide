@@ -40,8 +40,8 @@ importers:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
       rowtide-previous:
-        specifier: npm:@rowtide/sync@0.2.0-beta.6
-        version: '@rowtide/sync@0.2.0-beta.6(react@19.3.1)'
+        specifier: npm:@rowtide/sync@0.2.0-beta.7
+        version: '@rowtide/sync@0.2.0-beta.7(react@19.3.1)'
       typescript:
         specifier: 5.9.3
         version: 5.9.3
@@ -571,8 +571,8 @@ packages:
   '@rolldown/pluginutils@1.1.2':
     resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
 
-  '@rowtide/sync@0.2.0-beta.6':
-    resolution: {integrity: sha512-lsFXyJuoUKtnsN4S4EPY6q/bHi7Q6ddom9KXTd2Kuv9pTwDyyIjhABJoQWt6A+ACuPj8NNUwfVXzrvLZjk2Rxw==}
+  '@rowtide/sync@0.2.0-beta.7':
+    resolution: {integrity: sha512-JQ0fsQxZa+YLdkNy2Hf/u1Dyy8vIYbzwgZJWEmkmNdK8uHANg/PKzR2UPTVq/kYkbVGE/cF8ex0vpkiIMc3Wrg==}
     peerDependencies:
       react: ^19.0.0
     peerDependenciesMeta:
@@ -1727,7 +1727,7 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.2': {}
 
-  '@rowtide/sync@0.2.0-beta.6(react@19.3.1)':
+  '@rowtide/sync@0.2.0-beta.7(react@19.3.1)':
     dependencies:
       '@sqlite.org/sqlite-wasm': 3.54.1-build1
     optionalDependencies:
