@@ -62,7 +62,7 @@ Each carries the `n` of the socket's last `sync`.
 | --- | --- | --- |
 | `snapshot` | `path`, `schema` | Fetch a snapshot at `path`, then `sync` again. |
 | `delta` | `from`, `to`, `tables`, `applied`, `changed?`, `life?` | Per table, rows to upsert as they are now and IDs to remove. `applied`: the person's own writes in the range. `changed`: what the commit wrote, for the host's own queries. |
-| `visible` | `version`, `table`, `rows`, `part?`, `among?` | The IDs of the rows the person may hold, each with the version of its last write. |
+| `visible` | `version`, `table`, `rows`, `part?`, `among?` | The IDs of the rows the person may hold, each with the version of its last write, or one past the list's own for a row to fetch again whatever the device holds. |
 | `outcome` | `id`, `ran` | Whether there is a receipt for that write of the person's. |
 | `followed` | `scope`, `args`, and `version`, `tables`, `part?` or `refused` | The answer to `follow`: the rows of the part, as a delta has them, or why not (`invalid_args`, `too_large`). |
 | `unfollowed` | `scopes`, `version`, `tables`, `part?` | The answer to `unfollow`: under `remove`, the rows no other part of the device has. |

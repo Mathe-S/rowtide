@@ -90,6 +90,9 @@ methods must be right then, or refuse
 - With scopes, a method over a table sent in parts is local only when it
   says what it `needs`. Rowtide doesn't check that it reads nothing else.
 - 100 scopes per device and object, of 100 bytes each.
+- A commit to a table that a mask reads has devices fetch the masked rows
+  again, all of them unless the rule says which with `on()`
+  ([masks](./auth-and-visibility.md#masks-that-read-another-table)).
 - A write outside a device's parts still sends the row's ID to the devices of
   every role that may see it.
 

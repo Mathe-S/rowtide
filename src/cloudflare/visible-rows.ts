@@ -78,6 +78,41 @@ export function seesWholeTable(rule: TableRule<unknown, unknown, unknown, unknow
   return entry !== undefined && entry.rows === all && !entry.scoped && entry.masked.size === 0 && !rule.history;
 }
 
+/** By a role's masks, the tables they read besides the row itself, in lower case; null when that can't be told. */
+const maskTables = new WeakMap<object, ReadonlySet<string> | null>();
+
+/**
+ * Whether a mask of the role reads one of `tables`, so that a write there may
+ * change what is sent of rows that weren't written. SQLite says which tables
+ * the masks' own SQL opens; when it can't, the answer is yes.
+ */
+export function masksRead<Sql, Db extends AnyDb<Sql>>(
+  { db, sql: storage, build: { sql, raw, join } }: SyncSource<Sql, Db>,
+  rule: TableRule<Sql, unknown, unknown, unknown>,
+  role: string,
+  tables: readonly string[],
+): boolean {
+  const masked = rule.roles.get(role)?.masked;
+  if (!masked?.size || !tables.length) return false;
+  let read = maskTables.get(masked);
+  if (read === undefined) {
+    try {
+      const pages = new Map(storage.exec<{ rootpage: number; tbl_name: string }>("SELECT rootpage, tbl_name FROM sqlite_master WHERE rootpage > 0").toArray().map((row) => [row.rootpage, row.tbl_name.toLowerCase()]));
+      const steps = db.values<[addr: number, opcode: string, p1: number, p2: number]>(sql`EXPLAIN SELECT ${join([...masked.values()], raw(", "))} FROM ${raw(quote(rule.name))}`);
+      // A table or an index of it, named by the page it starts at.
+      const opened = steps.filter(([, opcode]) => opcode === "OpenRead" || opcode === "ReopenIdx").map(([, , , page]) => pages.get(page));
+      // The rows themselves are read once: a second time is a mask that looks at others of them.
+      const own = opened.indexOf(rule.name.toLowerCase());
+      if (own < 0 || opened.includes(undefined)) throw new Error("Not a plan this can read");
+      read = new Set(opened.filter((_, at) => at !== own) as string[]);
+    } catch {
+      read = null;
+    }
+    maskTables.set(masked, read);
+  }
+  return read === null || tables.some((table) => read!.has(table.toLowerCase()));
+}
+
 /** What the caller may hold of a table. `wheres`: the conditions of each query it takes, whose rows together are theirs. */
 type Visible<Sql> = { columns: readonly string[]; masked: ReadonlyMap<string, Sql>; wheres: Sql[][] };
 
@@ -276,13 +311,15 @@ function following<Sql>({ sql, raw, join }: SqlBuilder<Sql>, rule: { name: strin
  * The caller's visible row IDs of `table` with each row's version
  * (`VisibleIds`). `among`: only of the rows whose `column` holds one of
  * `ids`, for a device that has everything written up to now; their versions
- * are 0.
+ * are 0. `again`: what the device holds of these rows may be old though they
+ * weren't written (`masksRead`). Their version is then past the object's own,
+ * which has every device ask for them.
  */
 export function visibleIds<Sql, Db extends AnyDb<Sql>>(
   { db, sql: storage, rules, build }: SyncSource<Sql, Db>,
   caller: SyncCaller | null,
   table: string,
-  { among, parts }: { among?: { column: string; ids: readonly string[] }; parts?: Parts } = {},
+  { among, parts, again }: { among?: { column: string; ids: readonly string[] }; parts?: Parts; again?: boolean } = {},
 ): VisibleIds {
   const rule = ruleOf(rules, table);
   const { version, pruned } = syncState(storage);
@@ -294,9 +331,10 @@ export function visibleIds<Sql, Db extends AnyDb<Sql>>(
     const ids = JSON.stringify(among.ids);
     const named = [sql`CAST(${raw(column)} AS TEXT) IN (SELECT value FROM json_each(${ids}))`];
     if (isPlain(storage, rule, among.column)) named.unshift(sql`${raw(column)} IN (SELECT value FROM json_each(${ids}))`);
-    return { table, version, pruned, rows: read<Sql, [unknown]>(db, visible, (where) => select(build, rule, [], [...named, ...where])).map((row) => [String(row[0]), 0]) };
+    return { table, version, pruned, rows: read<Sql, [unknown]>(db, visible, (where) => select(build, rule, [], [...named, ...where])).map((row) => [String(row[0]), again ? version + 1 : 0]) };
   }
   const ids = idsOf(build, rule, db, visible);
+  if (again) return { table, version, pruned, rows: ids.map((id) => [id, version + 1]) };
   const logged = loggedVersions(storage, rule.name);
   return { table, version, pruned, rows: ids.map((id) => [id, Math.max(logged.get(id) ?? pruned, pruned)]) };
 }

@@ -135,14 +135,15 @@ A rule names, per role:
 - `scoped`: the role holds only rows whose scope column is the caller's,
   whatever `rows` says.
 - `masked`: sent columns that are sent as an expression instead of their
-  value.
+  value. It may read another table; name that one in `dependsOn`
+  ([what it costs](#masks-that-read-another-table)).
 
 and, for the whole table:
 
 - `scope`: the column that says whose a row is, and which caller ID it holds
   (`"userId"` or `"identity"`).
 - `dependsOn`: tables whose writes change which rows of this table a caller
-  sees. Wrap one in `own()` when its writes change visibility only for the
+  sees, or what a mask makes of them. Wrap one in `own()` when its writes change visibility only for the
   people its written rows belong to; that table needs a rule with a `scope`.
   Wrap one in `on()` when each row depends on [one row](#dependencies-on-one-row)
   of it.
@@ -220,6 +221,24 @@ or gets it masked, when over 500 parents were written, and for a device from
 before 0.3. So a dependency can always be written with `on()`; it saves the
 most where people hold the parents, or with `own()`
 ([why](decisions/0004-lists-among-parents.md)).
+
+### Masks that read another table
+
+The change log knows which rows were written, not which values a mask now
+gives. So when a table that a mask reads is written, each device with that mask
+fetches again all the rows it may hold of the masked table: a commit there
+costs about what opening the table does. SQLite tells Rowtide which tables a mask
+reads, and a mask over the row's own columns costs nothing more.
+
+- **Name one row with [`on()`](#dependencies-on-one-row)** when the mask reads
+  one: then only the rows under what was written are fetched. That goes by the
+  same conditions as the short list, so for a role that can't hold the other
+  table's rows all are fetched.
+- **`own()` holds for masks too.** Use it only when a write to someone else's
+  row can't change what the mask gives.
+- **Give the other table a rule.** For one with `notSent` nothing says
+  whether it was written while a device was away, so every connection fetches
+  the rows again. A rule without roles (`roles: {}`) sends nothing and is logged.
 
 ### When a rule is applied again
 
