@@ -15,7 +15,13 @@ export function Status({ status, offline }: { status: SyncStatus; offline: boole
   return (
     <p className="status" role="status" data-testid="status" data-status={JSON.stringify(status)}>
       <span className={`dot ${offline ? "offline" : status.phase}`} aria-hidden="true" />
-      <strong>{offline ? "Offline" : (PHASES[status.phase] ?? "Reload this page")}</strong>
+      {offline || PHASES[status.phase] ? (
+        <strong>{offline ? "Offline" : PHASES[status.phase]}</strong>
+      ) : (
+        <button type="button" onClick={() => location.reload()}>
+          Reload for the demo&apos;s new version
+        </button>
+      )}
       <span>
         {offline ? (status.waiting ? `${waiting} until you are back.` : "Everything still works, on the copy in this browser.") : status.waiting ? `${waiting} for the server.` : "Everything is saved on the server."}{" "}
         <small>{status.holding ? "This tab keeps the copy for all your tabs." : "Another tab of yours keeps the copy."}</small>
