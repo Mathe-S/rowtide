@@ -395,8 +395,9 @@ A confirmed write leaves no record: the person sees its rows.
   deleted. How its waiting writes ended is told to the tabs that made them,
   or as late outcomes, which are then in the hub's memory alone: they are lost
   if the browser closes before anyone has seen them.
-- **A file the browser evicted or that can't be read.** The replica is built
-  again from a snapshot, without them.
+- **A file the browser evicted, that is damaged, or that the disk failed to
+  read three times in a row.** The replica is built again from a snapshot,
+  without them. A full disk or a write that fails deletes nothing.
 - **`unusedMs` without use** deletes the replica (30 days in the kit).
 - **An older build.** A page running 0.1 treats a 0.2 replica as unreadable
   and rebuilds it, without its saved writes. This happens while pages of

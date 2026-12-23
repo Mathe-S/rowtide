@@ -101,7 +101,7 @@ export const MUTANTS = [
     from: "written.add(table);",
     to: "",
     caught: ["replica"],
-    seed: 172,
+    seed: 67,
   },
   {
     name: "a pruned log is replayed",
@@ -130,7 +130,7 @@ export const MUTANTS = [
   {
     name: "a rebase leaves the waiting writes undone",
     file: "src/browser/instant-writes.ts",
-    from: "ended = this.#saveSettled(settled.values());\n        for (const write of remaining) this.#runInto(runner, write, tables);",
+    from: "ended = this.#saveSettled(settled.values());\n        this.#runAll(runner, remaining, tables);",
     to: "ended = this.#saveSettled(settled.values());\n        remaining = [];",
     caught: ["replica"],
     seed: 21,
@@ -269,7 +269,7 @@ export const MUTANTS = [
     from: "const UPGRADABLE_FORMATS = [2, 3];",
     to: "const UPGRADABLE_FORMATS = [] as number[];",
     caught: ["told"],
-    seed: 2279,
+    seed: 2863,
   },
   {
     name: "a catch-up in several deltas moves on before its lists",

@@ -85,6 +85,7 @@ describe("the undo log", () => {
   });
 
   it("undoes inserts, updates and deletes newest first, on text, integer and composite keys", () => {
+    replica.db.exec("INSERT INTO scores VALUES ('seed', 1, 0)");
     const before = ["cards", "card_tags", "card_comments", "scores"].map((table) => rowsOf(replica.db, table));
     replica.db.transaction(() =>
       replica.undo.record("raw", () => {

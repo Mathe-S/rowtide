@@ -100,12 +100,13 @@ caller's role now, and answers a different one with a snapshot.
 No migration ever runs over an existing replica. When a replica opens,
 the store reads its header. If the person, object or schema version
 differs from the one being opened, the replica is built again. The
-same goes for a file that can't be read or has a replica format this build
-can't upgrade. When only the schema version differs, the writes saved in it
-are put into the new replica
+same goes for a file that is damaged, that the disk failed to read three times
+in a row, or that has a replica format this build can't upgrade. When only the
+schema version differs, the writes saved in it are put into the new replica
 ([below](#writes-that-wait-across-a-deploy)), and the change happens in the same
 file and in one transaction: until it is whole, the old replica and its writes are
-there.
+there. A full disk, or a write to it that fails, deletes nothing: the replica
+stays as it was, and is opened again later.
 
 1. The device code's migrations run in order on an empty database, in one
    transaction. A statement containing `-- objects only` (`OBJECT_ONLY`) is
@@ -121,6 +122,34 @@ there.
    than the device's, the hub stops every replica with `reload` and the tab
    calls `onReload`; pass it to `startDeviceSync` to ask the person to
    reload. Otherwise the replica tries again after ten minutes.
+
+### Triggers, CHECKs and generated columns
+
+A replica has everything your migrations make, but the object's rows arrive
+finished: its triggers and CHECKs have been over them.
+
+- **Triggers** of yours run on a device only while an instant write runs
+  there, each time it runs. They don't run when a snapshot or a change from
+  the server is applied, or when a waiting write is undone. What a trigger
+  writes comes from the server as rows, like any other. So a table that only a
+  trigger fills has rows on a device when it has a rule, and otherwise only
+  what waiting writes put there.
+- **CHECKs** hold for an instant write too: one that breaks a CHECK isn't
+  local and goes to the server, which decides. The server's rows aren't
+  checked again. A CHECK over a column the role isn't sent sees that column's
+  filler value ([below](#adding-a-table-or-a-column)), and SQLite looks at it
+  when a write inserts a row or changes a column the CHECK names. Such a write
+  may run on the server only.
+- **Generated columns** (`GENERATED ALWAYS AS`) are worked out by the device's
+  own SQLite; the value the server sends is left out. When one is made of a
+  column that a role isn't sent, it is made of the filler there and differs
+  from the server's. Leave it out of that role's `columns` too. Otherwise the
+  device shows the wrong value, and [a check](./recovery.md#a-replica-that-differs-from-the-server)
+  finds a difference that no snapshot mends.
+- **Foreign keys** aren't enforced on a device, and don't cascade there.
+- **Virtual tables** (FTS5, say) can't have a rule, and nothing fills them from
+  the server's rows or takes back what a trigger put in them. Mark their
+  statements, and those of their triggers, `-- objects only`.
 
 ## Writes that wait across a deploy
 

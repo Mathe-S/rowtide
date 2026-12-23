@@ -20,9 +20,10 @@ import {
   type UnfollowedMessage,
   type VisibleMessage,
 } from "../core/index.js";
-import { quote, readShape, TableWriter, userTables, type TableShape } from "./replica-tables.js";
+import { clearTable, quote, readShape, TableWriter, userTables, type TableShape } from "./replica-tables.js";
 import { RowChanges } from "./row-changes.js";
 import { addWriteColumns, installSavedWrites, SavedWrites } from "./saved-writes.js";
+import { outsideTransaction, savepoint, transaction, type SqliteCalls } from "./transactions.js";
 import { installUndoLog, UndoLog } from "./undo-log.js";
 import { deviceStorage, type DeviceSqlStorage } from "./wasm-storage.js";
 
@@ -149,23 +150,21 @@ export function labelSchemaVersion(label: string): string {
 }
 
 /** Brings a replica of an earlier layout up to this one, in one transaction; other layouts are left as they are. */
-export function upgradeReplica(db: Database) {
+export function upgradeReplica(sqlite3: SqliteCalls, db: Database) {
   const format = Number(db.selectValue("PRAGMA user_version"));
-  const addCaller = () => {
-    db.exec("ALTER TABLE _replica ADD COLUMN caller TEXT");
-    db.exec("ALTER TABLE _replica ADD COLUMN caller_at INTEGER");
-  };
   if (format === REPLICA_FORMAT && !db.selectValue("SELECT 1 FROM pragma_table_info('_replica') WHERE name = 'caller'"))
-    return db.transaction(() => {
+    return transaction(sqlite3, db, () => {
       db.exec("ALTER TABLE _pending ADD COLUMN sent INTEGER");
-      addCaller();
+      db.exec("ALTER TABLE _replica ADD COLUMN caller TEXT");
+      db.exec("ALTER TABLE _replica ADD COLUMN caller_at INTEGER");
     });
   if (!UPGRADABLE_FORMATS.includes(format)) return;
-  db.transaction(() => {
-    db.exec("ALTER TABLE _copy RENAME TO _replica");
-    db.exec("ALTER TABLE _replica ADD COLUMN life TEXT");
-    db.exec("ALTER TABLE _replica ADD COLUMN whole_at INTEGER");
-    addCaller();
+  transaction(sqlite3, db, () => {
+    // Not renamed: SQLite then checks every view of the host's, and one of a table that is gone would stop it.
+    const kept = "id, person, object, schema_version, label, version, created_at, used_at";
+    db.exec(HEADER_TABLE);
+    db.exec(`INSERT INTO _replica (${kept}) SELECT ${kept} FROM _copy`);
+    db.exec("DROP TABLE _copy");
     db.exec(SCOPES_TABLE);
     installSavedWrites(db);
     // The writes waiting in it ran over tables of its schema version.
@@ -227,11 +226,16 @@ export class ReplicaMigrationError extends Error {
  * (`undo-log.ts`), then the header. Migrations run only here: a replica built
  * by other code is built again, never migrated.
  *
+ * `carry` puts in the writes that waited in a file it takes the place of.
+ *
  * A statement marked `OBJECT_ONLY` writes to a table only objects have (a
  * job in `_jobs`, say) and is left out here.
  */
-export function createReplica(db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations) {
-  db.transaction(() => buildReplica(db, header, migrations));
+export function createReplica(sqlite3: SqliteCalls, db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations, carry: () => void) {
+  transaction(sqlite3, db, () => {
+    buildReplica(db, header, migrations);
+    carry();
+  });
 }
 
 type NewReplicaHeader = Omit<ReplicaHeader, "label" | "version" | "life" | "wholeAt" | "usedAt">;
@@ -241,8 +245,8 @@ type NewReplicaHeader = Omit<ReplicaHeader, "label" | "version" | "life" | "whol
  * one transaction: the writes that wait in the old one (`carry` puts them
  * into the new) exist nowhere else, so there is no moment without them.
  */
-export function rebuildReplica(db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations, carry: () => void) {
-  db.transaction(() => {
+export function rebuildReplica(sqlite3: SqliteCalls, db: Database, header: NewReplicaHeader, migrations: ReplicaMigrations, carry: () => void) {
+  transaction(sqlite3, db, () => {
     const named = (type: string) =>
       // Virtual tables first: those they keep their data in go with them.
       db.selectValues("SELECT name FROM sqlite_schema WHERE type = ? AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC", [type]) as string[];
@@ -413,7 +417,7 @@ export class Replica {
   /** The undo log of instant writes waiting for the object (`undo-log.ts`). */
   get undo(): UndoLog {
     this.#assertOpen();
-    this.#undo ??= new UndoLog(this.db, (table) => this.shape(table));
+    this.#undo ??= new UndoLog(this.#sqlite3, this.db, (table) => this.shape(table));
     return this.#undo;
   }
 
@@ -463,7 +467,7 @@ export class Replica {
       pending: new Map([...this.#pending].map(([table, ids]) => [table, new Set(ids)])),
     };
     try {
-      return this.db.transaction(() => run());
+      return transaction(this.#sqlite3, this.db, run);
     } catch (error) {
       this.#label = saved.label;
       this.#saved = saved.saved;
@@ -479,6 +483,12 @@ export class Replica {
       this.#pending = saved.pending;
       throw error;
     }
+  }
+
+  /** Whether the transaction it was in is still open: SQLite ends one by itself when the disk fails. */
+  get inOpenTransaction(): boolean {
+    this.#assertOpen();
+    return !outsideTransaction(this.#sqlite3, this.db);
   }
 
   /** The database as the object's storage, for Drizzle's `durable-sqlite` driver. */
@@ -515,7 +525,7 @@ export class Replica {
   /**
    * A snapshot fetched over HTTP after the object's `snapshot` message: every
    * listed table's rows are replaced, and the label and version saved. A
-   * label for another role first empties every table; one for another
+   * label other than the replica's first empties every table; one for another
    * schema empties the replica and isn't applied.
    */
   applySnapshot(snapshot: ReplicaSnapshot): SnapshotResult {
@@ -528,15 +538,14 @@ export class Replica {
     // Before it was emptied it may have shown rows of any table, also of one that has none now.
     const changed = new Set(this.#label === null ? userTables(this.db) : []);
     this.#write(() => {
-      if (this.#label !== null && this.#label !== snapshot.schema) {
-        for (const table of userTables(this.db)) {
-          if (new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear()) changed.add(table);
-        }
+      // Without a label it may hold pages of a snapshot for another role that was cut off.
+      if (this.#label !== snapshot.schema) {
+        for (const table of userTables(this.db)) if (clearTable(this.db, table)) changed.add(table);
       }
       for (const incoming of snapshot.tables) {
         const writer = new TableWriter(this.#sqlite3, this.db, this.#shape(incoming.table));
         try {
-          if (writer.clear()) changed.add(incoming.table);
+          if (clearTable(this.db, incoming.table)) changed.add(incoming.table);
           if (writer.upsert(incoming)) changed.add(incoming.table);
         } finally {
           writer.finish();
@@ -787,7 +796,7 @@ export class Replica {
     this.rowChanges.emptied();
     this.#write(() => {
       this.undo.clear();
-      for (const table of userTables(this.db)) new TableWriter(this.#sqlite3, this.db, this.#shape(table)).clear();
+      for (const table of userTables(this.db)) clearTable(this.db, table);
       this.#saveHeader(null, null, { life: null, wholeAt: null });
       this.db.exec("DELETE FROM _scopes");
     });
@@ -838,7 +847,7 @@ export class Replica {
     const [life, wholeAt] = [this.#life, this.#wholeAt];
     this.rowChanges.moved();
     try {
-      this.db.savepoint(() => run());
+      savepoint(this.#sqlite3, this.db, run);
     } catch (error) {
       this.#life = life;
       this.#wholeAt = wholeAt;

@@ -90,16 +90,25 @@ const parse = <T>(text: string | null, fallback: T): T => {
   }
 };
 
-/** The saved writes of a database, in order: for a store that carries them into a replica it builds again. */
-export function readSavedWrites<Caller>(db: Database): ReplicaWrite<Caller>[] {
-  const rows = db.selectArrays("SELECT id, method, args, made_at, caller, clock_offset, schema_version, life, sent FROM _pending ORDER BY seq") as PendingRow[];
+const columnsOf = (db: Database, table: string) => new Set(db.selectValues("SELECT name FROM pragma_table_info(?)", [table]) as string[]);
+
+/**
+ * The saved writes of a database, in order: also for a store that carries
+ * them into a replica it builds again, from any layout that has them.
+ * `madeFor`: the schema version of those that don't say theirs.
+ */
+export function readSavedWrites<Caller>(db: Database, madeFor: string | null = null): ReplicaWrite<Caller>[] {
+  const held = columnsOf(db, "_pending");
+  if (!held.size) return [];
+  const later = ["clock_offset", "schema_version", "life", "sent"].map((name) => (held.has(name) ? name : "NULL"));
+  const rows = db.selectArrays(`SELECT id, method, args, made_at, caller, ${later.join(", ")} FROM _pending ORDER BY seq`) as PendingRow[];
   return rows.map(([id, method, args, madeAt, caller, clockOffset, schemaVersion, life, sent]) => ({
     id,
     method,
     args: parse<Json>(args, null),
     now: Number(madeAt),
     ...(clockOffset === null ? {} : { clockOffset: Number(clockOffset) }),
-    ...(schemaVersion === null ? {} : { schemaVersion }),
+    ...((schemaVersion ?? madeFor) === null ? {} : { schemaVersion: schemaVersion ?? madeFor! }),
     ...(life === null ? {} : { life }),
     ...(sent === null ? {} : { sent: Number(sent) !== 0 }),
     caller: parse<Caller | null>(caller, null),
@@ -107,6 +116,7 @@ export function readSavedWrites<Caller>(db: Database): ReplicaWrite<Caller>[] {
 }
 
 export function readEndedWrites(db: Database): LateOutcome[] {
+  if (!columnsOf(db, "_pending_ended").size) return [];
   const rows = db.selectArrays("SELECT id, method, made_at, ended_at, outcome, error FROM _pending_ended ORDER BY ended_at, rowid") as EndedRow[];
   return rows.map(([id, method, madeAt, endedAt, outcome, error]) => {
     // Earlier builds wrote `too-large`, and didn't know whether the write had been sent.

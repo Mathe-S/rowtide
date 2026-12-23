@@ -44,7 +44,8 @@ not kept:
 - when they don't fit a new schema and `migrateWrite` says so: they are
   refused with `too_old_schema`;
 - when the replica is deleted: sign-out, another person signing in, access
-  lost, or the browser evicting its files;
+  lost, the browser evicting its files, or a file that is damaged or that the
+  disk failed to read three times in a row;
 - when a page of an older version of Rowtide opens the replica, as after a
   rollback from 0.3 to 0.2: it rebuilds it without them;
 - when the object was wiped while they waited: they are refused with
@@ -102,6 +103,18 @@ their `userId` stays, a write whose answer was lost may run twice
   ([masks](./auth-and-visibility.md#masks-that-read-another-table)).
 - A write outside a device's parts still sends the row's ID to the devices of
   every role that may see it.
+
+## Your schema on a device
+
+[Triggers, CHECKs and generated columns](./schema-and-migrations.md#triggers-checks-and-generated-columns)
+says how each works there.
+
+- Your triggers run with instant writes only, not over the server's rows.
+- A generated column made of a column the role isn't sent has another value than
+  on the server.
+- A CHECK over a column the role isn't sent can keep an instant write from
+  running on the device. It runs on the server then.
+- Virtual tables, such as FTS5's, aren't kept.
 
 ## Local retention
 
