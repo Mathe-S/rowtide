@@ -1,7 +1,7 @@
 /**
  * The engine broken on purpose, one change at a time: what shows that the
  * simulation sees such a fault. `from` stands once in `file`; `caught` is the
- * invariant it must break (run.mjs), and `seed` a run that shows it, so that
+ * invariant it must break (run.mjs), and `seed` (or a shortened `plan`) a run that shows it, so that
  * a pull request looks at one run each. When the plans change, `pnpm sim
  * --mutants` searches for a seed again and names it. The first ones take a
  * bug back that was really there.
@@ -365,7 +365,33 @@ export const MUTANTS = [
     from: "return this.#writesOf(replica).madeBy(runner, caller);",
     to: "return [];",
     caught: ["replica"],
-    seed: 20130,
+    // Too rare for a seed: the replica opens before its first token came, and a socket now opens sooner after a time offline.
+    plan: {
+      setup: { seed: 20130, devices: ["ann"], faults: ["cut", "tabs", "requests", "offline", "days", "replace"], skew: 0, numbers: true, limits: { deltaRows: 1, deltaSize: 133, catchUpRows: 6 }, checks: 0, unsent: [9, 34, 39, 25], pages: null, build: "now", builds: [] },
+      steps: [
+        { do: "run", at: 0, count: 1 },
+        { do: "write", device: 0, tab: 0, method: "cards.append", args: { id: "a", mark: "w4", refuse: false } },
+        { do: "run", at: 0, count: 1 },
+        { do: "replace", card: "c", owner: "bob" },
+        { do: "run", at: 0, count: 1 },
+        { do: "run", at: 0, count: 1 },
+        { do: "run", at: 0, count: 1 },
+        { do: "run", at: 0, count: 1 },
+        { do: "run", at: 0, count: 1 },
+        { do: "new-tab", device: 0 },
+        { do: "run", at: 0, count: 1 },
+        { do: "run", at: 0.987, count: 6 },
+        { do: "write", device: 0, tab: 0, method: "cards.append", args: { id: "c", mark: "w10", refuse: false } },
+        { do: "run", at: 0.253, count: 1 },
+        { do: "close-tab", device: 0, tab: 0 },
+        { do: "run", at: 0.744, count: 1 },
+        { do: "run", at: 0.917, count: 1 },
+        { do: "run", at: 0.7, count: 1 },
+        { do: "run", at: 0.847, count: 1 },
+        { do: "days", ms: 522049143 },
+        { do: "days", ms: 411504968 },
+      ],
+    },
   },
   {
     name: "rows of every part are sent",

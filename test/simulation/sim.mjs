@@ -74,8 +74,8 @@ function summary(counts) {
     .join(", ");
 }
 
-/** Spreads ranges of seeds over child processes. `find`: stop at the first failure of one of these kinds. */
-async function inChildren(file, ranges, workers, { until = null, find = null } = {}) {
+/** Spreads ranges of seeds over child processes. `find`: stop at the first failure of one of these kinds. `only`: run this plan instead of a seed's. */
+async function inChildren(file, ranges, workers, { until = null, find = null, only = null } = {}) {
   const started = performance.now();
   const failures = [];
   const counts = {};
@@ -83,7 +83,7 @@ async function inChildren(file, ranges, workers, { until = null, find = null } =
   const found = new AbortController();
   await Promise.all(
     Array.from({ length: workers }, async (_, at) => {
-      const out = await lines([self, "--child", JSON.stringify({ file, ranges, at, workers, until, find })], found.signal);
+      const out = await lines([self, "--child", JSON.stringify({ file, ranges, at, workers, until, find, only })], found.signal);
       if (find && out.some((line) => line.problem && find.includes(line.problem[0]))) found.abort();
       for (const line of out) {
         if (line.seed !== undefined) failures.push(line);
@@ -112,7 +112,7 @@ function lines(args, signal) {
   });
 }
 
-async function child({ file, ranges, at, workers, until, find }) {
+async function child({ file, ranges, at, workers, until, find, only }) {
   const { plan, simulate } = await import(file);
   const totals = {};
   let ran = 0;
@@ -120,7 +120,7 @@ async function child({ file, ranges, at, workers, until, find }) {
   for (const { from, count } of ranges) {
     for (let next = at; (count === null || next < count) && (until === null || Date.now() < until); next += workers) {
       const seed = from + next;
-      const { problem, counts, done } = await run(simulate, plan(seed));
+      const { problem, counts, done } = await run(simulate, only ?? plan(seed));
       ran++;
       for (const [name, value] of [...Object.entries(done ?? {}), ...Object.entries(counts ?? {})]) totals[name] = (totals[name] ?? 0) + value;
       if (!problem) continue;
@@ -195,7 +195,7 @@ async function mutants() {
       for (let next; (next = waiting.shift()); ) {
         const { mutant, at } = next;
         const file = await buildSimulation(`mutant-${at}`, mutant);
-        const { failures } = mutant.seed ? await inChildren(file, [{ from: mutant.seed, count: 1 }], 1) : { failures: [] };
+        const { failures } = mutant.seed || mutant.plan ? await inChildren(file, [{ from: mutant.seed ?? 1, count: 1 }], 1, { only: mutant.plan }) : { failures: [] };
         if (failures.some(({ problem }) => mutant.caught.includes(problem[0]))) {
           console.log(`caught  ${mutant.name} (${failures[0].problem[0]})`);
           left++;
