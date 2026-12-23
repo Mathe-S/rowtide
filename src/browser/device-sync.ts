@@ -862,11 +862,14 @@ class TabSync implements DeviceSync {
     });
     for (const entry of this.#entries.values()) {
       this.#send({ t: "open", object: entry.spec });
-      // A new hub knows of none.
+      // A new hub knows of none, and says so only of what it has.
       entry.usesTold = "";
       this.#setScopes(entry, NO_SCOPES);
       this.#tellUses(entry);
+      entry.writes = { pending: 0, lost: false };
+      this.#setLate(entry, NO_LATE);
     }
+    this.#update();
   }
 
   #attach(port: MessagePort, generation: string) {
