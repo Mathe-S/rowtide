@@ -13,7 +13,7 @@ export const MUTANTS = [
     from: "if (asked === undefined || asked === this.#asked) return true;",
     to: "return true;",
     caught: ["replica"],
-    seed: 5,
+    seed: 288,
   },
   {
     name: "what follows a failed message is applied",
@@ -21,7 +21,7 @@ export const MUTANTS = [
     from: "// What the failed messages carried is gone, so what comes after them doesn't fit until the `sync` below.\n    this.#asked++;",
     to: "",
     caught: ["replica"],
-    seed: 5,
+    seed: 223,
   },
   {
     name: "a stalled write is undone once, whether that works or not",
@@ -38,14 +38,6 @@ export const MUTANTS = [
     to: "",
     caught: ["stuck"],
     seed: 948,
-  },
-  {
-    name: "a refusal goes to a tab that has closed",
-    file: "src/browser/object-link.ts",
-    from: " && this.#host.hasTab(write.tab)",
-    to: "",
-    caught: ["told"],
-    seed: 5589,
   },
   {
     name: "a replaced row leaves no trace in the log",
@@ -454,5 +446,13 @@ export const MUTANTS = [
     to: "",
     caught: ["stuck"],
     seed: 4,
+  },
+  {
+    name: "a refusal is told before a replica has recorded it",
+    file: "src/browser/object-link.ts",
+    from: "!this.#saves && this.#hasTabFor(id)",
+    to: "this.#hasTabFor(id)",
+    caught: ["told"],
+    seed: 1326,
   },
 ];

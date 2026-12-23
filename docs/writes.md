@@ -209,6 +209,10 @@ A device learns that a write was committed in one of two ways:
 | `kept` | Not over yet: this page stops, the write stays on the device, and a later page sends it. | Saved in the file. |
 | `unknown`, sometimes with `error` | It was sent, no answer came, and none can any more. It ran once or not at all. | Gone with the replica. |
 
+A refusal is told once the replica has recorded it. In the moment when one tab
+hands the replicas over to another, it waits for the next one; if the browser
+closes first, the write goes out again on the next visit.
+
 `kept` is what a tab hears when it stops (`DeviceSync.stop()`), is asked to
 reload, or when the replica stops for a schema or a row it can't hold. The
 write ends later, and then shows among the

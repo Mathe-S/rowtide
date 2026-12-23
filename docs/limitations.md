@@ -62,10 +62,10 @@ Four gaps in what a person is told:
 - A refusal counts as told once it was sent to the tab that made the write. If
   that tab closes or crashes in the moment before it reads it, no other tab
   hears of it.
-- A refusal that arrives in the moment when no tab holds the replica is told at
-  once, and only the hub remembers it until the next tab has the replica open.
-  If the browser closes in between, the next visit sends the write again. Should
-  the server accept it then, it runs though the person heard that it was refused.
+- When the files are busy and a replica is in memory for a while, the refusal of
+  a write saved before that is told at once, and only the hub remembers it. If the
+  browser closes before the saved replica opens again, the next visit sends the
+  write again, and it may run.
 - When access ended, the replica goes, and what became of its waiting writes is
   in memory only: closing the browser before anyone has seen it loses it.
 - A write that goes out while no tab holds the replica (in the moment one

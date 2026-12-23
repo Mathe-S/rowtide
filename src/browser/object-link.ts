@@ -321,7 +321,7 @@ export class ObjectLink<Caller> {
   readonly #asks = new Map<string, Set<(answer: { ran: boolean } | null) => void>>();
   /** Told as each write is answered, and when the socket goes. */
   #onWord: (() => void) | null = null;
-  /** Refusals of writes no tab waits for, received with no replica open: recorded once one opens. */
+  /** Refusals received with no replica open: recorded once one opens, and then told. */
   #heldRefusals: ReplicaInboxItem[] = [];
   /**
    * Writes that ended here, or that a tab sends another way, while no replica
@@ -449,6 +449,18 @@ export class ObjectLink<Caller> {
     for (const id of ids) if (!this.pending.has(id)) this.#leaveOut.add(id);
   }
 
+  /** The tab that made this write is there to hear how it ends. */
+  #hasTabFor(id: string): boolean {
+    const tab = this.pending.get(id)?.tab;
+    return tab !== null && tab !== undefined && this.#host.hasTab(tab);
+  }
+
+  /** There is a replica to record how a write ended. */
+  get #replicaOpen(): boolean {
+    const holder = this.#host.holder();
+    return holder !== null && this.#replica?.generation === holder.generation;
+  }
+
   /** The replica keeps its writes on the device, however long the socket is down. With no holder, as the last replica opened did. */
   get #savesWrites(): boolean {
     if (this.#host.writeLimits) return false;
@@ -569,7 +581,7 @@ export class ObjectLink<Caller> {
     this.#stopped = reason;
     this.#stalled = this.#behind = this.#broken = false;
     const forbidden = reason === "forbidden";
-    const { forget, untold } = this.#writes.drop({ code: forbidden ? "forbidden" : "unavailable" }, this.#saves && !forbidden);
+    const { forget, untold } = this.#writes.drop({ code: forbidden ? "forbidden" : "unavailable" }, this.#saves && !forbidden, this.#replicaOpen);
     this.#forget(forget);
     if (forbidden) {
       // The replica goes, and its list with it: the tabs hear from here.
@@ -598,7 +610,7 @@ export class ObjectLink<Caller> {
     this.#closed = true;
     this.#idleWithWrites = false;
     this.#stalled = this.#behind = this.#broken = false;
-    this.#forget(this.#writes.drop({ code: ended ?? "unavailable" }, this.#saves && ended === undefined).forget);
+    this.#forget(this.#writes.drop({ code: ended ?? "unavailable" }, this.#saves && ended === undefined, this.#replicaOpen).forget);
     this.#closeSocket(1000, "closed");
     this.#live.closeAll(1000, "closed");
     this.#clearTimers();
@@ -1364,11 +1376,12 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     const replica = this.#replica;
     if (!holder || !replica || replica.generation !== holder.generation || this.#stopped || this.#closed) {
-      // No replica: deltas are dropped (the next holder syncs again); a refusal still settles, and the next opening leaves the write out.
-      // An answer settles too when there is no holder; one that is opening the replica confirms it there.
-      // One no tab waits for, or whose tab has closed, is held until a replica can record it.
+      // No replica: deltas are dropped (the next holder syncs again).
+      // An answer settles when there is no holder; one that is opening the replica confirms it there.
+      // A refusal is held until a replica can record it: told now, the write would still be in the file, and go out again should this hub end first.
+      // Only where replicas are in memory is it told at once, to a tab that waits, and the next opening leaves the write out.
       const refused = answers.filter((item) => item.t === "refused");
-      const waited = (id: string) => this.pending.all().some((write) => write.id === id && write.tab !== null && this.#host.hasTab(write.tab));
+      const waited = (id: string) => !this.#saves && this.#hasTabFor(id);
       this.#heldRefusals.push(...refused.filter((item) => !waited(item.id)));
       const heard = refused.filter((item) => waited(item.id));
       for (const item of heard) this.#leaveOut.add(item.id);
@@ -1687,7 +1700,8 @@ export class ObjectLink<Caller> {
     // Older holders answer without the lists.
     const writes = opened.writes ?? [];
     // Given up by the replica as too old, though how they ended is known here.
-    for (const { id } of opened.ended ?? []) if (this.#ran.has(id) || (this.#leaveOut.has(id) && !this.pending.has(id))) this.#clearLater.add(id);
+    const refused = (id: string) => this.pending.word(id)?.ok === false && this.#hasTabFor(id);
+    for (const { id } of opened.ended ?? []) if (this.#ran.has(id) || refused(id) || (this.#leaveOut.has(id) && !this.pending.has(id))) this.#clearLater.add(id);
     if (this.#saves) this.#ran.clear();
     // Ended here with no replica open, or sent another way by the tab that got no answer.
     const over = writes.filter((write) => this.#leaveOut.has(write.id) && !this.pending.has(write.id)).map((write) => write.id);

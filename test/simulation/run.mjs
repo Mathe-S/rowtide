@@ -128,6 +128,14 @@ export function plan(seed, length = 300) {
     for (let left = Math.floor(other7() * 8); left > 0; left--) steps.splice(Math.floor(other7() * steps.length), 0, { do: "pass", ms: 5_000 + Math.round(other7() * 70_000) });
   }
   for (const step of releases) steps.splice(Math.floor(more() * steps.length), 0, step);
+  // The holding tab closes around the refusal of another's write, and then the browser: rare by chance alone.
+  const other9 = random(seed ^ 0x510e5);
+  const some9 = (most) => ({ do: "run", at: Math.floor(other9() * 1000) / 1000, count: 1 + Math.floor(other9() * most) });
+  for (let left = other9() < 0.15 ? 4 : 0; left > 0; left--) {
+    const at = Math.floor(other9() * devices.length);
+    const refused = { do: "write", device: at, tab: 1, method: "cards.append", args: { id: pick(other9, CARDS), mark: `z${left}`, refuse: true } };
+    steps.push({ do: "new-tab", device: at }, some9(200), { do: "pass", ms: 1_000 }, refused, { do: "until-refused", device: at, at: other9() }, { do: "close-tab", device: at, tab: 0, leaves: true }, { do: "until-refused", device: at, at: other9(), read: true }, some9(6), { do: "browser", device: at });
+  }
   return { setup, steps };
 }
 
@@ -146,7 +154,7 @@ const REPLAYED = ["cut", "silent", "tabs", "browser", "disk", "requests", "offli
 export async function trace(seed, length) {
   const { setup, steps } = plan(seed, length);
   const faults = setup.faults.filter((name) => REPLAYED.includes(name)).concat("sleep");
-  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update", "site", "upgrade", "reload", "use"].includes(name));
+  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update", "site", "upgrade", "reload", "use", "until-refused"].includes(name));
   // A sleep every so often, and all of the log pruned: which entries are old depends on the clock.
   const played = kept.flatMap((step, at) => [...(step.do === "prune" ? [{ do: "pass", ms: 1 }, { ...step, window: 0 }] : [step]), ...(at % 40 === 39 ? [{ do: "sleep" }] : [])]);
   const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true, build: "now", builds: [], pages: null, limits: undefined, checks: 0, unsent: [], parts: undefined }, steps: played });
@@ -179,9 +187,9 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     for (const device of devices) device.start();
 
     // The build before ends every write that waits when a replica stops, also one that ran and whose answer was on its way.
-    // It also calls one `expired` without asking whether it had run.
+    // It also calls one `expired` without asking whether it had run, and one refused that its next page sends again.
     const lost = (device, write) =>
-      ("ok" in (write.heard ?? {}) && ["forbidden", "unavailable"].includes(write.heard?.error?.code)) || (device.wasBefore && write.late?.outcome === "expired");
+      ("ok" in (write.heard ?? {}) && ["forbidden", "unavailable"].includes(write.heard?.error?.code)) || (device.wasBefore && write.late?.outcome === "expired") || (write.unrecorded && write.heard.outcome === "refused");
     const noAccess = new Set();
     const mayNotSay = setup.build === "before" || setup.faults.includes("days") || steps.some((step) => step.do === "deploy");
     const compared = new Map();
@@ -294,6 +302,17 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           const ready = world.ready();
           if (!ready.length) return false;
           await world.run(ready[Math.floor(step.at * ready.length)], step.count);
+          return true;
+        }
+        case "until-refused": {
+          // The object has said no, and the device hasn't read it. Or it has (`read`), and the next holder hasn't begun.
+          const heard = () => (step.read ? device.refusalsRead : device.refusalsSent);
+          const before = heard();
+          for (let turn = 0; turn < 200 && heard() === before; turn++) {
+            const ready = world.ready().filter(({ name }) => !step.read || !name.includes("holder"));
+            if (!ready.length) return turn > 0;
+            await world.run(ready[Math.floor(((step.at * 997 * (turn + 1)) % 1) * ready.length)], 1);
+          }
           return true;
         }
         case "pass":

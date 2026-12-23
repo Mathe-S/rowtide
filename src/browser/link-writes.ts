@@ -259,12 +259,13 @@ export class LinkWrites<Caller> {
    * The link stops or closes, and its socket with it. The object's own word
    * on a write stands. Of the others, `kept` ones go again when the replica
    * next opens; else one that was never sent is refused with `error`, and
-   * one that was may have run.
+   * one that was may have run. With no replica open to forget a refused
+   * one (`recorded` false) it is `kept` too: it goes again, and is refused again.
    */
-  drop(error: WireError, kept: boolean): DroppedWrites {
+  drop(error: WireError, kept: boolean, recorded = true): DroppedWrites {
     const ends = this.pending.all().map((write): [PendingWrite<Caller>, WriteOutcome] => {
       const word = this.pending.word(write.id);
-      if (word) return [write, endOf(word)];
+      if (word && (word.ok || !kept || recorded)) return [write, endOf(word)];
       if (kept) return [write, { outcome: "kept" }];
       return [write, { outcome: write.sent === false ? "refused" : "unknown", error }];
     });

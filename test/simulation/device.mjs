@@ -42,6 +42,9 @@ export class SimDevice {
   release = 1;
   site = 1;
   problems = [];
+  /** Refusals of its writes the object has sent, and those it has read. */
+  refusalsSent = 0;
+  refusalsRead = 0;
   /** Statements the disk still takes before one fails, or null. */
   failAfter = null;
   /** The writes this browser's hub read a refusal of. */
@@ -319,6 +322,8 @@ export class SimDevice {
         if (write.heard) this.problems.push(["told", `${write.method} ${message.id} settled twice: ${JSON.stringify([write.heard, message])}`]);
         // The build before says only whether it was saved.
         write.heard = { ...message, outcome: message.outcome ?? (message.ok ? "confirmed" : "refused") };
+        // The build before may tell of a refusal that no replica has recorded.
+        write.unrecorded = this.build === "before";
         if (write.heard.outcome === "unknown") this.counts.unknown++;
         if (write.heard.outcome === "kept") this.counts.kept++;
         return;
@@ -440,11 +445,15 @@ export class SimDevice {
           protocols,
           (data) => {
             this.log?.(`${this.name} <= ${data.slice(0, 300)}`);
+            if (/^{"t":"error","id"/.test(data)) this.refusalsSent++;
             world.send(down, () => {
               this.log?.(`${this.name}    reads ${data.slice(0, 80)}`);
               if (!open) return;
               const { t, id } = data.startsWith("{") ? JSON.parse(data) : {};
-              if (t === "error" && id) this.#refusals.add(id);
+              if (t === "error" && id) {
+                this.refusalsRead++;
+                this.#refusals.add(id);
+              }
               handlers.message(data);
             });
           },
@@ -461,7 +470,10 @@ export class SimDevice {
               const { t, id } = data.startsWith("{") ? JSON.parse(data) : {};
               if (t === "mut" && this.build === "now" && this.release !== object.release && object.sockets.has(ws))
                 this.problems.push(["schema", `${id} goes to an object of release ${object.release} as release ${this.release} wrote it`]);
-              if (t === "mut" && this.build === "now" && this.#refusals.has(id)) this.problems.push(["told", `${id} is sent again after its refusal`]);
+              // One that ran goes out again for its receipt, and may be refused when the object started over since.
+              const { heard, unrecorded } = (t === "mut" && this.writes.get(id)) || {};
+              if (heard?.outcome === "refused" && !unrecorded) this.problems.push(["told", `${id} is sent again after its person heard that it was refused`]);
+              if (t === "mut" && this.build === "now" && this.#refusals.has(id) && !object.everRan.has(id)) this.problems.push(["told", `${id} is sent again after its refusal`]);
               world.send(up, () => object.receive(ws, data));
             },
             close: () => connection.cut(false),

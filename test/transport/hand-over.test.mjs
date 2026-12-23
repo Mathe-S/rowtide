@@ -108,7 +108,7 @@ describe("a hub asked to let its holder go", () => {
       expect((await tab.query("cards.mine")).value.map((card) => card.body)).toContain("left waiting");
     });
 
-  it("tells a write's tab how it ended while there is no holder, and doesn't take the write up again as another's", async () => {
+  it("tells a write's tab that it ran while there is no holder, and that it was refused once a replica has recorded it", async () => {
     const before = f.holder();
     const tab = await holding("one", before);
     f.board.holdMutations = true;
@@ -123,10 +123,12 @@ describe("a hub asked to let its holder go", () => {
     f.board.cards.delete("a");
     f.board.release();
     await until(() => expect(tab.settled("write-kept")).toMatchObject({ outcome: "confirmed" }));
-    await until(() => expect(tab.settled("write-refused")).toMatchObject({ outcome: "refused" }));
-    expect(tab.writes().pending).toBe(0);
+    // The file still has it: told now and the browser closed, the next visit would send it again.
+    expect(tab.writes().pending).toBe(1);
+    expect(tab.settled("write-refused")).toBeUndefined();
 
     f.hold(tab);
+    await until(() => expect(tab.settled("write-refused")).toMatchObject({ outcome: "refused" }));
     await until(async () => expect((await tab.inspect()).writes).toEqual([]));
     await until(() => expect(tab.writes().pending).toBe(0));
     expect(f.board.cards.has(kept)).toBe(true);
@@ -170,6 +172,31 @@ describe("a hub asked to let its holder go", () => {
     expect(tab.status().phase).toBe("waiting");
   });
 
+  it("sends a write refused in that moment again on the next visit when no tab was told", async () => {
+    const before = f.holder();
+    const tab = await holding("one", before);
+    f.board.holdMutations = true;
+    await tab.write("cards.setBody", { id: "a", body: "refused" }, "write-refused");
+    await until(() => expect(f.board.held).toHaveLength(1));
+    tab.send({ t: "holder-release", generation: "one" });
+    await until(() => expect(tab.state().holder).toBe(false));
+    await before.close();
+    f.board.refuse.add("cards.setBody");
+    f.board.release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    f.hub.close();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(tab.settled("write-refused")?.outcome).not.toBe("refused");
+
+    // The browser starts again: refused once more, and now it is told, as an earlier visit's.
+    f.restart();
+    const next = f.tab();
+    f.hold(next);
+    next.open();
+    await until(() => expect(next.late()).toMatchObject([{ id: "write-refused", outcome: "refused" }]));
+    expect(f.board.ran).toEqual([]);
+  });
+
   describe("whose saved writes are too old to send once a replica opens", () => {
     /** A write made offline that went out while the hub had no holder: the replica still lists it as never sent. */
     async function sentWithoutHolder(method, args) {
@@ -203,8 +230,9 @@ describe("a hub asked to let its holder go", () => {
       const { tab, back } = await sentWithoutHolder("cards.setBody", { id: "a", body: "refused" });
       f.board.cards.delete("a");
       back();
-      await until(() => expect(tab.settled("write-out")).toMatchObject({ outcome: "refused" }));
+      await until(() => expect(f.muts()).toHaveLength(1));
       await opened(tab);
+      await until(() => expect(tab.settled("write-out")).toMatchObject({ outcome: "refused" }));
       expect(tab.late() ?? []).toEqual([]);
     });
 
@@ -299,13 +327,39 @@ describe("a hub asked to let its holder go", () => {
         f.board.cards.delete("a");
         const refuse = async () => {
           f.board.release();
-          await until(() => expect(tab.settled("write-refused")).toMatchObject({ outcome: "refused" }));
+          // Before it there is no replica to record it: the one in memory hears of it first.
+          if (when === "during") await until(() => expect(tab.settled("write-refused")).toMatchObject({ outcome: "refused" }));
         };
         if (when === "before") await refuse();
         await throughMemory(tab, when === "during" ? refuse : undefined);
+        expect(tab.settled("write-refused")).toMatchObject({ outcome: "refused" });
         expect(tab.late() ?? []).toEqual([]);
         expect(f.muts()).toHaveLength(1);
       });
+
+    it("tells the others of a write refused after its tab closed, while there was no holder", async () => {
+      const memory = memoryHolder();
+      const other = f.tab();
+      const channel = other.hold(memory, "in memory");
+      f.ports.push(channel.port1, channel.port2);
+      other.open();
+      await f.current(other);
+      const maker = f.tab();
+      maker.open();
+      await f.current(maker);
+      f.board.holdMutations = true;
+      await maker.write("cards.setBody", { id: "a", body: "refused" }, "write-refused");
+      await until(() => expect(f.board.held).toHaveLength(1));
+      other.send({ t: "holder-release", generation: "in memory" });
+      await until(() => expect(other.state().holder).toBe(false));
+      await memory.close();
+      maker.send({ t: "bye" });
+      f.board.refuse.add("cards.setBody");
+      f.board.release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      f.hold(other);
+      await until(() => expect(other.late()).toMatchObject([{ id: "write-refused", outcome: "refused" }]));
+    });
 
     it("doesn't take up a write its tab sends another way", async () => {
       const saved = f.holder();

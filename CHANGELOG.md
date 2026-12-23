@@ -37,6 +37,10 @@ to 8.
 - **A write taken back is told of when the disk fails in that moment.** The
   replica could have removed it and still say that it hadn't, so the write
   neither ran nor was reported.
+- **A write told as refused doesn't run on a later visit.** A refusal that came
+  while no tab held the replica was told at once and saved nowhere. If the
+  browser closed then, the next visit sent the write again, and it could run. The
+  tab now hears once the replica has recorded it. 0.2 still has this.
 - **A write that ran isn't told as `expired`** when it went out while no tab
   held the replica and the next one to open it found it too old to send again.
 - **A waiting write shows once a token names the person**, when the replica
