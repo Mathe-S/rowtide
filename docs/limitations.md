@@ -72,6 +72,15 @@ A write sent days later runs over whatever was written since. The host's
 methods must be right then, or refuse
 ([days later](./writes.md#days-later)).
 
+## Your schema on a device
+
+[Triggers and CHECKs](./schema-and-migrations.md#triggers-and-checks)
+says how each works there.
+
+- Your triggers run with instant writes only, not over the server's rows.
+- A CHECK over a column the role isn't sent can keep an instant write from
+  running on the device. It runs on the server then.
+
 ## Local retention
 
 - A replica unused for longer than `unusedMs` is deleted the next time a

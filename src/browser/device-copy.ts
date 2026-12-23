@@ -297,7 +297,7 @@ export class DeviceCopy {
   /** The undo log of instant writes waiting for the object (`undo-log.ts`). */
   get undo(): UndoLog {
     this.#assertOpen();
-    this.#undo ??= new UndoLog(this.db, (table) => this.shape(table));
+    this.#undo ??= new UndoLog(this.db, (table) => this.shape(table), this.#sqlite3);
     return this.#undo;
   }
 

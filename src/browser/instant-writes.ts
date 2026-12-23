@@ -171,7 +171,7 @@ export class CopyWrites<Caller> {
       copy.inTransaction(() => {
         for (const table of copy.undo.undoAll()) tables.add(table);
         save();
-        for (const write of list) if (!this.#contains(write)) this.#runInto(runner, write, tables);
+        this.#runAll(runner, list, tables);
       });
     } catch (error) {
       if (!(error instanceof UndoConflictError)) throw error;
@@ -209,7 +209,7 @@ export class CopyWrites<Caller> {
       const result = this.#copy.applySnapshot(snapshot);
       if (result.status !== "applied") return result;
       const tables = new Set([...result.tables, ...undone]);
-      for (const write of this.#writes) if (!this.#contains(write)) this.#runInto(runner, write, tables);
+      this.#runAll(runner, this.#writes, tables);
       return { ...result, tables: [...tables] };
     });
   }
@@ -262,7 +262,7 @@ export class CopyWrites<Caller> {
           remaining.push(at === undefined ? write : { ...write, answeredAt: at });
         }
         ended = this.#saveSettled(settled.values());
-        for (const write of remaining) this.#runInto(runner, write, tables);
+        this.#runAll(runner, remaining, tables);
       });
     } catch (error) {
       if (!(error instanceof UndoConflictError)) throw error;
@@ -385,9 +385,16 @@ export class CopyWrites<Caller> {
     return held !== undefined && state.columns.every((_, index) => sameValue(held[index], state.row[index] ?? null));
   }
 
-  #runInto(runner: CopyRunner<Caller> | null, write: CopyWrite<Caller>, tables: Set<string>) {
-    const result = this.#run(runner, write);
-    if (result.local && "value" in result) for (const table of result.tables) tables.add(table);
+  /** Runs waiting writes over the rows, in order, but for those the rows already hold. */
+  #runAll(runner: CopyRunner<Caller> | null, writes: readonly CopyWrite<Caller>[], tables: Set<string>) {
+    if (writes.length === 0) return;
+    this.#copy.undo.withHostRules(() => {
+      for (const write of writes) {
+        if (this.#contains(write)) continue;
+        const result = this.#run(runner, write);
+        if (result.local && "value" in result) for (const table of result.tables) tables.add(table);
+      }
+    });
   }
 
   /** One write in a savepoint inside the caller's transaction: kept when it ran, rolled back otherwise. */

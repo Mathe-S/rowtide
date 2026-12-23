@@ -2,6 +2,7 @@ import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import { copyPath, memoryFiles, personFolder, savedOrMemoryFiles, type CopyFiles, type CopyLocation } from "./copy-files.js";
 import { createCopy, DeviceCopy, objectKey, readHeader, rebuildCopy, upgradeCopy, type CopyHeader, type CopyMigrations, type CopyObject } from "./device-copy.js";
 import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
+import { setHostRules } from "./undo-log.js";
 import type { CopyWrite } from "../core/index.js";
 import type { Clock } from "../core/index.js";
 
@@ -232,6 +233,8 @@ export class CopyStore {
       const old = db;
       try {
         old.exec(foreignKeysOff);
+        // A copy in memory is the same connection, where they were turned off.
+        setHostRules(this.#sqlite3, old, true);
         rebuildCopy(old, made, input.migrations, () => carry(old));
         created = true;
       } catch (error) {
@@ -268,6 +271,7 @@ export class CopyStore {
       opened.exec(foreignKeysOff);
       // A row an instant write replaces (`INSERT OR REPLACE`) fires its delete trigger too, so undo can put it back (undo-log.ts).
       opened.exec("PRAGMA recursive_triggers = ON");
+      setHostRules(this.#sqlite3, opened, false);
       copy = new DeviceCopy(this.#sqlite3, opened, {
         path,
         header: readHeader(opened)!,
