@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { copyPath } from "../../src/browser/index.ts";
+import { describe, expect, it, vi } from "vitest";
+import { IDLE_CLOSE_MS, copyPath } from "../../src/browser/index.ts";
 import { CLOSE_TOKEN_EXPIRED, LOCATION, runner } from "../support/transport/app.mjs";
-import { hubFixture } from "../support/transport/fixture.mjs";
+import { fakeClock, hubFixture } from "../support/transport/fixture.mjs";
 import { BOARD, FakeLocks, OTHER, PERSON, testHolder, tokenFor, until } from "../support/transport/test-hub.mjs";
 
 // A session that ends or changes with writes still waiting: nothing one
@@ -64,6 +64,32 @@ describe("a session that ends with a write waiting", () => {
     expect(ben.writes()?.pending ?? 0).toBe(0);
     expect(ben.messages.some((message) => JSON.stringify(message).includes("w-waiting"))).toBe(false);
   });
+});
+
+describe("a tab whose session ended, with the object still open", () => {
+  for (const [who, person] of [
+    ["another person", OTHER],
+    ["the same person", PERSON],
+  ])
+    for (const how of ["closes the object", "closes"])
+      it(`${how}, and ${who} signed in since goes on hearing of commits`, async () => {
+        fakeClock();
+        const old = await f.ready();
+        if (person === PERSON) {
+          old.send({ t: "sign-out", id: 1, person });
+          await until(() => expect(old.state()?.ended).toBe("signed-out"));
+        }
+        const now = f.tab(person);
+        f.hold(now);
+        now.open();
+        await f.current(now);
+        expect(old.state()?.ended).not.toBeNull();
+        if (how === "closes") old.send({ t: "bye" });
+        else old.close();
+        await vi.advanceTimersByTimeAsync(IDLE_CLOSE_MS + 1_000);
+        f.board.commit({ upsert: [["n", OTHER, "dog", 0]] });
+        await f.current(now);
+      });
 });
 
 describe("a view-as session", () => {

@@ -354,7 +354,7 @@ export class SyncHub<Caller> {
     const key = objectKeyOf(spec);
     if (!tab.objects.has(key)) {
       tab.objects.set(key, spec);
-      if (this.#session && tab.person === this.#session.person && !tab.ended) this.#link(spec).want();
+      if (this.#session && tab.person === this.#session.person && !tab.ended) this.#link(spec).want(tab.id!);
     }
     const link = this.#links.get(key);
     const status: CopyStatus = link?.status ?? { phase: tab.ended === "reload" ? "reload" : "signed-out", version: null };
@@ -367,7 +367,7 @@ export class SyncHub<Caller> {
     const key = objectKeyOf(object);
     if (!tab.objects.delete(key)) return;
     this.#closeLive(tab, key);
-    this.#links.get(key)?.unwant();
+    if (tab.id) this.#links.get(key)?.unwant(tab.id);
   }
 
   /**
@@ -409,7 +409,7 @@ export class SyncHub<Caller> {
     tab.alive = false;
     this.#tabs.delete(tab);
     this.#closeLive(tab);
-    for (const key of tab.objects.keys()) this.#links.get(key)?.unwant();
+    if (tab.id) for (const key of tab.objects.keys()) this.#links.get(key)?.unwant(tab.id);
     tab.objects.clear();
     for (const [id, ask] of this.#asks) {
       if (ask.tab !== tab) continue;
@@ -475,7 +475,7 @@ export class SyncHub<Caller> {
     if (!session) return;
     for (const tab of this.#tabs) {
       if (tab.person !== session.person || tab.ended) continue;
-      for (const spec of tab.objects.values()) this.#link(spec).want();
+      for (const spec of tab.objects.values()) this.#link(spec).want(tab.id!);
     }
   }
 
