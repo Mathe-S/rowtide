@@ -56,9 +56,10 @@ it is a list, so it misses things.
 ## Deploy it
 
 ```sh
-wrangler secret put TOKEN_SECRET --config demo/wrangler.jsonc
-wrangler deploy --config demo/wrangler.jsonc
+pnpm deploy:demo
+openssl rand -hex 32 | pnpm wrangler secret put TOKEN_SECRET --config demo/wrangler.jsonc
 ```
 
-Without the secret it answers no one. To close it, set `BOARDS_PER_DAY` to 0
+The first puts it at `demo.rowtide.dev`; for your own, give another `--domain`.
+Without the secret it answers no one. Another secret ends every board. To close it, set `BOARDS_PER_DAY` to 0
 and deploy again: the last board ends within a day.

@@ -16,6 +16,9 @@
     { "name": "NEW_BOARDS", "namespace_id": "7002", "simple": { "limit": 5, "period": 60 } }
   ],
   "vars": { "BOARDS_PER_DAY": 300 },
-  "observability": { "enabled": true }
+  // Errors alone: a log of each request would keep addresses, and the links that open boards.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+  "workers_dev": false,
+  "preview_urls": false
   // TOKEN_SECRET is a secret: `.dev.vars` here, `wrangler secret put TOKEN_SECRET` where it is deployed.
 }

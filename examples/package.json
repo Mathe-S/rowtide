@@ -11,6 +11,7 @@
     "dev:notes": "pnpm build:notes && wrangler dev --config notes/wrangler.jsonc --port 8801",
     "dev:workspace": "pnpm build:workspace && wrangler dev --config workspace/wrangler.jsonc --port 8802",
     "dev:demo": "pnpm build:demo && wrangler dev --config demo/wrangler.jsonc --port 8803 --var TOKEN_SECRET:local-demo-secret",
+    "deploy:demo": "pnpm build:demo && wrangler deploy --config demo/wrangler.jsonc --domain demo.rowtide.dev",
     "verify": "node verify/run.mjs"
   },
   "dependencies": {
