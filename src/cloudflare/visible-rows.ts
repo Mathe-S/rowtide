@@ -99,7 +99,8 @@ function select<Sql>(
 ): Sql {
   const table = quote(rule.name);
   const id = rowIdSql(rule.key, `${table}.`);
-  const all = [...where];
+  // Each in brackets: a host may write a condition as `a OR b`, and `and` puts none around raw SQL.
+  const all = where.map((condition) => sql`(${condition})`);
   if (among) {
     const ids = JSON.stringify(among.ids);
     // The key first, which its index finds: the row ID, an expression over it, would read every row.

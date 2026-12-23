@@ -12,12 +12,12 @@ import {
   writesRuledTable,
 } from "@rowtide/sync/cloudflare";
 import { all, CATCH_UP_WINDOW_MS, notSent, SyncRefusal, tablesDependingOn } from "@rowtide/sync/core";
-import { eq } from "drizzle-orm";
+import { eq, sql as statement } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { defineSync, drizzleSql, syncCallerFor, visibility } from "../../examples/shared/define";
-import { cardsSchema, cardsSync } from "./definitions.mjs";
+import { cardComments, cards, cardsSchema, cardsSync, cardTags, roleOf } from "./definitions.mjs";
 import { call, EDITOR, inObject, objectOf, OTHER, READER, seedCards, testObject } from "./support.mjs";
 
 /**
@@ -144,6 +144,25 @@ describe("visibility rules", () => {
         });
         expect(refused).toBe("invalid_args");
       }
+    });
+  });
+
+  describe("a condition written as SQL with an OR", () => {
+    // Card a is READER's and c OTHER's: each half admits one of them.
+    const either = () => statement`${cards.body} = 'dog' OR ${cards.body} = 'house'`;
+    const rulesOf = (rule) =>
+      defineSync(cardsSchema, {
+        roles: ["editor", "reader"],
+        roleOf,
+        tables: { members: notSent("test"), notes: notSent("test"), cards: visibility(cards, { scope: { column: cards.owner, is: "identity" }, ...rule }), cardTags: visibility(cardTags, { roles: {} }), cardComments: visibility(cardComments, { roles: {} }) },
+      });
+    const reading = (rules, read) =>
+      object.inObject((state) => read({ db: drizzle(state.storage, { schema: cardsSchema }), sql: state.storage.sql, rules, build: drizzleSql }, { ...callerOf(READER), role: "reader" }));
+
+    it("leaves a scoped role its own rows and history on the server", async () => {
+      expect(await reading(rulesOf({ roles: { reader: { rows: either, scoped: true } } }), (source, caller) => visibleRows(source, caller, "cards").ids)).toEqual(["a"]);
+      const history = () => statement`${cards.owner} = ${OTHER} OR ${cards.archived} = 1`;
+      expect(await reading(rulesOf({ roles: { reader: { rows: either } }, history }), (source, caller) => visibleRows(source, caller, "cards").ids)).toEqual(["a"]);
     });
   });
 
