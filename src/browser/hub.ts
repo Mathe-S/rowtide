@@ -1,8 +1,8 @@
-import { migrationsIn, type ReplicaObject } from "../core/index.js";
+import type { ReplicaObject } from "../core/index.js";
 import type { LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
-import type { ReplicaMode, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, TabMessage, TabWrite } from "./messages.js";
+import type { ReplicaMode, ReplicaStatus, DeviceObjectSpec, HubMessage, HubState, MadeWrite, TabMessage, TabWrite } from "./messages.js";
 import { objectKeyOf, objectPath } from "./endpoints.js";
-import { ObjectLink, type HolderHandle, type LinkHost } from "./object-link.js";
+import { isNewer, ObjectLink, type HolderHandle, type LinkHost } from "./object-link.js";
 import { HOLDER_GONE, RpcClient, RpcError } from "./rpc.js";
 import { TokenSource, type TokenClock } from "./session-tokens.js";
 
@@ -64,9 +64,10 @@ import { TokenSource, type TokenClock } from "./session-tokens.js";
  *   writes stay in the file for the other build's code to bring over. The tabs
  *   of another version read `waiting` and use the server; those with fewer
  *   migrations than the object are told to reload, and no others. The holder's
- *   code must be of the link's version too (`OtherCodeError`): once the object
- *   has named that version, the hub lets go of a holder that lacks it, for a
- *   tab that has it and waits for the lock (`#passHolder`).
+ *   code must be of the link's version too: once the object has named that
+ *   version, the hub lets go of a holder that lacks it, for a tab that has it
+ *   and waits for the lock (`#passHolder`). A write that reaches the hub when no
+ *   link of its tab's version runs is handed to the one that does (`#handOver`).
  * - **Instant writes** run in the holder's replica as the
  *   session's person and wait in the object's link,
  *   which tells the tab that made each one when it settles and every tab of
@@ -189,8 +190,8 @@ type Tab = {
   viewAs: boolean;
   /** The objects this tab opened, by key. */
   objects: Map<string, DeviceObjectSpec>;
-  /** The schema version it opened each in, kept once it closed: what it posted last may be read after the hub hears that it went. */
-  readonly versions: Map<string, string>;
+  /** Each object it ever opened: what it posted last may be read after the hub hears that it went. */
+  readonly opened: Map<string, DeviceObjectSpec>;
   /** The parts it uses of each, by the object's key. */
   scopes: Map<string, readonly string[]>;
   ended: HubState["ended"];
@@ -200,7 +201,7 @@ type Tab = {
   live: Map<number, string>;
   /** It waits for the holder lock, or has it (`holder-wait`). */
   waits: boolean;
-  /** It let the replicas go for a tab with other code. Until an object changes its version it isn't given them back for its own: two objects that need two builds would pass them to and fro. */
+  /** It let the replicas go for a tab with newer code. Until an object changes its version it isn't given them for being the newer one itself, as two builds that each have one kind newer would go on for ever. */
   passed: boolean;
 };
 
@@ -209,20 +210,11 @@ type ObjectSchema = { at: string; refused: Set<string> };
 
 /** `saved`: whether it ever kept saved replicas, which a later "view as" (`mode` then `memory`) leaves on the disk. */
 type Session = { person: string; mode: ReplicaMode; saved: boolean; last?: { caller: unknown; at: number } };
-/** `lacks`: the schema versions (`codeOf`) it said its device code isn't of. */
-type Holder = HolderHandle & { client: RpcClient; tab: Tab; label: string; saved: boolean; fallback: string | null; lacks: Set<string> };
+/** `code`: the schema version of its device code for each kind, as far as it is known: of the kinds its tab had opened (a holder of 0.3.0-beta.1 doesn't say when it lacks a replica's), and of those it said. */
+type Holder = HolderHandle & { client: RpcClient; tab: Tab; label: string; saved: boolean; fallback: string | null; code: Map<string, string> };
 /** A holder asked to let go at the hub's next idle moment: for a tab of another hub, or for this hub's tabs that have the code `to` names an object's replica by. */
 type Yield = { label: string; until: number; trying: boolean; to: DeviceObjectSpec | null };
 type TokenAnswer = { resolve(token: string | null): void; reject(error: Error): void; tab: Tab };
-
-/** Which device code a replica needs: its kind's, of its schema version. */
-const codeOf = (spec: DeviceObjectSpec) => `${spec.kind}/${spec.schemaVersion}`;
-
-/** Whether one schema version has more migrations than another. Two with as many differ in their rules, and neither says which came later. */
-function isNewer(version: string, than: string): boolean {
-  const [one, other] = [migrationsIn(version), migrationsIn(than)];
-  return one !== null && other !== null && one > other;
-}
 
 export class SyncHub<Caller> {
   readonly #deps: HubDeps<Caller>;
@@ -273,7 +265,7 @@ export class SyncHub<Caller> {
 
   /** A tab's port (a shared worker's `connect`, or the holding tab's own channel). */
   connect(port: Port) {
-    const tab: Tab = { port, id: null, person: null, viewAs: false, objects: new Map(), versions: new Map(), scopes: new Map(), ended: null, alive: true, hello: 0, live: new Map(), waits: false, passed: false };
+    const tab: Tab = { port, id: null, person: null, viewAs: false, objects: new Map(), opened: new Map(), scopes: new Map(), ended: null, alive: true, hello: 0, live: new Map(), waits: false, passed: false };
     this.#tabs.add(tab);
     port.onmessage = (event) => {
       const message = event.data as TabMessage;
@@ -311,17 +303,20 @@ export class SyncHub<Caller> {
   #linkOf(tab: Tab, key: string): ObjectLink<Caller> | undefined {
     const link = this.#links.get(key);
     if (!link || !this.#ofSession(tab)) return undefined;
-    const version = tab.versions.get(key);
-    return !version || version === link.spec.schemaVersion ? link : undefined;
+    const spec = tab.opened.get(key);
+    return !spec || spec.schemaVersion === link.spec.schemaVersion ? link : undefined;
   }
 
-  /** A tab closed on a write as a link of another version took over: that build's code brings it over. Not one of a newer build, which only code as new can read. */
-  #handOver(tab: Tab, key: string, write: TabWrite) {
-    const version = tab.versions.get(key);
-    void this.#caller().then((caller) => {
-      const link = this.#links.get(key);
-      if (link && version && tab.person === this.#session?.person && !isNewer(version, link.spec.schemaVersion)) link.handOver(write, caller, version);
-    });
+  /**
+   * A write that no link of its tab's version can take: that of another
+   * version's runs, or none since the tab closed. The link that runs has it, or
+   * one made for it, until a replica does. False when it isn't the session's.
+   */
+  #handOver(tab: Tab, key: string, write: MadeWrite | TabWrite, caller: Caller | null): boolean {
+    const spec = tab.opened.get(key);
+    if (!spec || !this.#session || tab.person !== this.#session.person) return false;
+    this.#linkFor(spec).handOver(write, caller, spec.schemaVersion);
+    return true;
   }
 
   #onTab(tab: Tab, message: TabMessage, event: MessageEvent) {
@@ -366,7 +361,8 @@ export class SyncHub<Caller> {
         const link = this.#linkOf(tab, key);
         // A call posted before the session became another person's would run as them, and one posted before another version's link took over over other tables.
         if (!link) {
-          if (message.op === "write" && !tab.alive) this.#handOver(tab, key, message.write);
+          const { write } = message.op === "write" ? message : {};
+          if (write && !tab.alive) void this.#runWrite(() => this.#caller().then((caller) => this.#handOver(tab, key, write, caller)));
           return this.#post(tab, { t: "answer", id: message.id, error: "The object isn't open" });
         }
         const work =
@@ -393,8 +389,7 @@ export class SyncHub<Caller> {
         const send = (caller: Caller | null) => {
           const link = this.#linkOf(tab, key);
           if (link) return link.resend(message.write, caller, tab.id);
-          // A link of another version would send it as its own: the replica has it saved, and that build's code brings it over.
-          if (this.#ofSession(tab) && this.#session?.mode === "saved" && this.#links.has(key)) this.#post(tab, { t: "settled", object: key, id: message.write.id, outcome: "kept" });
+          if (this.#handOver(tab, key, message.write, caller)) this.#post(tab, { t: "settled", object: key, id: message.write.id, outcome: "kept" });
         };
         return void this.#runWrite(() => this.#caller().then(send));
       }
@@ -475,12 +470,16 @@ export class SyncHub<Caller> {
     const key = objectKeyOf(spec);
     if (!tab.objects.has(key)) {
       tab.objects.set(key, spec);
-      tab.versions.set(key, spec.schemaVersion);
-      // A link made now has the tab already.
-      if (this.#ofSession(tab) && !this.#chooseVersion(key)) this.#linkOf(tab, key)?.want(tab.id!);
+      // One copy of a kind's migrations: a tab may open many of its objects.
+      const { migrations } = [...tab.opened.values()].find((other) => other.kind === spec.kind && other.schemaVersion === spec.schemaVersion) ?? spec;
+      tab.opened.set(key, { ...spec, migrations });
+      const holder = this.#holder ?? this.#candidate;
+      if (holder?.tab === tab && !holder.code.has(spec.kind)) this.#learnCode(holder, spec.kind, spec.schemaVersion);
       const running = this.#links.get(key);
       // The object is there to say so: after a rollback nothing is known until it has been asked again.
       if (running?.agreed && this.#ofSession(tab) && isNewer(running.spec.schemaVersion, spec.schemaVersion)) this.#askToReload([tab]);
+      // A link made now has the tab already.
+      else if (this.#ofSession(tab) && !this.#chooseVersion(key)) this.#linkOf(tab, key)?.want(tab.id!);
     }
     const link = this.#linkOf(tab, key);
     this.#post(tab, { t: "status", object: key, status: link?.status ?? this.#statusWithout(tab) });
@@ -676,7 +675,7 @@ export class SyncHub<Caller> {
     this.#holderLost();
     const client = new RpcClient(port);
     const generation = this.#generation;
-    const holder: Holder = { client, tab, label, generation, saved: false, fallback: null, lacks: new Set(), call: (op, args) => client.call(op, args) };
+    const holder: Holder = { client, tab, label, generation, saved: false, fallback: null, code: new Map([...tab.opened.values()].map((spec) => [spec.kind, spec.schemaVersion])), call: (op, args) => client.call(op, args) };
     this.#candidate = holder;
     void this.#queueHolderWork(async () => {
       if (this.#generation !== generation) return;
@@ -688,6 +687,7 @@ export class SyncHub<Caller> {
       this.#holder = holder;
       this.#broadcastState();
       for (const link of this.#links.values()) link.holderChanged();
+      this.#passHolder();
     });
   }
 
@@ -732,21 +732,35 @@ export class SyncHub<Caller> {
     this.#yieldWhenIdle();
   }
 
+  /** The holder's device code is of another version than the replica `spec` names. */
+  #lacks(spec: DeviceObjectSpec): boolean {
+    const version = this.#holder?.code.get(spec.kind);
+    return version !== undefined && version !== spec.schemaVersion;
+  }
+
+  /** The holder lacks the code `spec` names, which has more migrations than its own. */
+  #isBehind(spec: DeviceObjectSpec): boolean {
+    return this.#lacks(spec) && isNewer(spec.schemaVersion, this.#holder!.code.get(spec.kind)!);
+  }
+
   /**
    * The holding tab's device code isn't of the version an object has, and a tab
-   * that has it can hold: the replicas go to that one. Called again as tabs
-   * and objects come to need or offer it.
+   * that has it can hold: the replicas go to that one if its code is newer, or if
+   * no link here can use the holder's. So they don't go to and fro between two
+   * objects that need two builds. Called again as tabs and objects come to need
+   * or offer it.
    */
   #passHolder() {
     const holder = this.#holder;
     // Asked for by another hub, they go there.
     if (!holder || (this.#yield && !this.#yield.to)) return;
-    const link = [...this.#links.values()].find(
-      ({ key, spec }) =>
-        holder.lacks.has(codeOf(spec)) &&
-        this.#schemas.get(key)?.at === spec.schemaVersion &&
-        [...this.#tabs].some((tab) => tab !== holder.tab && tab.waits && !tab.passed && this.#hasCode(tab, spec)),
-    );
+    const links = [...this.#links.values()];
+    const used = links.some((link) => !link.stopped && !this.#lacks(link.spec));
+    const link = links.find(({ key, spec }) => {
+      if (!this.#lacks(spec) || this.#schemas.get(key)?.at !== spec.schemaVersion) return false;
+      const behind = this.#isBehind(spec);
+      return (behind || !used) && [...this.#tabs].some((tab) => tab !== holder.tab && tab.waits && !(behind && tab.passed) && this.#hasCode(tab, spec));
+    });
     if (!link) this.#yield = null;
     else if (this.#yield) this.#yield.to = link.spec;
     else this.#yield = { label: holder.label, until: Number.POSITIVE_INFINITY, trying: false, to: link.spec };
@@ -764,8 +778,7 @@ export class SyncHub<Caller> {
    * that waits for other code than this holder's are no reason to keep it.
    */
   get #idle(): boolean {
-    const { lacks } = this.#holder ?? {};
-    return this.#writesRunning === 0 && [...this.#links.values()].every((link) => !link.busy || (this.#yield?.to && lacks?.has(codeOf(link.spec))));
+    return this.#writesRunning === 0 && [...this.#links.values()].every((link) => !link.busy || (this.#yield?.to && this.#lacks(link.spec)));
   }
 
   async #runWrite<T>(run: () => Promise<T>): Promise<T> {
@@ -794,7 +807,7 @@ export class SyncHub<Caller> {
       await holder.call("settle", null).catch(() => undefined);
       if (this.#yield !== asked || !this.#idle) return;
       const { to } = asked;
-      if (to) holder.tab.passed = true;
+      if (to && this.#isBehind(to)) holder.tab.passed = true;
       this.#holderLost();
       // Every tab: those that wait for the lock are ahead of the asking tab in its queue, and step behind. Not those it goes to.
       for (const tab of this.#tabs) if (tab.id !== null && !(to && this.#hasCode(tab, to))) this.#post(tab, { t: "holder-yielded", generation: holder.label });
@@ -833,6 +846,20 @@ export class SyncHub<Caller> {
     const spec = this.#versionFor(key);
     const before = this.#links.get(key);
     if (!spec || before?.spec.schemaVersion === spec.schemaVersion) return false;
+    // Its writes go to the object first, which hasn't said that it left that version: other code would bring them over for nothing, and once more on the way back.
+    if (before?.unsettled && (this.#schemas.get(key)?.at ?? before.spec.schemaVersion) === before.spec.schemaVersion) return false;
+    this.#start(spec, before);
+    return true;
+  }
+
+  /** The object's link, or a new one of the version `spec` names. */
+  #linkFor(spec: DeviceObjectSpec): ObjectLink<Caller> {
+    return this.#links.get(objectKeyOf(spec)) ?? this.#start(spec);
+  }
+
+  /** `before`: the link it takes the place of. */
+  #start(spec: DeviceObjectSpec, before?: ObjectLink<Caller>): ObjectLink<Caller> {
+    const key = objectKeyOf(spec);
     // Its waiting writes stay in the replica, and their tabs hear so.
     before?.close();
     const link = new ObjectLink<Caller>(spec, this.#linkHost(spec), before);
@@ -840,6 +867,7 @@ export class SyncHub<Caller> {
       if (this.#links.get(key) !== link) return;
       this.#schemas.delete(key);
       if (!this.#chooseVersion(key)) this.#links.delete(key);
+      this.#passHolder();
     };
     this.#links.set(key, link);
     for (const tab of this.#tabs) {
@@ -849,13 +877,20 @@ export class SyncHub<Caller> {
         link.useScopes(tab.id!, tab.scopes.get(key) ?? []);
       } else if (before) this.#post(tab, { t: "status", object: key, status: this.#statusWithout(tab) });
     }
-    return true;
+    return link;
   }
 
-  /** A link that no tab uses any more makes way for the tabs of another version, once no write waits in it. */
+  /**
+   * A link that no tab uses any more makes way for the tabs of another version,
+   * once no write waits in it. They weren't told to reload, so what the object
+   * said last may no longer be so: theirs asks it again.
+   */
   #makeWay(key: string) {
     const link = this.#links.get(key);
-    if (link && !link.wanted && !link.busy) this.#chooseVersion(key);
+    if (!link || link.wanted || link.unsettled) return;
+    const schema = this.#schemas.get(key);
+    this.#schemas.delete(key);
+    if (!this.#chooseVersion(key) && schema) this.#schemas.set(key, schema);
   }
 
   /** The object named its schema version, in answer to this link's. */
@@ -864,8 +899,9 @@ export class SyncHub<Caller> {
     if (this.#links.get(key) !== link) return;
     let schema = this.#schemas.get(key);
     if (schema?.at !== version) {
+      // Not the first time it says so: that is news to this hub alone.
+      if (schema) for (const tab of this.#tabs) tab.passed = false;
       this.#schemas.set(key, (schema = { at: version, refused: new Set() }));
-      for (const tab of this.#tabs) tab.passed = false;
     }
     if (version !== spec.schemaVersion) schema.refused.add(spec.schemaVersion);
     // An object with more migrations than a tab's code knows: that code is older, so its app asks to reload.
@@ -875,18 +911,18 @@ export class SyncHub<Caller> {
     this.#passHolder();
   }
 
-  /** The holder's code is of another version than this link: no link of that version can use it. */
-  #otherCode(link: ObjectLink<Caller>) {
-    const code = codeOf(link.spec);
-    this.#holder?.lacks.add(code);
-    for (const each of this.#links.values()) if (codeOf(each.spec) === code) each.holderChanged();
+  /** The holder's code for a kind is of this version: no link of another can use it. */
+  #learnCode(holder: Holder, kind: string, version: string) {
+    holder.code.set(kind, version);
+    if (this.#holder !== holder) return;
+    for (const link of this.#links.values()) if (link.spec.kind === kind && this.#lacks(link.spec)) link.holderChanged();
     this.#passHolder();
   }
 
   #linkHost(spec: DeviceObjectSpec): LinkHost {
     const key = objectKeyOf(spec);
     const made = this.#session;
-    const holder = () => (this.#holder && !this.#holder.lacks.has(codeOf(spec)) ? this.#holder : null);
+    const holder = () => (this.#lacks(spec) ? null : this.#holder);
     /** The link this is the host of, while it is the object's. */
     const own = (run: (link: ObjectLink<Caller>) => void) => {
       const link = this.#links.get(key);
@@ -904,7 +940,7 @@ export class SyncHub<Caller> {
     return {
       session: () => this.#session,
       holder,
-      lacksCode: () => this.#holder?.lacks.has(codeOf(spec)) === true,
+      lacksCode: () => this.#lacks(spec),
       token: (options) => this.#tokens.get(options),
       wire: this.#app.wire,
       channels: () => this.#app.channels(tell),
@@ -956,7 +992,10 @@ export class SyncHub<Caller> {
       reload: () => this.#reload(),
       schemaMismatch: (objectSchema) => own((link) => this.#schemaNamed(link, objectSchema)),
       schemaMatch: () => own((link) => this.#schemaNamed(link, spec.schemaVersion)),
-      otherCode: () => own((link) => this.#otherCode(link)),
+      otherCode: (version) => own(() => this.#holder && this.#learnCode(this.#holder, spec.kind, version)),
+      handOver: (write, caller, version) => {
+        if (this.#session === made) this.#linkFor(spec).handOver(write, caller as Caller | null, version);
+      },
     };
   }
 

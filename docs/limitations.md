@@ -57,10 +57,7 @@ same person is open. It can be lost without a word:
 - when it was the last tab, and it closed before the replica had saved the
   write;
 - when the hub had just answered that the replica can't take the write, and the
-  tab closed before it sent it another way;
-- after a rollback, when it was a tab of the newer build, and the replicas of
-  [the hub it shared](./recovery.md#two-schema-versions-on-one-hub) had just gone
-  back to the older one: that code can't know what the write means.
+  tab closed before it sent it another way.
 
 Five gaps in what a person is told:
 
@@ -255,6 +252,13 @@ shared worker from either build.
   leave the worker's file as it was. The hub then serves tabs of both builds,
   and each object's replica is of the version the server names. See
   [recovery](./recovery.md#two-schema-versions-on-one-hub).
+  A page of 0.3.0-beta.1 that holds the replicas opens one of another version
+  with its own code and doesn't say so. The hub goes by the version that page
+  opened objects of the same kind with. When it had opened none, the older code
+  runs the newer tabs' queries until the page closes or is asked to reload, and
+  sends a waiting write as it was. Where the hub itself is still of
+  0.3.0-beta.1, a tab with other code opens the replica without its queries and
+  instant writes: the waiting writes go out as they were made.
 - **One build has the replicas.** The holder lock is shared by all builds,
   so only one hub at a time has replicas. The build whose page was opened
   last gets them, usually within a second: the other build's tabs let go

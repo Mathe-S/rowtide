@@ -182,6 +182,10 @@ export const migrateWrite: MigrateWrite = ({ method, args }, from) => {
 - **It returns the method and arguments the server takes now.** The ID and the
   time stay. So a write that had already run is answered from its receipt, and
   doesn't run again in its new form.
+- **After a rollback it is the older code that gets the newer code's writes.**
+  `from.migrations` is then more than its own. It can't know what changed since,
+  so a write that goes on as it was may be refused by the server, and the person
+  is told.
 - **It returns null when the write means nothing any more.** The write is undone
   and the person is told: a late outcome, `refused` with `too_old_schema`. If it
   may have been sent, the server is asked first whether it ran.

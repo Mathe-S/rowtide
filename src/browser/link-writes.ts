@@ -70,7 +70,7 @@ export type LinkWritesHost = {
   markSent?(ids: readonly string[]): Promise<boolean> | null;
 };
 
-/** What a link's end left: `forget`, writes over for good that the replica must take out; `untold`, how those ended that no tab heard of; `kept`, those that go again when a replica next opens. */
+/** What a link's end left: `forget`, writes over for good that the replica must take out; `untold`, how those ended that no tab heard of; `kept`, those a replica that saves its writes takes up when it next opens, to send them or to record that they were refused. */
 export type DroppedWrites<Caller> = { forget: string[]; untold: LateOutcome[]; kept: PendingWrite<Caller>[] };
 
 export class LinkWrites<Caller> {
@@ -285,8 +285,10 @@ export class LinkWrites<Caller> {
       const heard = this.#tell(write, end);
       if (end.outcome === "kept") continue;
       if (heard) dropped.forget.push(write.id);
-      else if (end.outcome !== "confirmed")
+      else if (end.outcome !== "confirmed") {
         dropped.untold.push({ id: write.id, method: write.method, madeAt: write.now, endedAt: Date.now(), ...end });
+        if (kept) dropped.kept.push(write);
+      }
     }
     if (ends.length) this.#writesChanged();
     return dropped;

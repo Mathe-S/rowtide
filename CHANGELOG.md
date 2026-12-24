@@ -20,6 +20,8 @@ such change is listed here with what to do about it.
   anyone: when the replica stopped for another schema version before it had the write,
   and when the network was down and no other tab had the object open. The next replica
   to open takes the first up, and the second goes out once the network is back.
+- **A write the server had refused could be sent again** when the replica stopped for
+  another schema version before it had recorded the refusal. The person now hears of it.
 
 ## 0.3.0-beta.1
 

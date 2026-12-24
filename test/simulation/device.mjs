@@ -309,6 +309,12 @@ export class SimDevice {
     return this.tabs.filter((tab) => this.code[tab.release].spec.schemaVersion === this.replica?.schemaVersion);
   }
 
+  /** The replica, if the tab's link reads it: not once that stopped for its schema version, though the replica may be open yet. */
+  #readBy(tab) {
+    const { replica } = this;
+    return replica && !replica.closed && this.#ofReplica().includes(tab) && !["schema-mismatch", "reload"].includes(tab.status?.phase) ? replica : null;
+  }
+
   /** The hub let the replicas go (`DeviceSync.#queueAgain`): the tab waits for the lock behind the others, and the first of them gets it. */
   #yielded(tab, generation) {
     if (tab.holder && tab.generation !== generation) return;
@@ -402,8 +408,8 @@ export class SimDevice {
     const listen = (set) => (listener) => (set.add(listener), () => set.delete(listener));
     const source = {
       read: async (tables) => {
-        const { replica } = this;
-        if (!replica || replica.closed || !this.rows || !this.#ofReplica().includes(tab)) return { local: false, reason: "not-ready" };
+        const replica = this.#readBy(tab);
+        if (!replica || !this.rows) return { local: false, reason: "not-ready" };
         if (tab.status?.phase === "stalled") return { local: false, reason: "unavailable" };
         this.#look(() => replica.scopes);
         // One that fails is tried again in a while.
@@ -457,8 +463,8 @@ export class SimDevice {
 
   /** As the link answers (`ObjectLink.query`). */
   async #ask(tab, method) {
-    const { replica } = this;
-    if (!replica || replica.closed || !this.query || !this.#ofReplica().includes(tab)) return { local: false, reason: "not-ready" };
+    const replica = this.#readBy(tab);
+    if (!replica || !this.query) return { local: false, reason: "not-ready" };
     if (tab.status?.phase === "stalled") return { local: false, reason: "unavailable" };
     // Read once and kept: not one of the disk's statements.
     this.#look(() => replica.scopes);
@@ -827,6 +833,8 @@ export class SimDevice {
         if (method !== "cards.append" || this.object.everRan.has(id)) return false;
         // Its part went before it did, or comes again after a snapshot.
         if (this.parts && !this.replica.scopes.has(scopeKey({ scope: "card", args: args.card ?? args.id }))) return false;
+        // Made by the next release, for an object still of this one: this code can't bring it over, and the object says what becomes of it.
+        if (this.replica.schemaVersion === this.code[1].spec.schemaVersion && "card" in args) return false;
         // The build before keeps one of the release before as it was, which doesn't run any more, and calls it one of the next.
         if (this.writes.get(id)?.undone && !args[this.release === 1 ? "id" : "card"]) return false;
         const marks = this.replica.db.selectValue("SELECT body FROM cards WHERE id = ?", [args.card ?? args.id])?.split("+");

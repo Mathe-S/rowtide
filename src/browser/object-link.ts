@@ -1,9 +1,9 @@
-import { CATCH_UP_WINDOW_MS, MAX_SCOPE_SIZE, MAX_SCOPES, scopeKey, scopeOf, SYNC_PROTOCOL, type Json, type NotLocalReason, type SyncErrorCode } from "../core/index.js";
+import { CATCH_UP_WINDOW_MS, MAX_SCOPE_SIZE, MAX_SCOPES, migrationsIn, scopeKey, scopeOf, SYNC_PROTOCOL, type Json, type NotLocalReason, type SyncErrorCode } from "../core/index.js";
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
 import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./replica.js";
 import type { ChangedRows } from "./row-changes.js";
-import type { ReplicaState, DrainArgs, ForgetArgs, HolderDrainResult, HolderWriteResult, OpenArgs, OpenedReplica, RememberArgs, RowsArgs, SnapshotOutcome, UseScopesArgs, WriteArgs } from "./holder.js";
+import type { ReplicaState, DrainArgs, ForgetArgs, HolderDrainResult, HolderWriteResult, OpenArgs, OpenedReplica, OtherCode, RememberArgs, RowsArgs, SnapshotOutcome, UseScopesArgs, WriteArgs } from "./holder.js";
 import type { ReplicaInboxItem, DrainResult, ReplicaWrite, WriteSettled } from "./instant-writes.js";
 import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
@@ -73,7 +73,10 @@ import { TokenRefresh } from "./session-tokens.js";
  * - **Another schema version.** A link is of one (`spec.schemaVersion`). When
  *   the hub's tabs come to need another (`hub.ts`), it closes this link and a
  *   new one takes its place over the same file: the writes this one had stay
- *   saved there, and the holder of the other build brings them over.
+ *   saved there, and the holder of the other build brings them over. A write no
+ *   replica is known to have, and a refusal none has recorded, are handed to the
+ *   next link (`#handed`, `#heldRefusals`). One made for a newer version waits
+ *   there until the object has said that it is of this one.
  * - **Socket**: the
  *   token in the subprotocol list only, a keepalive every 30 s and as a tab
  *   wakes, a fresh
@@ -154,6 +157,12 @@ const FIRST_TIDY_MS = 5_000;
 const TIDY_AGAIN_MS = 60_000;
 const TIDY_MS = 60 * 60_000;
 
+/** Whether one schema version has more migrations than another. Two with as many differ in their rules, and neither says which came later. */
+export function isNewer(version: string, than: string): boolean {
+  const [one, other] = [migrationsIn(version), migrationsIn(than)];
+  return one !== null && other !== null && one > other;
+}
+
 export type StopReason = Extract<ReplicaPhase, "forbidden" | "schema-mismatch" | "too-large" | "reload" | "signed-out">;
 
 /** A holder as a link calls it. */
@@ -193,8 +202,8 @@ export type LinkHost = {
   schemaMismatch(objectSchema: string, deviceSchema: string): void;
   /** On a new socket, the object's replicas are of this code's schema. */
   schemaMatch?(): void;
-  /** The holder's device code is of another schema version than this link's (`OtherCodeError`): from now on `holder()` gives none and `lacksCode()` says so, until another holder attaches. */
-  otherCode?(): void;
+  /** The holder's device code is of `version`, not this link's: from now on `holder()` gives none and `lacksCode()` says so, until another holder attaches. */
+  otherCode?(version: string): void;
   lacksCode?(): boolean;
   /** Sends to one tab (a write's `settled`); false when it is no longer there. */
   tell(tab: string, message: HubMessage): boolean;
@@ -217,6 +226,8 @@ export type LinkHost = {
   stallMs?: number;
   /** Tests: `BEHIND_READS_MS` instead. */
   behindMs?: number;
+  /** A closed tab's write reached this link once it had closed, and no other took its place: one has to. */
+  handOver?(write: MadeWrite | TabWrite, caller: unknown, schemaVersion: string): void;
   /** `busy` may have ended for a reason other than a write settling. */
   quiet?(): void;
   /** Whether the device is online; `navigator.onLine` when left out. */
@@ -228,6 +239,7 @@ export type LinkHost = {
 
 type ReplicaRef = { id: number; generation: number };
 type SnapshotMessage = Extract<LinkServerMessage, { t: "snapshot" }>;
+type Refusal = Extract<ReplicaInboxItem, { t: "refused" }>;
 /** `asked`: the number of the `sync` a sync message answers; absent on the object's answers to writes. */
 type InboxEntry = { item: ReplicaInboxItem | SnapshotMessage; asked?: number };
 type Holder = HolderHandle;
@@ -353,7 +365,7 @@ export class ObjectLink<Caller> {
   /** Told as each write is answered, and when the socket goes. */
   #onWord: (() => void) | null = null;
   /** Refusals received with no replica open: recorded once one opens, and then told. */
-  #heldRefusals: ReplicaInboxItem[] = [];
+  readonly #heldRefusals: Refusal[] = [];
   /**
    * Writes that ended here, or that a tab sends another way, while no replica
    * was open to forget them: every opening takes up what the replica saved
@@ -366,7 +378,7 @@ export class ObjectLink<Caller> {
   readonly #ran: Set<string> = new Set();
   /** Writes this link sends that no replica is known to list. */
   readonly #unlisted = new Set<string>();
-  /** Those of them that were let go as `kept` when the link stopped or closed: the next replica to open is given them. */
+  /** Those of them that were let go when the link stopped or closed: the next replica to open is given them. */
   readonly #handed: ReplicaWrite<Caller>[] = [];
   /** The link that took over from this one. */
   #next: ObjectLink<Caller> | null = null;
@@ -433,7 +445,6 @@ export class ObjectLink<Caller> {
       this.#handed = before.#handed;
       // Refusals no replica has recorded: these writes mustn't go out again.
       this.#heldRefusals = before.#heldRefusals;
-      this.#heldRefusals.push(...before.#inbox.splice(0).flatMap(({ item }) => (item.t === "refused" ? [item] : [])));
       this.#writes.follow(before.#writes);
       before.#next = this;
     }
@@ -550,7 +561,11 @@ export class ObjectLink<Caller> {
    * link: its going changes nothing here.
    */
   unwant(tab: string) {
-    if (!this.#wanted.delete(tab)) return;
+    if (this.#wanted.delete(tab)) this.#closeSoon();
+  }
+
+  /** Closes the link in 10 s, or once its writes have gone, unless a tab opens the object meanwhile. */
+  #closeSoon() {
     if (this.#wanted.size > 0 || this.#idleTimer || this.#idleWithWrites) return;
     this.#idleTimer = setTimeout(() => {
       this.#idleTimer = null;
@@ -581,10 +596,15 @@ export class ObjectLink<Caller> {
     return this.#wanted.size > 0 || this.pending.size > 0 || this.#handed.length > 0;
   }
 
-  /** No tab wants the object, and no write keeps it: it closes (waiting writes end `unavailable`) and the hub forgets it. Not while only it has a write for the next replica. */
+  /**
+   * No tab wants the object, and no write keeps it: it closes (waiting writes
+   * end `unavailable`) and the hub forgets it. Not while only it has a write for
+   * the next replica, or, stopped, how writes ended that no one has heard of.
+   */
   #closeIdle() {
-    if (this.#closed || this.#wanted.size > 0 || this.#handed.length > 0) return;
-    this.#idleWithWrites = false;
+    if (this.#closed || this.#wanted.size > 0) return;
+    this.#idleWithWrites = this.#handed.length > 0;
+    if (this.#idleWithWrites || (this.#stopped && this.#unsaved.length)) return;
     this.close();
     this.onIdle?.();
   }
@@ -604,11 +624,15 @@ export class ObjectLink<Caller> {
   }
 
   /**
-   * Another build's hub mustn't get the replica yet: a write waits for the
-   * object or may still run in the replica, or the replica may hold one that only
-   * this link knows to leave out.
+   * Another build's hub mustn't get the replica yet: this link has a write
+   * for it that no other replica would know of, or isn't done with its own.
    */
   get busy(): boolean {
+    return this.unsettled || (this.#handed.length > 0 && !this.#stopped);
+  }
+
+  /** A write waits for the object or may still run in the replica, or the replica may hold one that only this link knows to leave out. */
+  get unsettled(): boolean {
     if (this.pending.size > 0 || this.#undoing > 0) return true;
     return this.#leaveOut.size > 0 && !this.#replica && this.#needed && !this.#stopped && !this.#closed;
   }
@@ -650,8 +674,8 @@ export class ObjectLink<Caller> {
   stop(reason: StopReason) {
     this.#stopped = reason;
     this.#stalled = this.#behind = this.#broken = false;
-    const idle = this.#idleWithWrites;
     this.#idleWithWrites = false;
+    this.#holdRefusals(this.#inbox.map(({ item }) => item));
     const forbidden = reason === "forbidden";
     // No replica takes them up any more: how they end is told with the others.
     if (forbidden) for (const write of this.#handed.splice(0)) this.pending.add({ ...write, tab: null });
@@ -678,7 +702,7 @@ export class ObjectLink<Caller> {
         this.#drive();
       }, SCHEMA_RETRY_MS);
     }
-    if (idle) this.#closeIdle();
+    if (this.#wanted.size === 0) this.#closeSoon();
     this.#host.quiet?.();
   }
 
@@ -687,6 +711,7 @@ export class ObjectLink<Caller> {
     this.#closed = true;
     this.#idleWithWrites = false;
     this.#stalled = this.#behind = this.#broken = false;
+    this.#holdRefusals(this.#inbox.map(({ item }) => item));
     const { forget, kept } = this.#writes.drop({ code: ended ?? "unavailable" }, this.#saves && ended === undefined, this.#replicaOpen);
     this.#forget(forget);
     this.#handOn(kept);
@@ -703,22 +728,58 @@ export class ObjectLink<Caller> {
   }
 
   /**
-   * A write whose tab closed before a link of its `schemaVersion` could take
-   * it: the replica is given it when it opens next, as one it saved.
+   * A write that no link of its `schemaVersion` could take, since its tab
+   * closed or the versions changed: the replica is given it when it opens
+   * next, as one it saved.
    */
-  handOver(write: MadeWrite | TabWrite, caller: Caller | null, schemaVersion: string) {
+  handOver(write: MadeWrite | TabWrite, caller: Caller | null, schemaVersion: string): void {
+    const link = this.#current;
+    if (link.#closed) return this.#host.handOver?.(write, caller, schemaVersion);
+    if (link.pending.has(write.id)) return;
     // What a replica may have saved of it isn't known here.
-    const { sent: _sent, ...made } = { ...this.#writes.stamp(write, caller ?? this.#caller, null), ...write } as PendingWrite<Caller>;
-    this.#handed.push(replicaWrite({ ...made, schemaVersion }));
-    this.#takeHanded();
+    const { sent: _sent, ...made } = { ...link.#writes.stamp(write, caller ?? link.#caller, null), ...write } as PendingWrite<Caller>;
+    // No replica takes it up any more, and its tab may have sent it on a socket that went.
+    if (link.#stopped === "forbidden") return link.#unrecorded([{ id: made.id, method: made.method, madeAt: made.now, endedAt: Date.now(), outcome: "unknown", error: { code: "forbidden" } }]);
+    link.#handed.push(replicaWrite({ ...made, schemaVersion }));
+    link.#takeHanded();
+    link.#closeSoon();
+  }
+
+  /** The link that has this one's place now. */
+  get #current(): ObjectLink<Caller> {
+    return this.#next ? this.#next.#current : this;
+  }
+
+  /**
+   * The writes handed on that a replica of this link may be given. One of a
+   * newer build only once the object has said that it went back to this
+   * version: until then the newer code may still bring the write to it.
+   */
+  get #takeable(): ReplicaWrite<Caller>[] {
+    return this.#handed.filter(({ schemaVersion }) => this.agreed || schemaVersion === undefined || !isNewer(schemaVersion, this.spec.schemaVersion));
   }
 
   /** Takes up the writes handed on. A replica that is open opens again for them. */
-  #takeHanded(): void {
-    if (this.#next) return this.#next.#takeHanded();
-    if (!this.#handed.length || this.#stopped || this.#closed) return;
+  #takeHanded() {
+    if (this.#stopped || this.#closed || !this.#takeable.length) return;
     this.#replica = null;
     this.#drive();
+  }
+
+  /** What the object refused as this link ended, for the replica that opens next to record: no other word of it comes. */
+  #holdRefusals(items: readonly InboxEntry["item"][]) {
+    const refusals = items.filter((item): item is Refusal => item.t === "refused");
+    if (!refusals.length) return;
+    this.#heldRefusals.push(...refusals);
+    const link = this.#current;
+    if (link === this || !link.#replicaOpen) return;
+    link.#recallRefusals();
+    for (const item of link.#heldRefusals.splice(0)) link.#take(item);
+  }
+
+  /** The writes refused before this link took them up don't go out again. */
+  #recallRefusals() {
+    for (const { id, error } of this.#heldRefusals) if (this.pending.has(id) && !this.pending.word(id)) this.pending.refused(id, error);
   }
 
   // ---- Parts of the rows ---------------------------------------------------------
@@ -1217,9 +1278,9 @@ export class ObjectLink<Caller> {
     if (this.#replica?.generation === holder.generation) return;
     this.#setPhase("connecting");
     try {
-      const handed = [...this.#handed];
+      const handed = this.#takeable;
       // The holder undoes what the replica's undo log holds and runs the pending writes again before answering, so nothing reads the replica in between.
-      const opened = await holder.call<OpenedReplica<Caller>>("open", {
+      const opened = await holder.call<OpenedReplica<Caller> | OtherCode>("open", {
         person: session.person,
         object: this.spec,
         mode: session.mode,
@@ -1229,8 +1290,10 @@ export class ObjectLink<Caller> {
         oldest: Date.now() - (this.#host.savedWrites?.maxAgeMs ?? CATCH_UP_WINDOW_MS),
         sent: this.#writes.unmarked,
         caller: caller as Caller | null,
+        ownCode: this.#host.otherCode !== undefined,
       } satisfies OpenArgs<Caller>);
       if (this.#host.holder() !== holder) return;
+      if ("otherCode" in opened) return this.#host.otherCode?.(opened.otherCode);
       this.#replica = { id: opened.id, generation: holder.generation };
       // It opens at its saved version: what waits here for the replica before it no longer fits.
       this.#asked++;
@@ -1240,7 +1303,7 @@ export class ObjectLink<Caller> {
       this.#remember();
       this.#opened = true;
       this.#writes.limitsChanged();
-      for (const write of handed) this.#handed.splice(this.#handed.indexOf(write), 1);
+      this.#handed.splice(0, this.#handed.length, ...this.#handed.filter((write) => !handed.includes(write)));
       this.#takeUp(opened);
       this.#step("replica-opened");
       // A tab reads a replica only once it knows the replica has rows, and while the socket can't open the phase doesn't
@@ -1267,9 +1330,10 @@ export class ObjectLink<Caller> {
         this.#drive();
       }
       sayVersion();
+      // The writes handed on may have ended in the replica, with nothing left to wait for.
+      if (this.#idleWithWrites && !this.#writesWaiting) this.#closeIdle();
     } catch (error) {
       if (this.#host.holder() !== holder || isHolderGone(error)) return;
-      if (this.#host.otherCode && error instanceof Error && error.name === "OtherCodeError") return this.#host.otherCode();
       this.#problem(error);
       this.#retryLater();
     }
@@ -1466,6 +1530,7 @@ export class ObjectLink<Caller> {
     this.#admitted = true;
     void this.#writes.flush();
     this.#host.schemaMatch?.();
+    this.#takeHanded();
   }
 
   /**
@@ -1557,7 +1622,8 @@ export class ObjectLink<Caller> {
       result = await holder.call<HolderDrainResult>("drain", { id: replica.id, items } satisfies DrainArgs);
     } catch (error) {
       // The replica rolled back: deltas come again after `sync`, the object's answers don't, so they wait for the next turn.
-      this.#inbox.unshift(...answers.map((item) => ({ item })));
+      if (this.#stopped || this.#closed) this.#holdRefusals(answers);
+      else this.#inbox.unshift(...answers.map((item) => ({ item })));
       await this.#failed(holder, replica.id, error);
       return true;
     }
@@ -1885,7 +1951,7 @@ export class ObjectLink<Caller> {
     if (this.#saves) this.#leaveOut.clear();
     const joined = this.#writes.adopt(over.length ? writes.filter((write) => !over.includes(write.id)) : writes);
     // Heard by a link before this one.
-    for (const item of this.#heldRefusals) if (item.t === "refused" && this.pending.has(item.id) && !this.pending.word(item.id)) this.pending.refused(item.id, item.error);
+    this.#recallRefusals();
     this.#forget(over);
     // Taken while the replica was opening, after it was given the list: it has to know them to record a refusal.
     const listed = new Set(writes.map((write) => write.id));

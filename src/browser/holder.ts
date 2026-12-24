@@ -40,10 +40,11 @@ import type { RpcHandler } from "./rpc.js";
  *   replica saves the list (`saved-writes.ts`), and a link's first `open`
  *   takes up what a closed browser left there.
  * - **Other code.** A holder runs its own build's device code, so it opens no
- *   replica of another schema version than that code's (`OtherCodeError`, before
+ *   replica of another schema version than that code's (`OtherCode`, before
  *   it reads the file): its queries would run over tables they weren't written
  *   for, and a waiting write would go to the next schema as it was, past the
  *   next build's `migrateWrite`. The hub then looks for a tab that has the code.
+ *   A hub that wouldn't know to gets the replica as if the code had failed to load.
  * - **Close** releases the files (the SAH pool pauses), so the next holder
  *   can open them.
  */
@@ -90,11 +91,17 @@ export type HolderWriteResult = ReplicaWriteResult & { life?: string; schemaVers
 /** `readable`: the rows it still waited for are here, so queries are answered again. Older holders don't say. */
 export type HolderDrainResult = DrainResult & { whole: boolean; scopes: string[]; readable?: boolean };
 
+/** In place of an opened replica: the holder's device code is of this schema version, not the replica's. */
+export type OtherCode = { otherCode: string };
+
 /**
  * `writes`: the hub's writes waiting for the object, run again in the replica
  * once it opens. `adopt`: the link's first opening, so the writes the replica
  * saved are taken up too, as `caller`, but for those made before `oldest`,
  * larger than `maxBytes`, or that this code can't take over.
+ * `ownCode`: the hub finds another tab when told that this one hasn't the
+ * replica's code (`OtherCode`). A hub that doesn't say so (0.3.0-beta.1 and
+ * before) gets the replica opened with none.
  */
 export type OpenArgs<Caller = unknown> = {
   person: string;
@@ -106,6 +113,7 @@ export type OpenArgs<Caller = unknown> = {
   maxBytes?: number;
   sent?: readonly string[];
   caller?: Caller | null;
+  ownCode?: boolean;
 };
 export type RememberArgs<Caller = unknown> = ReplicaArgs & { caller: Caller; at: number };
 export type ForgetArgs = ReplicaArgs & { ids: string[] };
@@ -142,15 +150,19 @@ export class ReplicaHolder<Caller> {
     return { saved: store.saved, fallback: store.saved ? null : (store.fallback ?? "the private file system stayed busy") };
   }
 
-  async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, sent, caller }: OpenArgs<Caller>): Promise<OpenedReplica<Caller>> {
+  async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, sent, caller, ownCode }: OpenArgs<Caller>): Promise<OpenedReplica<Caller> | OtherCode> {
     const store = await this.#store(mode);
     // Without device code (it failed to load), the writes wait with no effect in the replica.
     let failed: { error: unknown } | null = null;
-    const runner = await this.#runner(object.kind).catch((error: unknown) => {
+    let runner = await this.#runner(object.kind).catch((error: unknown) => {
       failed = { error };
       return null;
     });
-    if (runner && !runs(runner, object.schemaVersion)) throw new OtherCodeError(object.kind);
+    if (runner && !runs(runner, object.schemaVersion)) {
+      if (ownCode) return { otherCode: runner.schemaVersion! };
+      failed = { error: new Error(`This tab's code for ${object.kind} objects is of another schema version`) };
+      runner = null;
+    }
     let created = false;
     const replica = await store.openReplica({
       person,
@@ -162,7 +174,7 @@ export class ReplicaHolder<Caller> {
       },
     });
     // Writes made for another schema mustn't go out before the code that brings them over is here: the hub opens again later.
-    if (failed && adopt && replica.savedWrites.all().some((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion))
+    if (failed && adopt && [...replica.savedWrites.all(), ...writes].some((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion))
       throw (failed as { error: unknown }).error;
     // Leftover undo entries first, then the hub's writes, all before anything can read the replica.
     const listed = this.#writesOf(replica).replace(runner, writes, { adopt, oldest, maxBytes, sent, caller });
@@ -497,14 +509,6 @@ async function* textOf(response: Response): AsyncGenerator<string> {
 
 /** Whether the device code is the one a replica of this schema version is read and written with. Code that names no version is taken at its word. */
 const runs = (runner: { schemaVersion: string | null }, schemaVersion: string) => (runner.schemaVersion ?? schemaVersion) === schemaVersion;
-
-/** The replica is of another schema version than this holder's device code: a tab of the build that has it must hold. */
-export class OtherCodeError extends Error {
-  constructor(kind: string) {
-    super(`This tab's code for ${kind} objects is of another schema version`);
-    this.name = "OtherCodeError";
-  }
-}
 
 /** The replica behind an ID was closed (a wipe, a holder closing): the hub opens it again. */
 export class ReplicaGoneError extends Error {

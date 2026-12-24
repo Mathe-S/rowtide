@@ -236,7 +236,8 @@ schema version, and **the server says which**: the version it last named.
   newer code [brings them over](./schema-and-migrations.md#writes-that-wait-across-a-deploy),
   and they go out once, under their first IDs.
 - **An older tab opened later** is asked to reload at once, while the others'
-  replica goes on.
+  replica goes on. Offline it reads `waiting` until the server can say so. A write
+  that a newer tab left goes out first, as the newer code made it.
 - **After a rollback** the older tabs get the replicas, and the newer ones read
   `waiting`. They have nothing to reload for.
 - **As many migrations, other rules.** Neither version is the newer one, so no
@@ -244,8 +245,10 @@ schema version, and **the server says which**: the version it last named.
   tabs of the other read `waiting` until they are reloaded.
 
 Two objects may name different versions for a while, as a deploy reaches them
-one after the other. The replicas then go to the newer code once, and not back
-until an object names another version: the older tabs use the server meanwhile.
+one after the other. The replicas then go to the newer code and stay there: the
+older tabs use the server for the objects that aren't there yet. They go to
+older code only when no object has the version of the newer one, as after a
+rollback.
 
 ### A holder tab that stops answering
 
