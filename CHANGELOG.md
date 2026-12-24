@@ -4,7 +4,11 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
-## Unreleased
+## 0.3.0-beta.1
+
+Two fixes and a faster start, all also in 0.2.0-beta.7 and 0.2.0-beta.8. Under the npm
+tag `next`. A host changes nothing: the names, the protocol and the replica format are
+those of 0.3.0-beta.0.
 
 - **A disk that failed as a waiting write was undone emptied the replica,** which was
   then fetched again. It is now left as it was, and tried again later.
