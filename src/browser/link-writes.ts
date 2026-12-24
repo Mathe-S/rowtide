@@ -70,8 +70,8 @@ export type LinkWritesHost = {
   markSent?(ids: readonly string[]): Promise<boolean> | null;
 };
 
-/** What a link's end left: `forget`, writes over for good that the replica must take out; `untold`, how those ended that no tab heard of. */
-export type DroppedWrites = { forget: string[]; untold: LateOutcome[] };
+/** What a link's end left: `forget`, writes over for good that the replica must take out; `untold`, how those ended that no tab heard of; `kept`, those that go again when a replica next opens. */
+export type DroppedWrites<Caller> = { forget: string[]; untold: LateOutcome[]; kept: PendingWrite<Caller>[] };
 
 export class LinkWrites<Caller> {
   /** The writes waiting for the object, in the order they were made. */
@@ -109,6 +109,11 @@ export class LinkWrites<Caller> {
   /** What went out with no replica to save that: the next to open is told. */
   get unmarked(): string[] {
     return [...this.#unmarked];
+  }
+
+  /** This link takes another's place: what that one sent with no replica to save it may have run. */
+  follow(before: LinkWrites<Caller>) {
+    for (const id of before.#unmarked) this.#unmarked.add(id);
   }
 
   /** `authOk` gave the object's clock. */
@@ -262,7 +267,7 @@ export class LinkWrites<Caller> {
    * one that was may have run. With no replica open to forget a refused
    * one (`recorded` false) it is `kept` too: it goes again, and is refused again.
    */
-  drop(error: WireError, kept: boolean, recorded = true): DroppedWrites {
+  drop(error: WireError, kept: boolean, recorded = true): DroppedWrites<Caller> {
     const ends = this.pending.all().map((write): [PendingWrite<Caller>, WriteOutcome] => {
       const word = this.pending.word(write.id);
       if (word && (word.ok || !kept || recorded)) return [write, endOf(word)];
@@ -275,7 +280,7 @@ export class LinkWrites<Caller> {
     this.#lostTimer = null;
     this.#unsentSince = null;
     this.#pastLimits = false;
-    const dropped: DroppedWrites = { forget: [], untold: [] };
+    const dropped: DroppedWrites<Caller> = { forget: [], untold: [], kept: ends.flatMap(([write, end]) => (end.outcome === "kept" ? [write] : [])) };
     for (const [write, end] of ends) {
       const heard = this.#tell(write, end);
       if (end.outcome === "kept") continue;

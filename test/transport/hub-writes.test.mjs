@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { IDLE_CLOSE_MS, SCHEMA_RETRY_MS } from "../../src/browser/index.ts";
 import { runner, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
+import { FakeObject } from "../support/transport/fake-object.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
 import { boardSpec, OTHER, PERSON, tabSync, until } from "../support/transport/test-hub.mjs";
 
@@ -280,6 +281,24 @@ describe("a write whose tab closes at once", () => {
     post("cards.setBody", { id: "a", body: "house!" }, "w1");
     await until(() => expect(f.board.ran).toEqual(["w1"]));
     expect(objectBodies()).toContainEqual(["a", "house!"]);
+  });
+
+  it("goes out once the network is back, though no tab has the object open any more", async () => {
+    const { first, second, post } = await scene();
+    const other = boardSpec("other");
+    f.server.add(new FakeObject(other.kind, other.name, []));
+    second.open(other);
+    second.close();
+    const back = f.drop();
+    await until(() => expect(first.status()?.phase).toBe("retrying"));
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${first.id}`);
+    await until(() => expect(second.state()?.holder).toBe(false));
+    f.disk.files.release();
+    // The link had given up its next try with the last tab that wanted it.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    post("cards.setBody", { id: "a", body: "house!" }, "w1");
+    back();
+    await until(() => expect(f.board.ran).toEqual(["w1"]));
   });
 
   it("isn't run as the person who signed in meanwhile", async () => {

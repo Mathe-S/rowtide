@@ -40,6 +40,7 @@ describe("a deploy with another schema", () => {
   const migrated = [];
   const next = {
     ...runner,
+    schemaVersion: OTHER_SCHEMA,
     migrateWrite(write, from) {
       migrated.push([write.id, from]);
       return write.args.id === "b" ? null : { method: "cards.setBody", args: { ...write.args, body: `${write.args.body} (moved)` } };
@@ -82,6 +83,7 @@ describe("a deploy with another schema", () => {
     const spec = boardSpec("home", OTHER_SCHEMA);
     const broken = {
       ...runner,
+      schemaVersion: OTHER_SCHEMA,
       migrateWrite() {
         throw new Error("a bug");
       },

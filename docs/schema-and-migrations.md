@@ -297,6 +297,11 @@ Each case, and what happens:
 - **New page, old object.** The snapshot carries the older schema. The
   replica stops and tries again after ten minutes. It asks for no reload,
   since the server doesn't have more migrations.
+- **Two builds on one hub.** When the deploy leaves the shared worker's URL as
+  it was, as one that only adds a migration may, tabs of both builds share the
+  hub. The replica is of the version the server names. The tabs with that code
+  have it, and [only older ones](./recovery.md#two-schema-versions-on-one-hub)
+  are asked to reload.
 - **Two builds of the hub.** When the new build's shared worker has another
   URL (a hashed file name does that), tabs of the old build keep the old hub.
   The holder lock must be the same in every build, so only the hub whose tab holds it
@@ -310,4 +315,5 @@ Each case, and what happens:
 
 A rules change that changes the version but adds no migration keeps the
 migration count, so old pages stop their replicas without a reload prompt
-and read from the server until they are reloaded.
+and read from the server until they are reloaded. Pages of the new build have
+the replicas meanwhile, on the same hub too.

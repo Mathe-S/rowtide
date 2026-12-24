@@ -1,9 +1,10 @@
 import { Backoff } from "./backoff.js";
 
 /**
- * Handing the replicas over between builds. After a deploy, tabs of two
- * builds are open, each build with its own shared worker, and one tab holds
- * the replicas for its build alone (`holder-tab.ts`). The build whose page was
+ * Handing the replicas over between builds. After a deploy that changed the
+ * shared worker's URL, tabs of two builds are open, each build with its own
+ * worker, and one tab holds the replicas for its build alone
+ * (`holder-tab.ts`; builds that share a worker: `hub.ts`). The build whose page was
  * opened last should have them, since that is the one the server gives out
  * now: after a deploy the newer, after a rollback the older.
  *

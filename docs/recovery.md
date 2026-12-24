@@ -155,8 +155,10 @@ the two sides read the table differently, which another fetch won't mend.
   another schema version than the device code's, the replica is emptied and
   the link stops in `schema-mismatch`. It tries again after ten minutes
   (`SCHEMA_RETRY_MS`), in case a deploy has caught up. When the server's
-  version counts more migrations than the device's, every replica stops in
-  `reload` instead and the hub asks every tab to reload (`onReload`).
+  version counts more migrations than the device's, the replica stops in
+  `reload` instead and the hub asks the tabs with that device code to reload
+  (`onReload`). Tabs of a newer build on the same hub
+  [aren't asked](#two-schema-versions-on-one-hub).
 - **Protocol.** A device below the server's `MIN_SYNC_PROTOCOL` gets
   `reload`. A device newer than the server gets `unavailable` and asks once
   more in the protocol before its own.
@@ -174,10 +176,10 @@ then falls back to memory for the worker's life.
 
 ### Two builds open at once
 
-After a deploy, tabs of the old and the new build are open, each build with
-its own hub, and one tab holds the replicas for its build alone. The build
-whose page was opened last gets them: the newer one after a deploy, the
-older one after a rollback.
+After a deploy that changed the shared worker's URL, tabs of the old and the
+new build are open, each build with its own hub, and one tab holds the
+replicas for its build alone. The build whose page was opened last gets them:
+the newer one after a deploy, the older one after a rollback.
 
 1. A tab that joins the holder lock's queue asks the other builds' tabs for
    the replicas, on a `BroadcastChannel` named after the lock. While its hub
@@ -209,6 +211,35 @@ A person who signs out in one build is signed out in the other too: its tabs
 hear of it over the same channel, its hub ends the session, and the holder
 deletes the files. A build from before 0.3.0-beta.0 ignores that message
 ([what then](./limitations.md#local-retention)).
+
+### Two schema versions on one hub
+
+A shared worker belongs to its URL, not to a build. A deploy that only adds a
+migration changes the pages' code and may leave the worker's file as it was,
+so tabs of both builds are on one hub. An object then has one replica, of one
+schema version, and **the server says which**: the version it last named.
+
+- **Before the deploy reaches the object,** the older tabs keep their replica.
+  The newer ones read `waiting` and use the server.
+- **Once the server names the newer version** (a deploy closes every socket,
+  so that is at the next connection), the tabs whose code has fewer migrations
+  are asked to reload, and take no more part. If one of them holds the
+  replicas, it lets them go to a tab with the newer code, which builds the
+  file again. The newer tabs aren't asked to reload.
+- **Instant writes of the older tabs that still wait** end as `kept` there. The
+  newer code [brings them over](./schema-and-migrations.md#writes-that-wait-across-a-deploy),
+  and they go out once, under their first IDs.
+- **An older tab opened later** is asked to reload at once, while the others'
+  replica goes on.
+- **After a rollback** the older tabs get the replicas, and the newer ones read
+  `waiting`. They have nothing to reload for.
+- **As many migrations, other rules.** Neither version is the newer one, so no
+  tab is asked to reload. The one the server names has the replica, and the
+  tabs of the other read `waiting` until they are reloaded.
+
+Two objects may name different versions for a while, as a deploy reaches them
+one after the other. The replicas then go to the newer code once, and not back
+until an object names another version: the older tabs use the server meanwhile.
 
 ### A holder tab that stops answering
 

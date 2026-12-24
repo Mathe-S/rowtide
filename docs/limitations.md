@@ -57,7 +57,10 @@ same person is open. It can be lost without a word:
 - when it was the last tab, and it closed before the replica had saved the
   write;
 - when the hub had just answered that the replica can't take the write, and the
-  tab closed before it sent it another way.
+  tab closed before it sent it another way;
+- after a rollback, when it was a tab of the newer build, and the replicas of
+  [the hub it shared](./recovery.md#two-schema-versions-on-one-hub) had just gone
+  back to the older one: that code can't know what the write means.
 
 Five gaps in what a person is told:
 
@@ -242,12 +245,16 @@ shared worker from either build.
   change, when a rule changes the roles, or the tables, keys, columns or
   masks a role is sent, or when `SYNC_REPLICA_FORMAT` changes. A row condition alone doesn't
   change it. A replica of another version is replaced by a snapshot. When
-  the server's version has more migrations than the device's, tabs are asked
-  to reload; otherwise the replica stops in `schema-mismatch` and tries again
+  the server's version has more migrations than the device's, the tabs of
+  that device code are asked to reload; otherwise the replica stops in `schema-mismatch` and tries again
   ten minutes later.
 - **Tabs and hub.** Bump `transportVersion` when a build changes the
   messages between tabs and the hub. A tab whose version differs from the
   hub's reads `other-build` and uses the server until it reloads.
+- **Two schema versions on one hub.** A deploy that only adds a migration may
+  leave the worker's file as it was. The hub then serves tabs of both builds,
+  and each object's replica is of the version the server names. See
+  [recovery](./recovery.md#two-schema-versions-on-one-hub).
 - **One build has the replicas.** The holder lock is shared by all builds,
   so only one hub at a time has replicas. The build whose page was opened
   last gets them, usually within a second: the other build's tabs let go

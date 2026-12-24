@@ -8,16 +8,21 @@ import type { Caller } from "./app.ts";
  * same two instant mutations over the same rows.
  */
 
+declare const __HARNESS_MIGRATIONS__: number;
+/** A build with a second migration: only the page and the SQLite worker have it, so the shared worker's file is that of the build with one. */
+const second = __HARNESS_MIGRATIONS__ === 2;
+
 export const KIND = "board";
-/** One migration: `<count>.<hash>`, as `syncSchemaVersion` writes it. */
-export const SCHEMA = "1.00000000harness";
+/** The migrations: `<count>.<hash>`, as `syncSchemaVersion` writes it. */
+export const SCHEMA = second ? "2.00000000harness" : "1.00000000harness";
 export const migrations: ReplicaMigrations = {
-  journal: { entries: [{ idx: 0, tag: "0000_cards" }] },
+  journal: { entries: [{ idx: 0, tag: "0000_cards" }, ...(second ? [{ idx: 1, tag: "0001_by_owner" }] : [])] },
   migrations: {
     m0000: [
       "CREATE TABLE `cards` (`id` text PRIMARY KEY NOT NULL, `owner` text NOT NULL, `body` text NOT NULL, `archived` integer DEFAULT 0 NOT NULL);",
       "CREATE TABLE `card_notes` (`id` integer PRIMARY KEY NOT NULL, `card_id` text NOT NULL, `body` text NOT NULL);",
     ].join("--> statement-breakpoint\n"),
+    ...(second ? { m0001: "CREATE INDEX `cards_by_owner` ON `cards` (`owner`);" } : {}),
   },
 };
 export const INSTANT = ["cards.create", "cards.setBody", "notes.write"];

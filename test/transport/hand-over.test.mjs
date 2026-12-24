@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { ReplicaHolder, ReplicaStore, HOLDER_IMMEDIATE_OPS, SCHEMA_RETRY_MS, serveRpc, startDeviceSync } from "../../src/browser/index.ts";
-import { HOLDER_LOCK, LOCATION, runner, tabApp } from "../support/transport/app.mjs";
+import { ReplicaHolder, ReplicaStore, SCHEMA_RETRY_MS } from "../../src/browser/index.ts";
+import { HOLDER_LOCK, LOCATION, runner } from "../support/transport/app.mjs";
 import { OTHER_SCHEMA } from "../support/replicas.mjs";
 import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
-import { boardSpec, BrowserLocks, PERSON, testHub, TestTab, tokenFor, until } from "../support/transport/test-hub.mjs";
+import { PERSON, testHub, TestTab, until } from "../support/transport/test-hub.mjs";
+import { tabsScene } from "../support/transport/tabs.mjs";
 
 // After a deploy, tabs of two builds are open, each build with its own hub,
 // and one tab holds the replicas for its own build alone. The build whose page
@@ -472,20 +473,8 @@ describe("a hub asked to let its holder go", () => {
 });
 
 describe("tabs of two builds", () => {
-  /** An SQLite worker as a tab starts it, on the fixture's files. */
-  function sqliteWorker() {
-    const holder = f.holder();
-    const channel = new MessageChannel();
-    f.ports.push(channel.port1, channel.port2);
-    serveRpc(channel.port2, { hello: () => null, close: () => holder.close() }, (event) => {
-      serveRpc(event.ports[0], holder.handlers(), undefined, HOLDER_IMMEDIATE_OPS);
-      f.ports.push(event.ports[0]);
-    });
-    return Object.assign(channel.port1, { terminate: () => undefined });
-  }
-
-  /** One that takes `ms` to start. */
-  const slowWorker = (ms) => {
+  /** An SQLite worker that takes `ms` to start. */
+  const slowWorker = (sqliteWorker, ms) => {
     const worker = sqliteWorker();
     const post = worker.postMessage.bind(worker);
     return {
@@ -497,48 +486,7 @@ describe("tabs of two builds", () => {
       },
     };
   };
-
-  function scene() {
-    vi.stubGlobal("Worker", class {});
-    const locks = new BrowserLocks();
-    const syncs = [];
-    const hubs = [];
-    const build = () => {
-      const hub = testHub(f.server, { locks });
-      hubs.push(hub);
-      return hub;
-    };
-    /** A tab of `hub`'s build whose page was opened at `openedAt`, with the board open. */
-    const open = (hub, openedAt, worker = sqliteWorker) => {
-      const sync = startDeviceSync(
-        {
-          person: PERSON,
-          viewAs: false,
-          getToken: async () => tokenFor(PERSON),
-          openedAt,
-          locks,
-          afterFirstPaint: async () => undefined,
-          workers: {
-            sharedWorker: () => {
-              const channel = new MessageChannel();
-              f.ports.push(channel.port1, channel.port2);
-              hub.connect(channel.port1);
-              return { port: channel.port2 };
-            },
-            sqliteWorker: worker,
-          },
-        },
-        tabApp(() => null),
-      );
-      syncs.push(sync);
-      return { sync, replica: sync.open({ ...boardSpec(), instant: ["cards.create"] }) };
-    };
-    const close = async () => {
-      await Promise.all(syncs.map((sync) => sync.stop()));
-      for (const hub of hubs) hub.close();
-    };
-    return { locks, build, open, close };
-  }
+  const scene = () => tabsScene(f);
   const ready = (...tabs) =>
     until(() => {
       for (const { sync, replica } of tabs) expect([sync.state.status, replica.status.phase]).toEqual(["ready", "current"]);
@@ -619,11 +567,11 @@ describe("tabs of two builds", () => {
   });
 
   it("keeps the replicas with a tab whose worker is starting while a write of its own waits offline", async () => {
-    const { build, open, close } = scene();
+    const { sqliteWorker, build, open, close } = scene();
     const older = build();
     const a1 = open(older, 1_000);
     await ready(a1);
-    const a2 = open(older, 2_000, () => slowWorker(900));
+    const a2 = open(older, 2_000, { worker: () => slowWorker(sqliteWorker, 900) });
     await ready(a2);
     const back = f.drop();
     const id = randomUUID();
@@ -652,7 +600,7 @@ describe("tabs of two builds", () => {
     const starts = vi.fn(() => {
       throw new Error("404");
     });
-    const b = open(build(), 2_000, starts);
+    const b = open(build(), 2_000, { worker: starts });
     // Three of a waiting tab's asks fit in here.
     await new Promise((resolve) => setTimeout(resolve, 4_500));
     expect([letGo, starts.mock.calls.length]).toEqual([1, 1]);

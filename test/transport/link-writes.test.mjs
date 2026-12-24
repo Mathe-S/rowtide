@@ -130,7 +130,7 @@ describe("link writes", () => {
     const { link, make, told, notified } = writes({ writes: 1, ms: 1_000 });
     link.keep(make("w1", "tab-1"));
     expect(link.refusal("w2")).toBe("lost");
-    expect(link.drop({ code: "unavailable" }, false)).toEqual({ forget: ["w1"], untold: [] });
+    expect(link.drop({ code: "unavailable" }, false)).toEqual({ forget: ["w1"], untold: [], kept: [] });
     expect(told).toEqual([["tab-1", { t: "settled", object: "board:a", id: "w1", outcome: "refused", error: { code: "unavailable" } }]]);
     expect(link.lost).toBe(false);
     expect(link.pending.size).toBe(0);
@@ -152,7 +152,7 @@ describe("link writes", () => {
       link.socketLost();
       link.keep(make("never"));
       link.keep(make("closed", null));
-      const { forget, untold } = link.drop({ code: "unavailable" }, kept);
+      const { forget, untold, kept: again } = link.drop({ code: "unavailable" }, kept);
       const error = { code: "unavailable" };
       expect(told.map(([, { id, outcome, error: why }]) => [id, outcome, why])).toEqual([
         ["ran", "confirmed", undefined],
@@ -162,6 +162,7 @@ describe("link writes", () => {
       ]);
       expect(forget).toEqual(kept ? ["ran", "refused"] : ["ran", "refused", "sent", "never"]);
       expect(untold.map(({ id, outcome }) => [id, outcome])).toEqual(kept ? [] : [["closed", "refused"]]);
+      expect(again.map(({ id }) => id)).toEqual(kept ? ["sent", "never", "closed"] : []);
     }
   });
 

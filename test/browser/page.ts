@@ -43,6 +43,7 @@ const handles = new Map<string, ReplicaHandle>();
 const changes = new Map<string, ReplicaChange[]>();
 const statuses = new Map<string, ReplicaStatus[]>();
 const problems: string[] = [];
+let reloads = 0;
 const watched: ReplicaAnswer[] = [];
 /** How each instant write made here settled, by the order it was made. */
 const settled: (WriteOutcome | null)[] = [];
@@ -61,6 +62,7 @@ const harness = {
         viewAs,
         getToken: async () => token(),
         onProblem: (object, message) => problems.push(`${object}: ${message}`),
+        onReload: () => reloads++,
         workers: { sharedWorker: noShared ? null : sharedWorker, sqliteWorker },
       },
       {
@@ -92,6 +94,8 @@ const harness = {
   statuses: (name: string) => statuses.get(name) ?? [],
   changes: (name: string) => changes.get(name) ?? [],
   problems: () => problems,
+  /** How often this page was told to reload. */
+  reloads: () => reloads,
   inspect: (name: string): Promise<ReplicaInspection> => handles.get(name)!.inspect(),
   late: (name: string): readonly LateOutcome[] => handles.get(name)?.lateOutcomes ?? [],
   /** A query over the replica, with how long the answer took in this tab. */

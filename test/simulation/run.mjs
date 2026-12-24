@@ -131,7 +131,19 @@ export function plan(seed, length = 300) {
   // Half the times nothing gets through, the server is down and the device doesn't know.
   const other10 = random(seed ^ 0x2d0e5);
   for (const step of steps) if (step.do === "offline" && step.on && other10() < 0.5) step.server = true;
+  // The next release leaves the shared worker's file as it was: tabs opened from then on join the hub of those before them. The build before knows of no such tabs.
+  const other11 = random(seed ^ 0x1f83d);
+  const besides = [];
+  if (upgrade && other11() < 0.5) {
+    setup.oneWorker = true;
+    setup.builds = devices.map(() => "now");
+    for (let at = releases.length - 1; at >= 0; at--) if (releases[at].do === "update") releases.splice(at, 1);
+    for (let left = 2 + Math.floor(other11() * 8); left > 0; left--)
+      besides.push(other11() < 0.7 ? { do: "new-tab", device: Math.floor(other11() * devices.length) } : { do: "close-tab", device: Math.floor(other11() * devices.length), tab: Math.floor(other11() * 3), leaves: true });
+  }
   for (const step of releases) steps.splice(Math.floor(more() * steps.length), 0, step);
+  const from = steps.findIndex((step) => step.do === "site");
+  for (const step of besides) steps.splice(from + 1 + Math.floor(other11() * (steps.length - from)), 0, step);
   // The holding tab closes around the refusal of another's write, and then the browser: rare by chance alone.
   const other9 = random(seed ^ 0x510e5);
   const some9 = (most) => ({ do: "run", at: Math.floor(other9() * 1000) / 1000, count: 1 + Math.floor(other9() * most) });
@@ -170,7 +182,7 @@ export async function trace(seed, length) {
 export async function simulate({ setup, steps }, { log = null } = {}) {
   const sqlite3 = await loadSqlite();
   const counts = Object.fromEntries(
-    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread", "fed", "refed", "outages"].map(
+    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread", "fed", "refed", "outages", "beside", "passed"].map(
       (name) => [name, 0],
     ),
   );
@@ -187,6 +199,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     for (const person of PEOPLE)
       object.mutate(ADMIN, "members.set", { identity: identityOf(person), role: person === "ann" ? "editor" : "reader" }, nextId("role"));
     devices = setup.devices.map((person, index) => new SimDevice(world, sqlite3, object, index, person, counts, setup.builds?.[index], setup.parts?.[index] ? { ...setup.parts[index] } : null));
+    for (const device of devices) device.oneWorker = setup.oneWorker === true;
     if (log) for (const device of devices) device.log = (text) => log(text, world);
     for (const device of devices) device.start();
 
@@ -262,18 +275,20 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         device.start();
       }
       if (!device.tabs.length) device.newTab();
-      if (!device.tabs.some((tab) => tab.holder)) device.hold(0);
+      if (!device.tabs.some((tab) => tab.holder)) device.hold();
     }
     const until = world.now + 30 * MINUTE;
     let turns = 0;
     const ended = (device) => {
       if (device.reload()) return false;
-      if (device.tabs[0].status?.phase === "forbidden" && object.callerOf(device.caller())) {
+      // Beside a tab of the other release, which only asks the server, another says so.
+      const refused = device.tabs.some((tab) => tab.status?.phase === "forbidden");
+      if (refused && object.callerOf(device.caller())) {
         device.stop();
         device.start();
         return false;
       }
-      if (!object.callerOf(device.caller())) return !device.tabs[0].status || device.tabs[0].status.phase === "forbidden";
+      if (!object.callerOf(device.caller())) return !device.tabs[0].status || refused;
       return device.quiet && device.replica.version === object.version && device.complete;
     };
     while (!(devices.every(ended) && !world.ready().length)) {
@@ -369,7 +384,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         case "close-tab": {
           if (!device.hub || device.tabs.length < 2) return false;
           if (step.last) device.write(step.tab, "cards.append", step.last, nextId("write"));
-          if (device.closeTab(step.tab % device.tabs.length, step.leaves)) device.hold(0);
+          if (device.closeTab(step.tab % device.tabs.length, step.leaves)) device.hold();
           return true;
         }
         case "browser":

@@ -39,6 +39,11 @@ import type { RpcHandler } from "./rpc.js";
  *   rebase; a snapshot runs the waiting writes again over its rows. The
  *   replica saves the list (`saved-writes.ts`), and a link's first `open`
  *   takes up what a closed browser left there.
+ * - **Other code.** A holder runs its own build's device code, so it opens no
+ *   replica of another schema version than that code's (`OtherCodeError`, before
+ *   it reads the file): its queries would run over tables they weren't written
+ *   for, and a waiting write would go to the next schema as it was, past the
+ *   next build's `migrateWrite`. The hub then looks for a tab that has the code.
  * - **Close** releases the files (the SAH pool pauses), so the next holder
  *   can open them.
  */
@@ -145,6 +150,7 @@ export class ReplicaHolder<Caller> {
       failed = { error };
       return null;
     });
+    if (runner && !runs(runner, object.schemaVersion)) throw new OtherCodeError(object.kind);
     let created = false;
     const replica = await store.openReplica({
       person,
@@ -306,14 +312,13 @@ export class ReplicaHolder<Caller> {
    * would be short); otherwise local or not as `ReplicaRunner.run` decides.
    */
   async query({ id, method, args, caller }: ReplicaQueryArgs<Caller>): Promise<ReplicaAnswer> {
-    const kind = this.#replica(id).object.split("/")[0] ?? "";
-    const runner = await this.#runner(kind);
+    const runner = await this.#codeOf(this.#replica(id));
     if (!runner) return { local: false, reason: "no-method" };
     // Looked up again: the replica may have closed while the device code loaded.
     const replica = this.#replica(id);
     const { label, shown: version } = replica;
     if (label === null || version === null || replica.pending > 0) return { local: false, reason: "not-ready" };
-    const objectName = replica.object.slice(kind.length + 1);
+    const objectName = replica.object.slice(replica.object.indexOf("/") + 1);
     const result = runner.run(replica.storage(), { objectName, role: label.slice(label.lastIndexOf(":") + 1), method, args, caller, scopes: replica.scopes });
     if (!result.local) return result;
     if (result.rows) replica.rowChanges.follow(result.rows);
@@ -322,8 +327,7 @@ export class ReplicaHolder<Caller> {
 
   /** Whole tables of a replica, or what changed in each since a point: those that a query here could read, with the columns the role is sent. */
   async rows({ id, tables: asked }: RowsArgs): Promise<RowsAnswer> {
-    const kind = this.#replica(id).object.split("/")[0] ?? "";
-    const runner = await this.#runner(kind);
+    const runner = await this.#codeOf(this.#replica(id));
     // Looked up again: the replica may have closed while the device code loaded.
     const { label, shown: version, pending, scopes, rowChanges } = this.#replica(id);
     if (label === null || version === null || pending > 0) return { local: false, reason: "not-ready" };
@@ -402,7 +406,13 @@ export class ReplicaHolder<Caller> {
 
   /** The replica's device code for writes; a failed download leaves writes without effect here (the next call tries again). */
   #runnerOf(replica: Replica): Promise<ReplicaRunner<Caller> | null> {
-    return this.#runner(replica.object.slice(0, replica.object.indexOf("/"))).catch(() => null);
+    return this.#codeOf(replica).catch(() => null);
+  }
+
+  /** The device code for the replica's kind, or null for a kind without one and for code of another schema version, which failed to load when the replica opened. */
+  async #codeOf(replica: Replica): Promise<ReplicaRunner<Caller> | null> {
+    const runner = await this.#runner(replica.object.slice(0, replica.object.indexOf("/")));
+    return runner && runs(runner, replica.schemaVersion) ? runner : null;
   }
 
   #runner(kind: string): Promise<ReplicaRunner<Caller> | null> {
@@ -482,6 +492,17 @@ async function* textOf(response: Response): AsyncGenerator<string> {
   } finally {
     // Left before its end: what is still to come isn't wanted.
     void reader.cancel().catch(() => undefined);
+  }
+}
+
+/** Whether the device code is the one a replica of this schema version is read and written with. Code that names no version is taken at its word. */
+const runs = (runner: { schemaVersion: string | null }, schemaVersion: string) => (runner.schemaVersion ?? schemaVersion) === schemaVersion;
+
+/** The replica is of another schema version than this holder's device code: a tab of the build that has it must hold. */
+export class OtherCodeError extends Error {
+  constructor(kind: string) {
+    super(`This tab's code for ${kind} objects is of another schema version`);
+    this.name = "OtherCodeError";
   }
 }
 
