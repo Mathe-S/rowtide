@@ -145,6 +145,12 @@ nothing about the rows; report it, and open an issue. The replica is then
 fetched whole. If the next check finds a difference too, the hub leaves it:
 the two sides read the table differently, which another fetch won't mend.
 
+A rule that reads the clock, such as a `history` that leaves out rows older
+than a year, gives false alarms: time alone changes what the rule matches,
+and no write tells the device. It keeps the row until something writes it or a
+snapshot comes, while the check leaves it out. Leave `checks` off for an object
+with such a rule.
+
 ### A schema change
 
 - **Device code changed.** A replica file built for another schema version

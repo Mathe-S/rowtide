@@ -99,12 +99,16 @@ async function sizes({ client, object, say }) {
   const attempt = async (size, sleep) => {
     const heard = [];
     const socket = await client.socket(object, token, (message) => heard.push(message));
+    const answer = async () => {
+      for (let waited = 0; heard.length === 0 && waited < 30_000; waited += 100) await pause(100);
+    };
     socket.send({ t: "mut", id: crypto.randomUUID(), method: "rows.measure", args: { body: "x" } });
-    let before = await client.control(object, "stats");
+    await answer();
+    const before = await client.control(object, "stats");
     if (sleep) await pause(ASLEEP_MS);
     heard.length = 0;
     socket.send({ t: "mut", id: crypto.randomUUID(), method: "rows.measure", args: { body: "x".repeat(size) } });
-    for (let waited = 0; heard.length === 0 && waited < 30_000; waited += 100) await pause(100);
+    await answer();
     const after = await client.control(object, "stats");
     socket.close();
     const [first] = heard;
@@ -120,25 +124,36 @@ async function sizes({ client, object, say }) {
   return found;
 }
 
-/** Filled with rows of 10 KB until its snapshot no longer comes. */
+/**
+ * Filled with rows of 100 KB, and asked for as devices do, in pages, and in
+ * one piece, as those of protocol 1 do. The last size is more than an
+ * object's 128 MB of memory. A form that failed isn't asked for again.
+ */
 async function snapshot({ client, object, say }) {
   const token = await client.signIn(EDITOR);
   const found = [];
+  const failed = new Set();
   let rows = 0;
-  for (const megabytes of [1, 5, 10, 20, 30, 40, 60, 80]) {
-    for (; rows < megabytes * 100; rows += 100) await client.call(object, EDITOR, "rows.fill", { from: rows, count: 100, size: 10_000 });
-    const from = performance.now();
-    let answer;
-    try {
-      const response = await client.snapshot(object, token);
-      const bytes = (await response.arrayBuffer()).byteLength;
-      answer = { ok: response.ok && bytes > megabytes * MB * 0.9, status: response.status, bytes };
-    } catch (error) {
-      answer = { ok: false, error: error instanceof Error ? error.message : "failed" };
+  for (const megabytes of [1, 10, 40, 80, 120, 160]) {
+    for (; rows < megabytes * 10; rows += 10) await client.call(object, EDITOR, "rows.fill", { from: rows, count: 10, size: 100_000 });
+    for (const form of ["pages", "one piece"].filter((form) => !failed.has(form))) {
+      const from = performance.now();
+      let answer;
+      try {
+        const response = await client.snapshot(object, token, { pages: form === "pages" });
+        const body = new Uint8Array(await response.arrayBuffer());
+        const bytes = body.byteLength;
+        // Pages can fail after the answer began: the last line says how they ended.
+        const whole = form === "one piece" || new TextDecoder().decode(body.slice(-200)).includes('{"t":"end"');
+        answer = { ok: response.ok && whole && bytes > megabytes * MB * 0.9, status: response.status, bytes };
+      } catch (error) {
+        answer = { ok: false, error: error instanceof Error ? error.message : "failed" };
+      }
+      found.push({ megabytes, form, ms: Math.round(performance.now() - from), ...answer });
+      say(`a snapshot of ${megabytes} MB in ${form}: ${JSON.stringify(found.at(-1))}`);
+      if (!answer.ok) failed.add(form);
     }
-    found.push({ megabytes, ms: Math.round(performance.now() - from), ...answer });
-    say(`a snapshot of ${megabytes} MB: ${JSON.stringify(found.at(-1))}`);
-    if (!answer.ok) break;
+    if (failed.size === 2) break;
   }
   return found;
 }
