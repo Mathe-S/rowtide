@@ -268,6 +268,20 @@ may follow in the next alphas.
 - Reserved for parts of an object: the messages `follow` and `followed`, and
   `scopes` in `sync`. Every server refuses them for now.
 
+## 0.2.0-beta.8
+
+An object starts faster again. The sync protocol, the replica format, the API
+and the devices' code are the same.
+
+- **The change log's triggers are short again.** 0.2.0-beta.7 made them five times
+  longer, so that they get a row's owner right when a trigger of yours writes the
+  row it watches. An object reads every trigger as it starts: with 80 ruled tables
+  that took 3 ms longer on a laptop. Now only a table has the longer ones whose
+  writes can set off another write of it, through a trigger or a foreign key that
+  acts. An object replaces its triggers as it starts, once.
+- `triggerStatements` takes `{ nested: false }` for the short ones. Without it they
+  are the longer ones, as before.
+
 ## 0.2.0-beta.7
 
 Fixes that a review of 0.3 found and that 0.2 needs too, and what a page needs

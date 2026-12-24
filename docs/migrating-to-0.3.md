@@ -5,7 +5,7 @@ changes. It grows until 0.3.0 is out.
 
 ## Order of the deploy
 
-**Ship 0.2.0-beta.7 first,** and leave it live for as long as your people keep
+**Ship 0.2.0-beta.7 or a later 0.2 first,** and leave it live for as long as your people keep
 tabs open. Its pages keep the writes that wait in a replica of 0.3. Those of
 0.2.0-beta.6 and earlier drop them, as below.
 
