@@ -20,6 +20,8 @@ import { definition } from "./definition.mjs";
 const OBJECTS = ["one", "two"];
 const MAX_WRITTEN = 750_000;
 const MAX_READ = 300_000_000;
+/** Above the 32 MiB of a Workers WebSocket message, so that what `sizes` meets is Cloudflare's limit and not the kit's 1 MB. */
+const MAX_CALL_BYTES = 40 * 1024 * 1024;
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -101,7 +103,7 @@ export class LiveObject extends SyncObject {
   constructor(ctx, env) {
     // Before anything else runs a statement.
     const meter = new Meter(ctx.storage, { read: Number(env.MAX_READ ?? MAX_READ), written: Number(env.MAX_WRITTEN ?? MAX_WRITTEN) });
-    super(ctx, env, definition, { verify });
+    super(ctx, env, definition, { verify, maxCallBytes: MAX_CALL_BYTES });
     this.#meter = meter;
   }
 

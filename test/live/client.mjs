@@ -1,4 +1,4 @@
-import { syncReplicaSchema } from "../../src/core/index.ts";
+import { SNAPSHOT_PAGES, syncReplicaSchema } from "../../src/core/index.ts";
 import { SOCKET_PROTOCOL, TOKEN_PROTOCOL_PREFIX } from "../../src/drizzle/index.ts";
 import { SCHEMA_VERSION } from "./definition.mjs";
 
@@ -28,7 +28,9 @@ export function client(url, key) {
       if (!answer.ok) throw new Error(`${method} was refused: ${JSON.stringify(answer.error)}`);
       return answer.value;
     },
-    snapshot: (object, token) => fetch(`${origin}/live/live/${object}/snapshot`, { headers: { authorization: `Bearer ${token}` } }),
+    /** Whole, in one piece, unless `pages`: then as a device of this version asks for it. */
+    snapshot: (object, token, { pages = false } = {}) =>
+      fetch(`${origin}/live/live/${object}/snapshot`, { headers: { authorization: `Bearer ${token}`, ...(pages ? { accept: SNAPSHOT_PAGES } : {}) } }),
     /** A socket, with what it hears in `on(message, at)`. */
     socket: (object, token, on) =>
       new Promise((resolve, reject) => {
