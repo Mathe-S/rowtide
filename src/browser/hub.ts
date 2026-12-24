@@ -8,8 +8,8 @@ import { TokenSource, type TokenClock } from "./session-tokens.js";
 
 /**
  * The hub of device copies:
- * it runs in the shared worker, one per origin and build, or, where there is
- * no `SharedWorker`, in the holding tab itself.
+ * it runs in the shared worker, one per origin, worker file and name, or, where
+ * there is no `SharedWorker`, in the holding tab itself.
  *
  * ```text
  * tab ──┐ port                              ┌─ socket per object (ObjectLink)
@@ -45,7 +45,10 @@ import { TokenSource, type TokenClock } from "./session-tokens.js";
  *   sends them again (`resend`) under their first IDs and `now`.
  *   A worker that crashed reconnects no one: the hub holds a lock the tabs
  *   wait on (`hub`), and a tab granted it starts the worker again.
- * - **Builds.** A shared worker belongs to one build (its script URL). After
+ * - **Builds.** A shared worker is known by its script URL and name. A link is
+ *   of one schema version, that of the first tab that opened its object, so
+ *   the name must have the version in it: a deploy that only adds a migration
+ *   may leave the URL as it was (docs/setup.md). After
  *   a deploy, tabs of the old build keep the old hub; the holder lock is one
  *   for all builds, so only the hub whose tab holds it has copies, and tabs
  *   of the other build see `holder: false`: their queries answer not ready

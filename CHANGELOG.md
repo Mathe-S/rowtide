@@ -4,6 +4,19 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## Unreleased
+
+One change for you to make, where you start the shared worker. The code of the
+package is the same.
+
+- **After a deploy that only added a migration, new pages were told to reload too,
+  and got no replica** while tabs of the version before stayed open. Such a deploy
+  may leave the shared worker's file as it was, and its URL with it. New pages then
+  joined the hub of the old ones, which follows one schema version of each object:
+  that of the first tab that opened it. **Put your schema versions in the worker's
+  `name`,** as the examples now do: each version then has a hub of its own, and the
+  page opened last gets the replicas ([how](docs/setup.md#the-shared-workers-name)).
+
 ## 0.2.0-beta.8
 
 An object starts faster again. The sync protocol, the replica format, the API

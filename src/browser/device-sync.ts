@@ -21,7 +21,12 @@ export type TabApp = {
   holderLock: string;
   /** Where the holding tab's in-page hub listens when there is no `SharedWorker`. */
   fallbackChannel: string;
-  /** The application's worker entry files, so its bundler emits them. */
+  /**
+   * The application's worker entry files, so its bundler emits them. Put the
+   * device code's schema versions in the shared worker's `name`: its hub follows
+   * one version of an object, and a deploy that only adds a migration may leave
+   * the file's URL as it was.
+   */
   createSharedWorker: () => SharedWorker;
   createSqliteWorker: () => Worker;
   /** The hub for a tab that runs it itself: the application's `SyncHub` with `locks: null`. */

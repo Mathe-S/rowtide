@@ -297,10 +297,11 @@ the server. Give it a `HubApp`:
   (7 days), and how many may wait (1,000).
 
 `startDeviceSync(options, app)` is the tab's side. Its `TabApp` names your
-locks and fallback channel, creates your two workers and your hub, says
-when the tab wakes (`onWake`), and takes `signOuts(config)`, which records
-sign-outs in `localStorage` so one that could not finish is finished by the
-next hub with a holder.
+locks and fallback channel, creates your two workers (the shared one
+[named after your schema versions](docs/setup.md#the-shared-workers-name))
+and your hub, says when the tab wakes (`onWake`), and takes
+`signOuts(config)`, which records sign-outs in `localStorage` so one that
+could not finish is finished by the next hub with a holder.
 
 ### React
 

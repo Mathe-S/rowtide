@@ -190,6 +190,28 @@ export const status = (page) =>
     saved: node.dataset.saved === "yes",
   }));
 
+/** Has the pages of a context note the names they start shared workers under, for `workerNames`. Before they load. */
+export const noteWorkerNames = (context) =>
+  context.addInitScript(() => {
+    const Native = window.SharedWorker;
+    if (!Native) return;
+    window.workerNames = [];
+    window.SharedWorker = class extends Native {
+      constructor(url, options) {
+        super(url, options);
+        window.workerNames.push(options?.name ?? null);
+      }
+    };
+  });
+
+/** Its shared worker has the schema version in its name: the next version's pages then have a hub of their own, though the file is the same. */
+export async function namedAfterSchema(page, app) {
+  const names = await page.evaluate(() => window.workerNames ?? null);
+  // No `SharedWorker` in this browser.
+  if (names === null) return;
+  expect(names.length === 1 && new RegExp(`^${app}-sync-[0-9]+\\.[0-9a-f]{8,}$`).test(names[0]), `the shared worker is named ${JSON.stringify(names)}`);
+}
+
 export const current = (page) => until(async () => (await status(page)).phase === "current", "the replica never became current");
 
 /** Tells the page the network is back, so it doesn't wait out its retry delay. */

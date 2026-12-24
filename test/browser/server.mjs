@@ -47,6 +47,8 @@ const sendSync = (connection, message) => connection.send({ ...message, n: conne
 
 export class FakeObject {
   version = 1;
+  /** The schema version of its code. */
+  schema = SCHEMA;
   /** Role by person; anyone else is an editor. */
   roles = new Map();
   cards = new Map();
@@ -73,7 +75,7 @@ export class FakeObject {
   }
 
   label(person) {
-    return `${SCHEMA}:${this.roles.get(person) ?? "editor"}`;
+    return `${this.schema}:${this.roles.get(person) ?? "editor"}`;
   }
 
   rows(ids = [...this.cards.keys()]) {
@@ -87,6 +89,14 @@ export class FakeObject {
 
   disconnect(connection) {
     this.connections.delete(connection);
+  }
+
+  /** It is deployed with another schema: every socket drops, and what it held back never ran. */
+  deploy(schema) {
+    this.schema = schema;
+    this.held.length = 0;
+    this.holdMutations = false;
+    for (const connection of [...this.connections]) connection.drop();
   }
 
   receive(connection, message) {
@@ -306,6 +316,7 @@ export async function startServer({ dirs, port = 0, cards = [] }) {
       person,
       synced: null,
       send: (message) => open && socket.write(frame(0x1, Buffer.from(JSON.stringify(message)))),
+      drop: () => socket.destroy(),
     };
     target.connect(connection);
     const gone = () => {

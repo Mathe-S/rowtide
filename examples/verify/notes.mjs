@@ -1,4 +1,4 @@
-import { current, expect, results, signIn, startProxy, startWorker, status, until, wake } from "./harness.mjs";
+import { current, expect, namedAfterSchema, noteWorkerNames, results, signIn, startProxy, startWorker, status, until, wake } from "./harness.mjs";
 
 /**
  * The notes example in a real browser, against a local Worker: two people,
@@ -44,6 +44,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
   const boContext = await browser.newContext();
   const problems = [];
   try {
+    await noteWorkerNames(adaContext);
     const ada = await adaContext.newPage();
     const bo = await boContext.newPage();
     for (const [who, page] of [
@@ -57,6 +58,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
       await current(ada);
       await ada.getByTestId("empty").waitFor();
       expect((await status(ada)).saved, "the replica is kept in memory, not saved");
+      await namedAfterSchema(ada, "rowtide-notes");
     });
 
     await check("a note is created and read from the replica", async () => {

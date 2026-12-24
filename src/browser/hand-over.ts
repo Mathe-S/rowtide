@@ -2,7 +2,7 @@ import { Backoff } from "./backoff.js";
 
 /**
  * Handing the copies over between builds. After a deploy, tabs of two
- * builds are open, each build with its own shared worker, and one tab holds
+ * builds are open, each build with its own shared worker (by its URL or name), and one tab holds
  * the copies for its build alone (`holder-tab.ts`). The build whose page was
  * opened last should have them, since that is the one the server gives out
  * now: after a deploy the newer, after a rollback the older.

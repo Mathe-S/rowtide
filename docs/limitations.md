@@ -186,6 +186,10 @@ shared worker from either build.
 - **Tabs and hub.** Bump `transportVersion` when a build changes the
   messages between tabs and the hub. A tab whose version differs from the
   hub's reads `other-build` and uses the server until it reloads.
+- **A hub follows one schema version of each object,** that of the first tab
+  that opened it. Tabs of a newer version on the same hub are told to reload
+  and get no replica. Give each version a hub of its own, by
+  [the shared worker's name](./setup.md#the-shared-workers-name).
 - **One build has the replicas.** The holder lock is shared by all builds,
   so only one hub at a time has replicas. The build whose page was opened
   last gets them, usually within a second: the other build's tabs let go

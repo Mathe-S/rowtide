@@ -1,4 +1,4 @@
-import { current, expect, results, signIn, startWorker, until } from "./harness.mjs";
+import { current, expect, namedAfterSchema, noteWorkerNames, results, signIn, startWorker, until } from "./harness.mjs";
 
 /**
  * The workspace example in a real browser: an owner and two members, each
@@ -31,6 +31,7 @@ export async function verifyWorkspace(browser, port) {
   const contexts = await Promise.all([browser.newContext(), browser.newContext(), browser.newContext()]);
   const problems = [];
   try {
+    await noteWorkerNames(contexts[0]);
     const [ada, bo, cy] = await Promise.all(contexts.map((context) => context.newPage()));
     for (const [who, page] of [
       ["ada", ada],
@@ -45,6 +46,7 @@ export async function verifyWorkspace(browser, port) {
       await ada.getByTestId("create").click();
       await ada.locator('[data-testid="workspace"][data-role="owner"]').waitFor();
       await current(ada);
+      await namedAfterSchema(ada, "rowtide-workspace");
     });
 
     await check("the owner adds two members, who each get a replica", async () => {

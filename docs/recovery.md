@@ -149,7 +149,9 @@ then falls back to memory for the worker's life.
 ### Two builds open at once
 
 After a deploy, tabs of the old and the new build are open, each build with
-its own hub, and one tab holds the replicas for its build alone. The build
+its own hub ([when its shared worker has another URL or
+name](./setup.md#the-shared-workers-name)), and one tab holds the replicas for
+its build alone. The build
 whose page was opened last gets them: the newer one after a deploy, the
 older one after a rollback.
 
@@ -246,6 +248,7 @@ the server refused or that were too old or too large to send as late outcomes. S
 | A write made offline is gone, though the browser stayed open | A memory replica's object was closed for over two minutes with the write waiting: its tab heard `unavailable` and the write was dropped. | `saved` in the tab's state. Keep the handle open until its writes settle ([limits](./writes.md#limits)). |
 | A write shows up days after it was made | A saved replica sent it on a later visit, or a tab was offline that long. | `savedWrites.maxAgeMs`, and that the method is right when replayed late. |
 | A write ran twice | The server pruned its receipt before the device sent it again. | That receipts are kept at least `savedWrites.maxAgeMs`, and that the server refuses with `writeTooOld`. |
+| After a deploy, new pages are told to reload too, and have no replica | They are on the hub of the pages of the schema version before: the shared worker's URL and name are the same. | That its name [has the schema version](./setup.md#the-shared-workers-name). |
 | Every visit takes a snapshot | Replicas are in memory (`saved: false`), or the schema version, person ID, pool, root or suffix changes between visits, or replicas outlive `unusedMs`. | `saved` and `fallback`. That `syncSchemaVersion` is stable for the same migrations and rules. `inspect()` before and after a reload. |
 | A token loop | The host's token source returns the same expired token when forced, or the device clock is far off. | `getToken({ forceRefresh: true })` must return a newly issued token. Set `TokenClock.fresh` and `refreshAtLeastAfterMs`. |
 | Worker file 404 after a deploy | Open pages of the old build start workers by their old file names. A SQLite worker that fails to start gives up the lock so another tab can try; a tab of another transport version reads `other-build`. | Keep the previous build's worker files available while old pages may be open. Bump `transportVersion` when tab and hub messages change. |

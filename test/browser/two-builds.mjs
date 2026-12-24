@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { buildHarness } from "./build.mjs";
 import { checks, enginesFrom, launchPersistent, until } from "./engines.mjs";
-import { startServer } from "./server.mjs";
+import { SCHEMA, startServer } from "./server.mjs";
 
 /**
  * A deploy and a rollback with tabs open, in real browsers.
@@ -25,6 +25,11 @@ import { startServer } from "./server.mjs";
  * the object exactly once (instant where the tab's replica took it, else as
  * a confirmed write, as an application sends one).
  *
+ * Then a deploy that only adds a migration (build C), whose shared worker is
+ * A's file under another name. Asserts that a tab of C has the replica soon
+ * though A's tabs, told to reload, stay open; that no tab of C is told to
+ * reload, also when an object is rolled back; and the same of every write.
+ *
  * `node test/browser/two-builds.mjs [--chromium] [--webkit] [--firefox]`
  * (default: all three, one at a time). `ROWTIDE_BROWSER_PORT` picks the port.
  */
@@ -33,6 +38,8 @@ const IRIS = "iris";
 const BOARD = "shared-board";
 /** A tab opened after a deploy has replicas within this long while the older build's tabs stay open. */
 const HAND_OVER_MS = 5_000;
+/** The schema version of build C (cards.ts). */
+const MIGRATED = "2.00000000harness";
 const engines = enginesFrom(process.argv);
 const { results, check } = checks();
 const work = mkdtempSync(path.join(os.tmpdir(), "rowtide-two-builds-"));
@@ -45,12 +52,18 @@ try {
   const workers = (dir) => readdirSync(path.join(dir, "assets")).filter((name) => /^(shared|sqlite)-worker-/.test(name));
   assert.equal(workers(a).length, 2);
   assert.equal(workers(a).filter((name) => workers(b).includes(name)).length, 0, "the two builds share a worker file");
+  const c = await buildHarness(path.join(work, "c"), { buildId: "c", transportVersion: 1, migrations: 2 });
+  const [sharedInC, ...others] = workers(c).filter((name) => workers(a).includes(name));
+  assert.ok(sharedInC?.startsWith("shared-worker-") && !others.length, "build C should have A's shared worker and an SQLite worker of its own");
   server = await startServer({ dirs: [a], port: Number(process.env.ROWTIDE_BROWSER_PORT ?? 0), cards: [["a", IRIS, "plum", 0]] });
   for (const engine of engines) {
     server.reset();
     server.serve([a]);
     const at = Date.now();
     await runEngine(engine, { a, b });
+    server.reset();
+    server.serve([a]);
+    await runMigration(engine, { a, c });
     console.log(`  ${engine}: ${((Date.now() - at) / 1000).toFixed(1)} s`);
   }
 } finally {
@@ -66,13 +79,12 @@ for (const engine of engines) {
 console.log(`\n${results.length - failed.length} passed, ${failed.length} failed in ${((Date.now() - started) / 1000).toFixed(1)} s`);
 process.exit(failed.length || results.length === 0 ? 1 : 0);
 
-async function runEngine(engine, { a, b }) {
+/** What the runs do with their pages, and what came of it. */
+function driver() {
   const site = () => server.object(BOARD);
-  const profile = mkdtempSync(path.join(work, `${engine}-`));
   const pageErrors = [];
   /** Every card a tab created, with how it was sent. */
   const made = [];
-  console.log(`\n${engine}`);
 
   async function tab(context, build) {
     const page = await context.newPage();
@@ -125,6 +137,40 @@ async function runEngine(engine, { a, b }) {
       { timeout: 15_000, polling: 50 },
     );
 
+  return { tab, state, status, query, current, watch, lastWatched, steppedAside, createdBy, holds, made, pageErrors };
+}
+
+/** What must hold once a run is over. */
+async function afterwards(engine, { made, pageErrors }) {
+  const site = () => server.object(BOARD);
+  await check(engine, "every write reached the object exactly once", async () => {
+    await until(() => made.every((card) => site().cards.has(card.id)), "a write never reached the object");
+    const runs = site().runs;
+    for (const card of made) {
+      const mine = runs.filter((run) => run.card === card.id);
+      assert.deepEqual(
+        mine.map((run) => run.ok),
+        [true],
+        `"${card.label}" (${card.path}) ran ${JSON.stringify(mine)}`,
+      );
+    }
+    const ids = runs.filter((run) => run.ok).map((run) => run.mutation);
+    assert.equal(new Set(ids).size, ids.length, "a mutation ID ran twice");
+    const paths = made.reduce((count, card) => ({ ...count, [card.path]: (count[card.path] ?? 0) + 1 }), {});
+    return `${made.length} writes: ${JSON.stringify(paths)}`;
+  });
+
+  await check(engine, "no page raised an error", async () => {
+    assert.deepEqual(pageErrors, []);
+  });
+}
+
+async function runEngine(engine, { a, b }) {
+  const site = () => server.object(BOARD);
+  const profile = mkdtempSync(path.join(work, `${engine}-`));
+  const driven = driver();
+  const { tab, state, status, query, current, watch, lastWatched, steppedAside, createdBy, holds, made } = driven;
+  console.log(`\n${engine}`);
   let context = await launchPersistent(engine, profile);
   try {
     let a1;
@@ -234,26 +280,76 @@ async function runEngine(engine, { a, b }) {
       for (const card of made) for (const page of [a1, a2, a3]) await holds(page, card.id);
     });
 
-    await check(engine, "every write reached the object exactly once", async () => {
-      await until(() => made.every((card) => site().cards.has(card.id)), "a write never reached the object");
-      const runs = site().runs;
-      for (const card of made) {
-        const mine = runs.filter((run) => run.card === card.id);
-        assert.deepEqual(
-          mine.map((run) => run.ok),
-          [true],
-          `"${card.label}" (${card.path}) ran ${JSON.stringify(mine)}`,
-        );
-      }
-      const ids = runs.filter((run) => run.ok).map((run) => run.mutation);
-      assert.equal(new Set(ids).size, ids.length, "a mutation ID ran twice");
-      const paths = made.reduce((count, card) => ({ ...count, [card.path]: (count[card.path] ?? 0) + 1 }), {});
-      return `${made.length} writes: ${JSON.stringify(paths)}`;
+    await afterwards(engine, driven);
+  } finally {
+    await context.close().catch(() => undefined);
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
+/** A deploy that only adds a migration: both builds have one shared worker file, named after each one's schema version. */
+async function runMigration(engine, { a, c }) {
+  const site = () => server.object(BOARD);
+  const profile = mkdtempSync(path.join(work, `${engine}-`));
+  const driven = driver();
+  const { tab, state, status, current, steppedAside, createdBy, holds, made } = driven;
+  const reloads = (page) => page.evaluate(() => window.harness.reloads());
+  console.log(`\n${engine}, a deploy that only adds a migration`);
+  const context = await launchPersistent(engine, profile);
+  try {
+    let a1;
+    let a2;
+    await check(engine, "the object is deployed: build A's tabs are told to reload, and the write that waited ran", async () => {
+      a1 = await tab(context, "a");
+      await current(a1);
+      a2 = await tab(context, "a");
+      await current(a2);
+      site().holdMutations = true;
+      assert.equal(await createdBy(a2, "unanswered at the deploy"), "instant");
+      await until(() => site().held.length === 1, "the object got the held write");
+      server.serve([c, a]);
+      site().deploy(MIGRATED);
+      for (const page of [a1, a2]) await until(async () => (await reloads(page)) === 1 && (await status(page)).phase === "reload", "an older tab was never told to reload");
+      await until(() => site().cards.has(made.at(-1).id), "the write that waited never reached the object");
     });
 
-    await check(engine, "no page raised an error", async () => {
-      assert.deepEqual(pageErrors, []);
+    let c1;
+    let c2;
+    await check(engine, "a tab of build C has the replica within five seconds, though a tab of build A stays open, and isn't told to reload", async () => {
+      if (!a2) throw new Error("needs the tabs above");
+      // One of A's does as it was told.
+      await a2.close();
+      c1 = await tab(context, "c");
+      const at = Date.now();
+      await current(c1, HAND_OVER_MS);
+      const took = Date.now() - at;
+      c2 = await tab(context, "c");
+      await current(c2);
+      assert.deepEqual([(await state(c1)).holding, (await state(c1)).saved, (await state(a1)).holding], [true, true, false]);
+      for (const page of [c1, c2]) {
+        assert.equal(await createdBy(page, "a newer tab"), "instant");
+        assert.deepEqual([(await state(page)).ended, await reloads(page)], [null, 0]);
+      }
+      for (const card of made) for (const page of [c1, c2]) await holds(page, card.id);
+      return `after ${took} ms`;
     });
+
+    await check(engine, "a rollback: a tab of build A opened now has the replica, and build C's aren't told to reload", async () => {
+      if (!c2) throw new Error("needs the tabs above");
+      server.serve([a, c]);
+      site().deploy(SCHEMA);
+      const a3 = await tab(context, "a");
+      await current(a3, HAND_OVER_MS);
+      assert.equal(await createdBy(a3, "after the rollback"), "instant");
+      for (const page of [c1, c2]) {
+        await steppedAside(page);
+        assert.equal(await createdBy(page, "a newer tab after the rollback"), "confirmed: not-ready");
+        assert.equal(await reloads(page), 0);
+      }
+      for (const card of made) await holds(a3, card.id);
+    });
+
+    await afterwards(engine, driven);
   } finally {
     await context.close().catch(() => undefined);
     rmSync(profile, { recursive: true, force: true });

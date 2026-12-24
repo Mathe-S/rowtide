@@ -22,9 +22,9 @@ useEffect(() => {
   if (!person) return;
   let stopped = false;
   let started: DeviceSync | null = null;
-  void import("./tab").then(({ startSync }) => {
+  void Promise.all([import("./tab"), schemasOf(app.loaders)]).then(([{ startSync }, schemas]) => {
     if (stopped) return;
-    started = startSync(app.names, app.workers, app.session, person, (object, message) => console.error(`Replica ${object.split("/")[0]}: ${message}`));
+    started = startSync(app.names, app.workers, schemas, app.session, person, (object, message) => console.error(`Replica ${object.split("/")[0]}: ${message}`));
     running.set(app, started); // for signOut
     setSync(started);
   });
@@ -99,6 +99,36 @@ export default defineConfig({
   downloads it. The browser entry imports SQLite types only.
 - The built `dist/` holds the page, and `dist/assets/` a
   `sqlite-worker-*.js`, a `shared-worker-*.js` and a `sqlite3-*.wasm`.
+
+### The shared worker's name
+
+A browser joins a page to a running shared worker by the worker's URL and
+its `name`. A deploy that only adds a migration may leave the worker's file,
+and so its URL, as it was. New pages then join the hub of the old ones, and
+a hub follows one schema version of each object: that of the first tab that
+opened it. The new pages are told to reload for the version they already
+have, and get no replica while tabs stay on that hub.
+
+So **put the schema version of every kind in the name**. The examples read it
+from the device code before they start sync
+([`react.tsx`](../examples/shared/browser/react.tsx)), and
+[`notes/src/app.ts`](../examples/notes/src/app.ts) adds it to the name:
+
+<!-- excerpt: examples/shared/browser/react.tsx#setup-worker-name -->
+```tsx
+/** The schema version of each kind's device code, as one text: another when any of them changes. */
+async function schemasOf<Kind extends string>(loaders: DeviceCodeLoaders<Kind, Caller>): Promise<string> {
+  const code = deviceCode<Kind, Caller>(loaders);
+  const runners = await Promise.all(code.kinds.map((kind) => code.load(kind)));
+  return runners.map((runner) => runner.schemaVersion ?? "none").join("+");
+}
+```
+
+Pages of two versions then have a hub each, and the page opened last
+[gets the replicas](./recovery.md#two-builds-open-at-once). This loads the
+device code of every kind first. Where that is too much, an ID of the build
+does as well: every deploy then has a hub of its own. Keep the holder lock
+and the replicas' location the same in every build.
 
 ## Cloudflare Workers
 

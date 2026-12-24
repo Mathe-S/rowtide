@@ -6,8 +6,11 @@ import type { Session } from "./session";
 /**
  * A tab's side of sync. `workers` creates the application's two worker
  * entry files: they are named in the application so its bundler emits them.
+ * `shared` is given the schema versions of the page's device code, for the
+ * worker's name: a deploy that only adds a migration leaves the worker's file
+ * and URL as they were, and a hub follows one schema version of an object.
  */
-export type Workers = { shared: () => SharedWorker; sqlite: () => Worker };
+export type Workers = { shared: (schemas: string) => SharedWorker; sqlite: () => Worker };
 
 /** Calls `listener` when the tab is looked at again or the network is back. */
 function onWake(listener: () => void): () => void {
@@ -26,6 +29,7 @@ export const deleteReplicas = (names: AppNames, person: string) => signOuts(name
 export function startSync(
   names: AppNames,
   workers: Workers,
+  schemas: string,
   session: Session,
   person: string,
   onProblem?: (object: string, message: string) => void,
@@ -35,7 +39,7 @@ export function startSync(
     tabLockPrefix: names.tabLockPrefix,
     holderLock: names.holderLock,
     fallbackChannel: names.fallbackChannel,
-    createSharedWorker: workers.shared,
+    createSharedWorker: () => workers.shared(schemas),
     createSqliteWorker: workers.sqlite,
     // Where a browser has no `SharedWorker`, the holding tab runs the hub itself.
     createHub: () => createHub(names, { origin: location.origin, locks: null, fetch: (input, init) => fetch(input, init) }),

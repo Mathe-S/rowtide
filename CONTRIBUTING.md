@@ -61,7 +61,8 @@ pnpm test:two-builds
   visits and the fallbacks. `--chromium`, `--webkit` or `--firefox` picks
   one.
 - `test:two-builds` serves two builds of the harness in turn, with tabs of
-  both open: a deploy and a rollback, and which build has the replicas.
+  both open: a deploy and a rollback, and which build has the replicas. Then
+  a deploy that only adds a migration, whose shared worker is the same file.
 
 The browser checks need Playwright's browsers:
 `pnpm exec playwright install chromium webkit firefox`.

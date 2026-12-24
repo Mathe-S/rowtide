@@ -290,7 +290,8 @@ the `TOKEN_SECRET` in `wrangler.jsonc`.
 ## 7. The two browser workers
 
 The SQLite worker holds the replicas; the shared worker runs the hub, one
-per origin. Write `notes/src/device.ts`, the device code by object kind:
+for all tabs of a schema version. Write `notes/src/device.ts`, the device code
+by object kind:
 
 <!-- excerpt: examples/notes/src/device.ts#quickstart-device -->
 ```ts
@@ -354,7 +355,8 @@ export const app: SyncApp<"notes"> = {
   session: createSession(names),
   // Named here, as `new URL(…, import.meta.url)`, so the bundler emits each worker as its own file.
   workers: {
-    shared: () => new SharedWorker(new URL("./shared-worker.ts", import.meta.url), { type: "module", name: names.sharedWorker }),
+    // With the schema versions in its name, pages of two versions never share a hub.
+    shared: (schemas) => new SharedWorker(new URL("./shared-worker.ts", import.meta.url), { type: "module", name: `${names.sharedWorker}-${schemas}` }),
     sqlite: () => new Worker(new URL("./sqlite-worker.ts", import.meta.url), { type: "module", name: names.sqliteWorker }),
   },
 };
@@ -362,7 +364,9 @@ export const app: SyncApp<"notes"> = {
 
 `startSync`, in [`shared/browser/tab.ts`](../examples/shared/browser/tab.ts),
 passes them to `startDeviceSync` with the person, a token source and
-`signOuts(names.signOut)`.
+`signOuts(names.signOut)`. `schemas` is the schema version of the device
+code: it belongs in the shared worker's name
+([why](./setup.md#the-shared-workers-name)).
 
 ## 9. Read and write in React
 

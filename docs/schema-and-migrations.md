@@ -234,7 +234,8 @@ since a deploy closes every socket.
    call `raiseVersion` in its transaction first, as every write must.
 
 The new tag changes the schema version, so every replica is rebuilt and
-takes a snapshot, which includes any rows the migration wrote.
+takes a snapshot, which includes any rows the migration wrote. The shared
+worker needs [a name with that version](./setup.md#the-shared-workers-name).
 
 ## Deploying while old pages are open
 
@@ -249,11 +250,16 @@ Each case, and what happens:
   replica stops and tries again after ten minutes. It asks for no reload,
   since the server doesn't have more migrations. Writes that waited for the
   connection aren't sent to it: it may not know their methods. A saved
-  replica keeps them until the server has the new schema. This goes by the
+  replica keeps them until the server has the new schema. An older page that
+  is still open has let the replicas go to the newer one, so both use the
+  server until then. This goes by the
   number of migrations, so a method that changes without one must work
   with the server before it.
 - **Two builds of the hub.** When the new build's shared worker has another
-  URL (a hashed file name does that), tabs of the old build keep the old hub.
+  URL (a hashed file name does that) or name, tabs of the old build keep the
+  old hub. A deploy that only adds a migration may change neither, and the new
+  pages then get no replica: put the schema version
+  [in the worker's name](./setup.md#the-shared-workers-name).
   The holder lock must be the same in every build, so only the hub whose tab holds it
   has replicas; in tabs of the other build, queries answer `not-ready` and
   the host reads from the server. The page opened last

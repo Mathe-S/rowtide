@@ -20,7 +20,16 @@ export type ObjectRef<Kind extends string = string> = { kind: Kind; name: string
 /** The sync each application runs in this tab, for `signOut`. */
 const running = new WeakMap<object, DeviceSync>();
 
-/** Starts sync for `person` after the page is up. The sync code arrives by dynamic import. */
+// #region setup-worker-name
+/** The schema version of each kind's device code, as one text: another when any of them changes. */
+async function schemasOf<Kind extends string>(loaders: DeviceCodeLoaders<Kind, Caller>): Promise<string> {
+  const code = deviceCode<Kind, Caller>(loaders);
+  const runners = await Promise.all(code.kinds.map((kind) => code.load(kind)));
+  return runners.map((runner) => runner.schemaVersion ?? "none").join("+");
+}
+// #endregion setup-worker-name
+
+/** Starts sync for `person` after the page is up. The sync code arrives by dynamic import, beside the device code. */
 export function useSync<Kind extends string>(app: SyncApp<Kind>, person: string | null): DeviceSync | null {
   const [sync, setSync] = useState<DeviceSync | null>(null);
   // #region setup-use-sync
@@ -28,9 +37,9 @@ export function useSync<Kind extends string>(app: SyncApp<Kind>, person: string 
     if (!person) return;
     let stopped = false;
     let started: DeviceSync | null = null;
-    void import("./tab").then(({ startSync }) => {
+    void Promise.all([import("./tab"), schemasOf(app.loaders)]).then(([{ startSync }, schemas]) => {
       if (stopped) return;
-      started = startSync(app.names, app.workers, app.session, person, (object, message) => console.error(`Replica ${object.split("/")[0]}: ${message}`));
+      started = startSync(app.names, app.workers, schemas, app.session, person, (object, message) => console.error(`Replica ${object.split("/")[0]}: ${message}`));
       running.set(app, started); // for signOut
       setSync(started);
     });

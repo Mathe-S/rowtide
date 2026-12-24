@@ -21,7 +21,8 @@ import { INSTANT, KIND, migrations, SCHEMA } from "./cards.ts";
  * this tab) and its SQLite worker, against the fake object in server.mjs.
  */
 
-const sharedWorker = () => new SharedWorker(new URL("./shared-worker.ts", import.meta.url), { type: "module", name: names.sharedWorker });
+/** Named after the schema version, as a host should: a deploy that only adds a migration has the same worker file. */
+const sharedWorker = () => new SharedWorker(new URL("./shared-worker.ts", import.meta.url), { type: "module", name: `${names.sharedWorker}-${SCHEMA}` });
 const sqliteWorker = () => new Worker(new URL("./sqlite-worker.ts", import.meta.url), { type: "module", name: names.sqliteWorker });
 
 const spec = (name: string): DeviceObjectSpec => ({ kind: KIND, name, schemaVersion: SCHEMA, migrations, instant: INSTANT });
@@ -43,6 +44,7 @@ const handles = new Map<string, DeviceCopyHandle>();
 const changes = new Map<string, CopyChange[]>();
 const statuses = new Map<string, CopyStatus[]>();
 const problems: string[] = [];
+let reloads = 0;
 const watched: CopyAnswer[] = [];
 /** How each instant write made here settled, by the order it was made. */
 const settled: ({ ok: true } | { ok: false; error: unknown } | null)[] = [];
@@ -61,6 +63,7 @@ const harness = {
         viewAs,
         getToken: async () => token(),
         onProblem: (object, message) => problems.push(`${object}: ${message}`),
+        onReload: () => reloads++,
         workers: { sharedWorker: noShared ? null : sharedWorker, sqliteWorker },
       },
       {
@@ -92,6 +95,8 @@ const harness = {
   statuses: (name: string) => statuses.get(name) ?? [],
   changes: (name: string) => changes.get(name) ?? [],
   problems: () => problems,
+  /** How often this page was told to reload. */
+  reloads: () => reloads,
   inspect: (name: string): Promise<CopyInspection> => handles.get(name)!.inspect(),
   late: (name: string): readonly LateOutcome[] => handles.get(name)?.lateOutcomes ?? [],
   /** A query over the copy, with how long the answer took in this tab. */

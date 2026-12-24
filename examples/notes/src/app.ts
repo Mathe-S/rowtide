@@ -13,7 +13,8 @@ export const app: SyncApp<"notes"> = {
   session: createSession(names),
   // Named here, as `new URL(…, import.meta.url)`, so the bundler emits each worker as its own file.
   workers: {
-    shared: () => new SharedWorker(new URL("./shared-worker.ts", import.meta.url), { type: "module", name: names.sharedWorker }),
+    // With the schema versions in its name, pages of two versions never share a hub.
+    shared: (schemas) => new SharedWorker(new URL("./shared-worker.ts", import.meta.url), { type: "module", name: `${names.sharedWorker}-${schemas}` }),
     sqlite: () => new Worker(new URL("./sqlite-worker.ts", import.meta.url), { type: "module", name: names.sqliteWorker }),
   },
 };
