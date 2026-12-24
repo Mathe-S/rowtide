@@ -67,7 +67,9 @@ The browser checks need Playwright's browsers:
 `pnpm exec playwright install chromium webkit firefox`.
 
 CI runs all of them on every pull request, the browser ones in Chromium,
-WebKit and Firefox. A nightly run simulates for an hour on new seeds.
+WebKit and Firefox. A nightly run simulates for an hour on new seeds, on
+`next` while a version is prepared there
+([nightly.yml](.github/workflows/nightly.yml) names the branch).
 
 ## The simulation
 
