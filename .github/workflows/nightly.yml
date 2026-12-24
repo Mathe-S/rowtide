@@ -1,9 +1,20 @@
 name: Nightly
+run-name: Nightly on ${{ inputs.ref || 'next' }}
 
+# GitHub starts scheduled runs from the default branch only, so this file on
+# `main` says which branch is tested: `next`, where the coming version is made.
+# Once `next` is merged into `main`, the default goes back to `main`.
 on:
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit to test
+        default: next
+
+env:
+  REF: ${{ inputs.ref || 'next' }}
 
 permissions:
   contents: read
@@ -19,6 +30,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -40,6 +53,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -56,6 +71,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -75,6 +92,8 @@ jobs:
         browser: [chromium, webkit, firefox]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
