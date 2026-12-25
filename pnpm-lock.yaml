@@ -21,6 +21,9 @@ importers:
       '@tanstack/db':
         specifier: 1.0.0-rc.1.10
         version: 1.0.0-rc.1.10(typescript@5.9.3)
+      '@types/node':
+        specifier: 26.6.12
+        version: 26.6.12
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0

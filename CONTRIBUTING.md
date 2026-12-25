@@ -3,6 +3,9 @@
 Rowtide is in beta and its API still moves. Open an issue before a large
 change, so the design is agreed before the work.
 
+[AGENTS.md](AGENTS.md) is the short form of this page, for people too: where things are,
+which checks a change needs and which files go with it.
+
 ## Set up
 
 Node 24 or later and pnpm 10.
@@ -29,12 +32,16 @@ pnpm verify:examples
   in, and the import boundaries between the entries
   ([the table](README.md#the-entries)). It also compiles
   [test/types/](test/types/kit.ts): what the kit's types let through and what they don't.
+  And it fails when a code block in a guide differs from its file, or a link between the
+  guides leads nowhere.
 - `test` runs the package's tests in Node: the replica, the hub, links,
-  holder and tabs over fakes, the React bindings, and the kit.
+  holder and tabs over fakes, the React bindings, and the kit. One file:
+  `pnpm vitest run test/drizzle/kit.test.mjs`.
 - `verify:examples` packs the tarball, installs it in a copy of
   [examples/](examples/README.md) outside the repository, builds them
   and runs them against local Durable Objects, in Chromium unless
-  `--browser webkit`, `firefox` or `all` says otherwise.
+  `--browser webkit`, `firefox` or `all` says otherwise. It also makes an application with
+  `rowtide init` from that tarball and runs its test.
 
 Four more, for a change that touches what they cover:
 
@@ -72,7 +79,7 @@ The browser checks need Playwright's browsers:
 `pnpm exec playwright install chromium webkit firefox`.
 
 CI runs all of them on every pull request, the browser ones in Chromium,
-WebKit and Firefox. A nightly run simulates for an hour on new seeds.
+WebKit and Firefox, and packs the tarball (`pnpm pack:candidate`). A nightly run simulates for an hour on new seeds.
 
 ## The simulation
 
@@ -166,7 +173,10 @@ how to hide lines that must compile but aren't shown.
 
 - A test that fails without it, for a fix or a changed rule. Test what a
   caller sees, not how the code is laid out.
-- An entry in [CHANGELOG.md](CHANGELOG.md) when a caller can notice it.
+- An entry in [CHANGELOG.md](CHANGELOG.md) when a caller can notice it, under
+  `## Unreleased` at the top. Add that heading when the top one is a version: that one is out.
+- A new or changed public name in [docs/api.md](docs/api.md), which a test compares with
+  the code.
 - The guide in [docs/](docs/) updated when behaviour changes.
 - No new runtime dependency without discussion. `core` has none. Only files
   under `src/drizzle/` may import `drizzle-orm`.

@@ -6,6 +6,6 @@
   "assets": { "directory": "./dist", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/live/*"] },
   "durable_objects": { "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] }],
-  // For local runs only. Set a real secret with `wrangler secret put TOKEN_SECRET` before deploying.
-  "vars": { "TOKEN_SECRET": "local-demo-secret" }
+  // Signs the sync tokens. Locally from `--var` in package.json; where you deploy, `wrangler secret put TOKEN_SECRET`. Never in "vars".
+  "secrets": { "required": ["TOKEN_SECRET"] }
 }

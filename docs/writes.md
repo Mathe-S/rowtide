@@ -6,7 +6,7 @@ page explains when a write may be instant, how the replica rebases waiting
 writes onto the server's changes, how retries stay idempotent, and how each
 write ends.
 
-For the API itself see the [README](../README.md#optimistic-writes). The
+For the API itself see [the low-level entries](./low-level.md#optimistic-writes). The
 [notes example](../examples/notes/notes.ts) has instant writes that the
 replica refuses, that the server refuses, and that are made offline. With
 [the kit](./kit.md#how-a-write-ends), `useWrite` chooses between the two ways and

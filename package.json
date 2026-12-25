@@ -24,8 +24,19 @@
   ],
   "type": "module",
   "packageManager": "pnpm@10.16.1",
+  "bin": {
+    "rowtide": "./bin/rowtide.mjs"
+  },
   "files": [
     "dist",
+    "bin",
+    "docs",
+    "examples",
+    "!examples/demo",
+    "!examples/excerpts",
+    "!examples/verify",
+    "skills",
+    "starter",
     "README.md",
     "LICENSE",
     "NOTICE",
@@ -41,7 +52,8 @@
     "./drizzle/cloudflare": "./src/drizzle/cloudflare/index.ts",
     "./drizzle/react": "./src/drizzle/react/index.ts",
     "./tanstack-db": "./src/tanstack-db/index.ts",
-    "./inspector": "./src/inspector/index.ts"
+    "./inspector": "./src/inspector/index.ts",
+    "./testing": "./src/testing/index.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -86,12 +98,16 @@
       "./inspector": {
         "types": "./dist/inspector/index.d.ts",
         "default": "./dist/inspector/index.js"
+      },
+      "./testing": {
+        "types": "./dist/testing/index.d.ts",
+        "default": "./dist/testing/index.js"
       }
     }
   },
   "scripts": {
     "build": "node scripts/check.mjs --build",
-    "check": "node scripts/check.mjs && node scripts/excerpts.mjs --check && node scripts/excerpts.mjs --types",
+    "check": "node scripts/check.mjs && node scripts/links.mjs && node scripts/excerpts.mjs --check && node scripts/excerpts.mjs --types && echo \"Types, import boundaries, links and excerpts are fine.\"",
     "excerpts": "node scripts/excerpts.mjs",
     "excerpts:types": "node scripts/excerpts.mjs --types",
     "test": "vitest run",
@@ -126,6 +142,7 @@
     "@cloudflare/vitest-plugin": "1.13.2",
     "@cloudflare/workers-types": "5.20261110.1",
     "@tanstack/db": "1.0.0-rc.1.10",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@typescript/native": "npm:typescript@7.0.2",

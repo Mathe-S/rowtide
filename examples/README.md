@@ -14,7 +14,11 @@ The third has a page in Vue.
 
 ## Run one
 
-The examples install the package from a tarball, as another application
+To start an application of your own, use `npx @rowtide/sync@next init <folder>`
+([quickstart](../docs/quickstart.md)): it copies the notes example, ready to run. To run
+these as they are:
+
+They install the package from a tarball, as another application
 would. From the repository's root:
 
 ```bash

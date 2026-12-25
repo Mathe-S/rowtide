@@ -1,4 +1,5 @@
-import { current, expect, results, signIn, startProxy, startWorker, status, until, wake } from "./harness.mjs";
+import { connectionTo } from "@rowtide/sync/testing";
+import { current, expect, results, signIn, startWorker, status, until, wake } from "./harness.mjs";
 
 /**
  * The notes example in a real browser, against a local Worker: two people,
@@ -38,11 +39,11 @@ async function edit(page, from, to) {
   await button(note(page, from), "Save").click();
 }
 
-export async function verifyNotes(browser, port, proxyPort = port + 50, engine = "chromium") {
+export async function verifyNotes(browser, port, engine = "chromium") {
   const { check, done } = results("notes");
   const worker = await startWorker("notes", port);
-  // Ada reaches the Worker through a proxy that can cut her sync off; Bo goes straight to it.
-  const proxy = await startProxy(port, proxyPort);
+  // Ada reaches the Worker over a connection that can be cut; Bo goes straight to it.
+  const connection = await connectionTo(worker.origin);
   const adaContext = await browser.newContext();
   const boContext = await browser.newContext();
   const problems = [];
@@ -56,7 +57,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
       page.on("pageerror", (error) => problems.push(`${who}: ${error.message}`));
 
     await check("a person signs in and their replica becomes current", async () => {
-      await signIn(ada, proxy.origin, "ada");
+      await signIn(ada, connection.origin, "ada");
       await current(ada);
       expect((await status(ada)).saved, "the replica is kept in memory, not saved");
     });
@@ -105,7 +106,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
     let second;
     await check("a second tab shares the replica and the one socket", async () => {
       second = await adaContext.newPage();
-      await second.goto(proxy.origin);
+      await second.goto(connection.origin);
       await has(second, "green tea");
       await current(second);
       const holding = [(await status(ada)).holding, (await status(second)).holding];
@@ -126,7 +127,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
     });
 
     await check("a reload with sync cut off reads the saved replica", async () => {
-      proxy.cut();
+      connection.cut("sync");
       await second.reload();
       await has(second, "green tea");
       await has(second, "after the hand-over");
@@ -145,7 +146,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
         await new Promise((resolve) => setTimeout(resolve, 500));
         second = await adaContext.newPage();
         second.on("pageerror", (error) => problems.push(`ada: ${error.message}`));
-        await second.goto(proxy.origin);
+        await second.goto(connection.origin);
         await has(second, "green tea");
         // The replica is open and answering before the device goes offline, however slow the machine.
         await until(async () => {
@@ -178,7 +179,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
 
     await check("after rejoining, the waiting writes are sent and a refused one is undone", async () => {
       await adaContext.setOffline(false);
-      proxy.restore();
+      connection.restore();
       await wake(second);
       await current(second);
       await until(async () => (await status(second)).waiting === 0, "the waiting writes never settled", 30_000);
@@ -195,7 +196,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
       await add(bo, "oolong");
       await has(second, "oolong");
       await adaContext.setOffline(true);
-      proxy.cut();
+      connection.cut("sync");
       await add(second, "kept through a close");
       await has(second, "kept through a close");
       // Bo removes the note Ada edits: her edit will be refused with no tab of hers waiting for it.
@@ -213,10 +214,10 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
     let third;
     await check("the next visit sends them, and tells the person which one the server refused", async () => {
       await adaContext.setOffline(false);
-      proxy.restore();
+      connection.restore();
       third = await adaContext.newPage();
       third.on("pageerror", (error) => problems.push(`ada: ${error.message}`));
-      await third.goto(proxy.origin);
+      await third.goto(connection.origin);
       await current(third);
       await has(bo, "kept through a close");
       await until(async () => (await status(third)).waiting === 0, "the saved writes never settled", 30_000);
@@ -242,7 +243,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
 
     await check("signing out with a write waiting asks first, and staying keeps it", async () => {
       await adaContext.setOffline(true);
-      proxy.cut();
+      connection.cut("sync");
       await add(third, "not sent yet");
       await until(async () => (await status(third)).waiting === 1, "the write should be waiting");
       const asked = new Promise((resolve) => third.once("dialog", (dialog) => void dialog.dismiss().then(() => resolve(dialog.message()))));
@@ -250,7 +251,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
       expect((await asked).includes("1 change"), "the question doesn't say what would be lost");
       await has(third, "not sent yet");
       await adaContext.setOffline(false);
-      proxy.restore();
+      connection.restore();
       await wake(third);
       await until(async () => (await status(third)).waiting === 0, "the waiting write never settled", 30_000);
       await has(bo, "not sent yet");
@@ -269,7 +270,7 @@ export async function verifyNotes(browser, port, proxyPort = port + 50, engine =
   } finally {
     await adaContext.close();
     await boContext.close();
-    await proxy.stop();
+    await connection.close();
     await worker.stop();
   }
   return done();

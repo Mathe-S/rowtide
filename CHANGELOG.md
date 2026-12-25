@@ -6,12 +6,27 @@ such change is listed here with what to do about it.
 
 ## Unreleased
 
+- **`npx @rowtide/sync init <folder>` makes an application** that runs on your machine:
+  the [notes example](examples/notes/notes.ts), a secret of its own in a file that git
+  ignores, and a test of two people ([quickstart](docs/quickstart.md)).
+- **The guides are in the package,** for the version you installed, with the examples and
+  a [short one for coding agents](skills/rowtide/SKILL.md). New ones:
+  [an application you have](docs/existing-app.md) and [testing yours](docs/testing.md).
+- **`@rowtide/sync/testing`** has `connectionTo(server)`: a connection that a browser test
+  can really cut, and all that arrived over it. Playwright's `setOffline` leaves the
+  shared worker's open socket as it was, so a test that relies on it alone passes
+  without ever having been offline.
 - **Someone whom `allow` refused kept the rows of an earlier visit on their device.** The
   socket was refused with a 403, which a browser can't tell from a lost connection. So a
   person who was taken out of a team while their page was closed still saw its old rows
   for some seconds at each visit, and for up to a week without a network. They now get `forbidden`
   and their replica is deleted, as with a `roleOf` that answers null. **If your `allow`
   answers false when it can't tell, make it throw.**
+- **An application made with `init` opens without a network,** by a service worker that you can
+  [copy into yours](docs/setup.md#open-the-page-without-a-network).
+- **The examples no longer have a `TOKEN_SECRET` in `wrangler.jsonc`.** If you copied
+  one from there and deployed it, anyone can sign in as anyone: take it out of `vars` and
+  [set your own](docs/setup.md#the-tokens-secret).
 - **After a deploy that only added a migration, the new pages were told to reload
   too, and got no replica.** Such a deploy may leave the shared worker's file as it
   was, and its URL with it, so new pages joined the hub of the old ones. That hub kept

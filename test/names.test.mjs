@@ -59,5 +59,7 @@ it("lists every public name in docs/api.md, and no other", () => {
   expect(new Set(listed).size).toBe(listed.length);
   const entries = Object.keys(JSON.parse(readFileSync(at("package.json"), "utf8")).exports).map((entry) => entry.slice(2));
   const exported = [...publicNames(entries)].filter((name) => !name.includes("."));
-  expect(listed.sort()).toEqual(exported.sort());
+  const only = (these, those) => these.filter((name) => !those.includes(name)).map((name) => `${name.split(" ")[1]} under @rowtide/sync/${name.split(" ")[0]}`);
+  expect(only(exported, listed), "Exported, but not in docs/api.md: add it there").toEqual([]);
+  expect(only(listed, exported), "In docs/api.md, but not exported: take it out there").toEqual([]);
 }, 60_000);

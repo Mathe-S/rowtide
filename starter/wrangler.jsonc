@@ -1,0 +1,11 @@
+{
+  "name": "rowtide-starter",
+  "main": "src/notes/worker.ts",
+  "compatibility_date": "2026-10-01",
+  // The built page (vite build). The Worker answers /api and /live itself.
+  "assets": { "directory": "./dist", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/live/*"] },
+  "durable_objects": { "bindings": [{ "name": "NOTES", "class_name": "NotesObject" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["NotesObject"] }],
+  // Signs the sync tokens. Here it is in .dev.vars; where you deploy, `wrangler secret put TOKEN_SECRET`. Never in "vars".
+  "secrets": { "required": ["TOKEN_SECRET"] }
+}

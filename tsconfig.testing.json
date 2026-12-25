@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  // In Node, in an application's tests.
+  "compilerOptions": { "types": ["node"] },
+  "include": ["src/testing/**/*"]
+}
