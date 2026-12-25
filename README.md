@@ -1,5 +1,12 @@
 # Rowtide
 
+> **Starting something new? Use 0.3.** This branch is about 0.2, which npm's `latest` gives
+> you. 0.3 is in beta as `@rowtide/sync@next`, and is documented on the
+> [`next` branch](https://github.com/Mathe-S/rowtide/tree/next#readme). You describe your
+> tables, rules and methods in one file, and it brings the Durable Object, the Worker's
+> routes, the browser's workers and the hooks. Its API is another one, so don't mix the
+> guides of the two.
+
 A sync engine for web applications on Cloudflare. Each device keeps a
 SQLite replica of the rows its person may see, reads from it without a
 request, writes to it at once and sends the write to a Durable Object,
