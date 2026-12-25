@@ -195,6 +195,14 @@ describe("a browser that closed with writes waiting", () => {
     expect(replica.savedWrites.all()).toEqual([{ ...resent, clockOffset, schemaVersion: "v1" }]);
   });
 
+  it("keeps that a write went out, though the list it is given is from before that", () => {
+    const made = { ...add("tea"), sent: false };
+    writes.write(runner, made);
+    writes.markSent([made.id]);
+    expect(new ReplicaWrites(replica).replace(runner, [made], { adopt: true }).writes).toMatchObject([{ id: made.id, sent: true }]);
+    expect(replica.savedWrites.all()).toMatchObject([{ id: made.id, sent: true }]);
+  });
+
   it("treats the hub's list as the whole truth once a link has taken the saved writes up", () => {
     const settledAway = rename("a", "oat milk");
     const kept = add("tea");
