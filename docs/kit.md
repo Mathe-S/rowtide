@@ -357,8 +357,13 @@ export const worker = {
 
 Both check the token before they reach an object, and the object checks it again.
 **An object comes to be when it is first reached.** Without `allow`, everyone
-with a token can make as many as they like. A name may have 1 to 200 letters,
-digits and `_ . ~ -`.
+with a token can make as many as they like. A name may have 1 to 200 letters, digits
+and `_ . ~ -`.
+
+Whom `allow` refuses gets `forbidden`, over HTTP with a 403, and their device deletes
+the replica that it may have from before. So answer false only when you know, and throw
+when you can't tell. It isn't asked again while a page is open: change the role in the
+object for that.
 
 ## Tokens
 

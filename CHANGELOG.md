@@ -6,6 +6,12 @@ such change is listed here with what to do about it.
 
 ## Unreleased
 
+- **Someone whom `allow` refused kept the rows of an earlier visit on their device.** The
+  socket was refused with a 403, which a browser can't tell from a lost connection. So a
+  person who was taken out of a team while their page was closed still saw its old rows
+  for some seconds at each visit, and for up to a week without a network. They now get `forbidden`
+  and their replica is deleted, as with a `roleOf` that answers null. **If your `allow`
+  answers false when it can't tell, make it throw.**
 - **After a deploy that only added a migration, the new pages were told to reload
   too, and got no replica.** Such a deploy may leave the shared worker's file as it
   was, and its URL with it, so new pages joined the hub of the old ones. That hub kept

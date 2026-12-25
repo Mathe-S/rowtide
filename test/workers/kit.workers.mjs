@@ -4,9 +4,9 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { describe, expect, it, vi } from "vitest";
 import { migrate, rulesProblem, schemaProblem, syncObject } from "../../src/drizzle/cloudflare/index.ts";
-import { migrations, schemaVersionOf } from "../../src/drizzle/index.ts";
+import { migrations, schemaVersionOf, SOCKET_PROTOCOL, TOKEN_PROTOCOL_PREFIX } from "../../src/drizzle/index.ts";
 import { kitDefinition, kitObject } from "./kit-definition.mjs";
-import { call, drain, label, objectOf, openSocket, tokenFor, value, versionOf } from "./support.mjs";
+import { call, drain, label, objectOf, openSocket, TestSocket, tokenFor, value, versionOf } from "./support.mjs";
 
 /** The kit's object and Worker (src/drizzle/cloudflare): who reaches what, what a refusal says, and the checks at a start. */
 
@@ -156,6 +156,25 @@ describe("the Worker", () => {
     expect(reached).not.toHaveBeenCalled();
     expect(await at("/live/kit/closed", good)).toBe(200);
     expect(reached).toHaveBeenCalledExactlyOnceWith("closed");
+  });
+
+  it("tells the device of someone it refuses to delete its rows, and wakes no object for it", async () => {
+    const token = await tokenFor(GUEST);
+    const open = (path, headers) => SELF.fetch(ORIGIN + path, { headers: { Upgrade: "websocket", ...headers } });
+    const response = await open("/live/kit/closed", { "Sec-WebSocket-Protocol": `${SOCKET_PROTOCOL}, ${TOKEN_PROTOCOL_PREFIX}${token}` });
+    expect([response.status, response.headers.get("Sec-WebSocket-Protocol")]).toEqual([101, SOCKET_PROTOCOL]);
+    const socket = new TestSocket(response.webSocket);
+    // As a link sends them: whether that write ran on an earlier socket, only the object could say.
+    socket.send({ t: "sync", protocol: 2, schema: label("guest", kitDefinition), version: 1 });
+    socket.send({ t: "mut", id: "w1", method: "add", args: { id: "a", title: "x" } });
+    socket.send({ t: "sync", protocol: 2, schema: label("guest", kitDefinition), version: 1 });
+    for (let answers = 0; answers < 2; answers++) expect(await socket.next("error")).toEqual({ t: "error", error: { code: "forbidden" } });
+    expect(socket.messages).toEqual([]);
+    socket.close();
+    // Without a token there is no one to refuse, and any other route says so in its status.
+    expect((await open("/live/kit/closed", {})).status).toBe(401);
+    expect((await open("/live/kit/closed/snapshot", { authorization: `Bearer ${token}` })).status).toBe(403);
+    expect((await post("/live/kit/closed/call", GUEST, { method: "list" })).status).toBe(403);
   });
 
   it("hands everything else to the host", async () => {

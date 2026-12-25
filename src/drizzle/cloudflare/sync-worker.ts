@@ -1,4 +1,4 @@
-import { isExpired, Refusal, tokenOf, wireError, type Caller } from "../index.js";
+import { isExpired, Refusal, SOCKET_PROTOCOL, tokenOf, wireError, type Caller } from "../index.js";
 import { refused, routeOf, saysTooLarge, TOO_LARGE } from "./routes.js";
 import type { Verify } from "./sync-object.js";
 
@@ -15,6 +15,7 @@ export type SyncWorkerOptions<Env> = {
    * Whether this caller may reach an object of this name. An object comes to
    * be when it is first reached, so without a check anyone with a token can
    * make as many as they like. What they see in it is the object's to say.
+   * A device whose person it refuses deletes its replica, so throw when you can't tell.
    */
   allow?(object: { kind: string; name: string }, caller: Caller, env: Env): Promise<boolean> | boolean;
   /** The object's `maxCallBytes`, when it has one: the Worker refuses a larger call before it reaches an object. */
@@ -30,6 +31,23 @@ export type Bindings<Env> = Readonly<Record<string, keyof Env & string>>;
 const NAME = /^[\w.~-]{1,200}$/;
 
 const notFound = () => new Response("Not found", { status: 404 });
+
+/**
+ * The socket of someone whom `allow` refuses. A browser can't see why a socket
+ * didn't open: it would take a 403 for a network failure, and keep the rows of
+ * an object that its person was taken out of. So it opens, and its `sync` is
+ * answered as the object answers someone without a role. Writes get no answer:
+ * only the object knows whether one ran before.
+ */
+function refusedSocket(): Response {
+  const pair = new WebSocketPair();
+  const server = pair[1];
+  server.accept();
+  server.addEventListener("message", ({ data }) => {
+    if (typeof data === "string" && data.startsWith('{"t":"sync"')) server.send(JSON.stringify({ t: "error", error: { code: "forbidden" } }));
+  });
+  return new Response(null, { status: 101, webSocket: pair[0], headers: { "Sec-WebSocket-Protocol": SOCKET_PROTOCOL } });
+}
 
 /** Answers a request for one of `kinds`, or null when it isn't for an object: for a Worker of the host's own. */
 export async function routeSync<Env>(request: Request, env: Env, kinds: Bindings<Env>, { verify, allow, maxCallBytes }: Pick<SyncWorkerOptions<Env>, "verify" | "allow" | "maxCallBytes">): Promise<Response | null> {
@@ -49,7 +67,7 @@ export async function routeSync<Env>(request: Request, env: Env, kinds: Bindings
     return refused(wire);
   }
   if (!caller) return refused({ code: "unauthenticated" });
-  if (allow && !(await allow({ kind, name }, caller, env))) return refused({ code: "forbidden" });
+  if (allow && !(await allow({ kind, name }, caller, env))) return route.action === "socket" && request.headers.get("upgrade")?.toLowerCase() === "websocket" ? refusedSocket() : refused({ code: "forbidden" });
   const namespace = env[kinds[kind]!] as DurableObjectNamespace;
   return namespace.get(namespace.idFromName(name)).fetch(request);
 }
