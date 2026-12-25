@@ -71,7 +71,7 @@ export type LinkWritesHost = {
 };
 
 /** What a link's end left: `forget`, writes over for good that the replica must take out; `untold`, how those ended that no tab heard of; `kept`, those a replica that saves its writes takes up when it next opens, to send them or to record that they were refused. */
-export type DroppedWrites<Caller> = { forget: string[]; untold: LateOutcome[]; kept: PendingWrite<Caller>[] };
+export type DroppedWrites<Caller = unknown> = { forget: string[]; untold: LateOutcome[]; kept: PendingWrite<Caller>[] };
 
 export class LinkWrites<Caller> {
   /** The writes waiting for the object, in the order they were made. */

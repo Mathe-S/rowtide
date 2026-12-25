@@ -153,6 +153,9 @@ export class ReplicaHolder<Caller> {
     return { saved: store.saved, fallback: store.saved ? null : (store.fallback ?? "the private file system stayed busy") };
   }
 
+  /** Answers `OtherCode` only to a caller that asks for it with `ownCode`. */
+  open(args: OpenArgs<Caller> & { ownCode?: false }): Promise<OpenedReplica<Caller>>;
+  open(args: OpenArgs<Caller>): Promise<OpenedReplica<Caller> | OtherCode>;
   async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, sent, caller, ownCode }: OpenArgs<Caller>): Promise<OpenedReplica<Caller> | OtherCode> {
     const store = await this.#store(mode);
     // Without device code (it failed to load), the writes wait with no effect in the replica.
