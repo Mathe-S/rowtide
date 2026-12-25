@@ -1,6 +1,6 @@
 {
   "name": "@rowtide/sync",
-  "version": "0.3.0-beta.2",
+  "version": "0.3.0-beta.3",
   "description": "A sync engine: SQLite replicas in the browser, kept current from Cloudflare Durable Objects, with optimistic writes and per-role visibility.",
   "license": "Apache-2.0",
   "repository": {
