@@ -777,6 +777,8 @@ export class ObjectLink<Caller> {
     link.#handed.push(replicaWrite({ ...made, schemaVersion }));
     tell({ outcome: "kept" });
     link.#takeHanded();
+    // One of a newer build waits for the object's word, and the socket may have dropped with nothing left that needed it.
+    link.#drive();
     link.#closeSoon();
   }
 
@@ -1270,6 +1272,8 @@ export class ObjectLink<Caller> {
     this.#wrote(result);
     const { life, schemaVersion } = result;
     this.#writes.keep({ ...pending, ...(life === undefined ? {} : { life }), ...(schemaVersion === undefined ? {} : { schemaVersion }) });
+    // Its tab may have closed the object while it ran, and the socket dropped with nothing left that needed it.
+    this.#drive();
     return { local: true, value: result.value, now: pending.now, ...(life === undefined ? {} : { life }) };
   }
 
