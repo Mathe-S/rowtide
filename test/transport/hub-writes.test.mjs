@@ -301,6 +301,48 @@ describe("a write whose tab closes at once", () => {
     await until(() => expect(f.board.ran).toEqual(["w1"]));
   });
 
+  it("goes out when the socket had dropped with nothing left to send, while the replica was still running it", async () => {
+    const given = f.holder();
+    const handlers = given.handlers();
+    let runs;
+    const gate = new Promise((resolve) => (runs = resolve));
+    let begun = false;
+    given.handlers = () => ({
+      ...handlers,
+      write: async (args) => {
+        begun = true;
+        await gate;
+        return handlers.write(args);
+      },
+    });
+    const { first, second, post } = await scene(given);
+    // The tab that holds the replicas stays, and no longer has the object open.
+    second.close();
+    post("cards.setBody", { id: "a", body: "house!" }, "w1");
+    first.close();
+    await until(() => expect(begun).toBe(true));
+    f.drop()();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(f.server.openSockets(f.board)).toEqual([]);
+    runs();
+    await until(() => expect(f.board.ran).toEqual(["w1"]));
+  });
+
+  it("goes out when the replica ran it after the link had given up its next try, and no tab opens the object again", async () => {
+    fakeClock();
+    const { first, second, post } = await scene();
+    second.close();
+    const back = f.drop();
+    await until(() => expect(first.status()?.phase).toBe("retrying"));
+    first.close();
+    await vi.advanceTimersByTimeAsync(2_000);
+    back();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.server.openSockets(f.board)).toEqual([]);
+    post("cards.setBody", { id: "a", body: "house!" }, "w1");
+    await until(() => expect(f.board.ran).toEqual(["w1"]));
+  });
+
   it("isn't run as the person who signed in meanwhile", async () => {
     const { first, post } = await scene();
     const other = f.tab(OTHER);

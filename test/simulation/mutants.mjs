@@ -1012,4 +1012,12 @@ export const MUTANTS = [
     caught: ["stuck"],
     seed: 192163933436,
   },
+  {
+    name: "a write taken up after its tab closed the object doesn't open the socket again",
+    file: "src/browser/object-link.ts",
+    from: "this.#drive();\n    return { local: true, value: result.value",
+    to: "return { local: true, value: result.value",
+    caught: ["stuck"],
+    seed: 1010009619551,
+  },
 ];
