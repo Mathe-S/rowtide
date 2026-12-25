@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
-// The public names, against the table of old and new ones in docs/migrating-to-0.3.md.
+// The public names, against the table of old and new ones in support/renamed.md.
 
 const at = (path) => fileURLToPath(new URL(`../${path}`, import.meta.url));
 
@@ -34,9 +34,9 @@ function publicNames(entries = ["core", "browser", "cloudflare", "react"]) {
   return names;
 }
 
-it("has every new name of the migration table, and no old one", () => {
+it("has every new name of the table, and no old one", () => {
   const names = publicNames();
-  const rows = [...readFileSync(at("docs/migrating-to-0.3.md"), "utf8").matchAll(/^\| `([\w.]+)` \| `([\w.]+)` \| ([\w, ]+) \|$/gm)];
+  const rows = [...readFileSync(at("test/support/renamed.md"), "utf8").matchAll(/^\| `([\w.]+)` \| `([\w.]+)` \| ([\w, ]+) \|$/gm)];
   expect(rows.length).toBeGreaterThan(50);
   for (const [, before, after, entries] of rows) {
     for (const entry of entries.split(", ")) {

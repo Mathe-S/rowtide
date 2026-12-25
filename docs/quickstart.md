@@ -17,9 +17,8 @@ npm install
 npm run dev
 ```
 
-`init` needs 0.3.0-beta.2 or newer. It works with pnpm, Yarn and Bun too
-(`pnpm dlx @rowtide/sync@next init board`). npm and pnpm may say that they ignored the
-install scripts of some packages; this works without them.
+This works with pnpm, Yarn and Bun too (`pnpm dlx @rowtide/sync@next init board`). npm and pnpm may say that they ignored the
+install scripts of some packages; they aren't needed.
 
 Open the address that it prints and sign in with a name. Then:
 

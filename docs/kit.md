@@ -6,7 +6,7 @@ hooks that fall back to the server. The kit is that part, written once, for
 applications whose tables are [Drizzle](https://orm.drizzle.team) tables. You
 describe an object, and the kit runs it.
 
-New in 0.3.0-beta.0. It is four entries beside the low-level ones:
+It is four entries beside the low-level ones:
 
 | Import | What is in it | Runs in |
 | --- | --- | --- |

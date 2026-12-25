@@ -211,7 +211,7 @@ export function watchedRunner({ kind, schema, sync, migrations }) {
 /**
  * The rules an object of the release before runs: a card written lists every
  * tag. With `own()`, that release could lose a list after a catch-up in
- * several deltas for good (CHANGELOG.md, 0.3.0-alpha.0), which no device can
+ * several deltas for good (docs/decisions/0005-a-catch-up-moves-the-version-once.md), which no device can
  * make up for.
  */
 export const syncBefore = cardsDefinition.sync;

@@ -180,8 +180,7 @@ ends after 10 seconds, or when the replica stops syncing.
    `sync` again. The rows may be read once the replica has caught up with the
    last page. Each `sync` has a number, `n`, which the server puts on what
    it sends for it. Asking again takes the replica back to its saved version,
-   so the link drops what carries an earlier number. A server from before
-   0.2.0-beta.2 sends none: there the link asks again on a new socket.
+   so the link drops what carries an earlier number.
 4. **Catch-up.** If the log reaches the device's version and holds at most
    5,000 different rows since, the server sends deltas of at most 500 rows
    or about 256 KB each. Only the last moves the device's version, so one

@@ -6,7 +6,7 @@ of thousands of rows. Past that, the first opening is slow and the device
 keeps rows nobody looks at. A **scope** is a named part of an object: the
 device holds the parts its pages use, and asks your server for the rest.
 
-New in 0.3. An object without scopes works as before.
+Scopes are optional: an object without them is held whole.
 
 **First ask whether you need one.** An object per project or per workspace is
 simpler: it opens alone, and its writes don't wait for the others'. Scopes
