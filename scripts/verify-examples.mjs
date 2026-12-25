@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
  *    anything `ROWTIDE_FORBIDDEN` names.
  * 5. Makes an application with `rowtide init` from the tarball, installs it
  *    with npm as its reader would, type-checks and builds it, and runs its
- *    own test in Chromium.
+ *    own test, which is for Chromium, when that is one of the engines.
  * 6. Runs the examples against local Durable Objects in a real browser:
  *    Chromium, or the engines `--browser` names (`webkit`, `firefox`, a
  *    comma-separated list, or `all`; `ROWTIDE_BROWSER` does the same).
@@ -28,6 +28,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const keep = process.argv.includes("--keep");
 const browserFlag = process.argv.findIndex((arg) => arg === "--browser" || arg.startsWith("--browser="));
 const browsers = browserFlag === -1 ? null : process.argv[browserFlag].includes("=") ? process.argv[browserFlag].split("=")[1] : process.argv[browserFlag + 1];
+const chromium = /^all$|chromium/.test(browsers || process.env.ROWTIDE_BROWSER || "chromium");
 const out = mkdtempSync(path.join(tmpdir(), "rowtide-examples-"));
 // Apart from the examples, or it would find in their node_modules what its own package.json forgot.
 const made = mkdtempSync(path.join(tmpdir(), "rowtide-init-"));
@@ -136,7 +137,7 @@ try {
   run("npm", ["run", "typecheck"], app);
   run("npm", ["run", "build"], app);
   console.log(`  ${files(app).filter((file) => !/^(node_modules|dist)\//.test(file)).length} files, installed, type-checked and built`);
-  if (!process.argv.includes("--no-browser")) run("npm", ["test"], app, false);
+  if (chromium && !process.argv.includes("--no-browser")) run("npm", ["test"], app, false);
 
   if (!process.argv.includes("--no-browser")) {
     step("Run the examples in a browser against local Durable Objects");
