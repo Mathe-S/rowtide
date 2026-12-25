@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { IDLE_CLOSE_MS, MAX_WAITING_MS } from "../../src/browser/index.ts";
 import { OTHER_SCHEMA, SCHEMA } from "../support/replicas.mjs";
 import { runner, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
 import { FakeObject } from "../support/transport/fake-object.mjs";
@@ -501,6 +502,35 @@ describe("a write of the older build that waits in the file since an earlier vis
     const [method, args, w0] = create(id);
     older.send({ t: "resend", object, write: { id: w0, method, args, now: Date.now() } });
     await until(() => expect(f.board.ran).toEqual(["w0", "w1"]), 8_000);
+  });
+
+  it("doesn't go out again once the object refused it, though its link closed before a replica could record that", async () => {
+    const id = crypto.randomUUID();
+    await savedFirst(id);
+    fakeClock();
+    f.board.role = "editor";
+    f.board.refuse.add("cards.create");
+    const [method, args, w0] = create(id);
+    const older = f.tab();
+    older.open();
+    await until(() => expect(older.status()).toBeTruthy());
+    // No tab waits for the answer.
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${older.id}`);
+    older.send({ t: "call", id: 900, op: "write", object, write: { id: w0, method, args } });
+    await until(() => expect(f.muts()).toHaveLength(1), 8_000);
+    await vi.advanceTimersByTimeAsync(IDLE_CLOSE_MS + MAX_WAITING_MS + 1_000);
+    expect(f.server.openSockets(f.board)).toEqual([]);
+    // What was refused then would be allowed now.
+    f.board.refuse.clear();
+    const again = f.tab();
+    again.open();
+    await until(() => expect(f.syncs().length).toBeGreaterThan(1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.muts()).toHaveLength(1);
+    f.disk.files.release();
+    f.hold(again);
+    await until(() => expect(again.late()).toMatchObject([{ id: w0, outcome: "refused", error: { code: "forbidden" } }]));
+    expect([f.muts().length, f.board.ran]).toEqual([1, []]);
   });
 });
 
