@@ -164,10 +164,11 @@ export class LinkWrites<Caller> {
    * Keeps a write and sends it, or keeps it until the socket opens and the older ones have gone. `sent`: what the
    * replica has saved of it, if that is known.
    */
-  keep(write: PendingWrite<Caller>) {
+  keep(write: PendingWrite<Caller>, refused?: WireError) {
     const marked = write.sent !== false;
     this.pending.add(marked ? { ...write, sent: write.sent === undefined ? undefined : false } : write);
-    if (!this.#flushed || (marked && !this.#send(write))) this.#keptUnsent();
+    if (refused) this.pending.refused(write.id, refused);
+    else if (!this.#flushed || (marked && !this.#send(write))) this.#keptUnsent();
     // It ran while older ones were still going out: the replica has it as never sent.
     else if (!marked) {
       this.#flushed = false;

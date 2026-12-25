@@ -368,6 +368,14 @@ export const MUTANTS = [
     seed: 384559217612,
   },
   {
+    name: "a write that the object refused with no replica open goes out again from the next link",
+    file: "src/browser/object-link.ts",
+    from: "this.#writes.keep(pending, this.#heldRefusals.find(({ id }) => id === write.id)?.error);",
+    to: "this.#writes.keep(pending);",
+    caught: ["told"],
+    seed: 700000152571,
+  },
+  {
     name: "a write is left to the tab that closed on it",
     file: "src/browser/object-link.ts",
     from: "if (answer.local || tab === null || this.#host.hasTab(tab)) return answer;",

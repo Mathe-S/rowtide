@@ -1304,7 +1304,8 @@ export class ObjectLink<Caller> {
     if (this.#stopped || this.#closed || this.#refusedBefore(write.id, tab)) return;
     const pending: PendingWrite<Caller> = { ...write, schemaVersion: this.spec.schemaVersion, caller, tab };
     this.#unlisted.add(write.id);
-    this.#writes.keep(pending);
+    // One that the object refused before, with no replica to record it, doesn't go out again: it waits for that.
+    this.#writes.keep(pending, this.#heldRefusals.find(({ id }) => id === write.id)?.error);
     // It may be all that keeps the link: no tab need have the object open.
     this.#drive();
     await this.#listInReplica(pending);
