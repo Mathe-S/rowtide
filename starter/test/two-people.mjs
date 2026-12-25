@@ -9,6 +9,9 @@ import { chromium } from "playwright";
 
 // Two people in a real browser, against `wrangler dev` on storage of its own.
 
+// Before the server, which would go on running if there were no browser to start.
+const browser = await chromium.launch();
+
 const port = await new Promise((resolve) => {
   const probe = net.createServer().listen(0, () => {
     const { port } = probe.address();
@@ -26,7 +29,6 @@ async function until(check, what, ms = 20_000) {
   throw new Error(`${what}\n${log.slice(-2000)}`);
 }
 
-const browser = await chromium.launch();
 const connections = [];
 
 // #region person
