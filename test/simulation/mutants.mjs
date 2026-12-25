@@ -527,7 +527,7 @@ export const MUTANTS = [
     from: "if (table.rows.has(id)) return;",
     to: "",
     caught: ["shown"],
-    seed: 94,
+    seed: 77,
   },
   {
     name: "a write's rows aren't followed",
