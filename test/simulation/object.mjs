@@ -157,10 +157,22 @@ export class SimObject {
         wireError: (error) => ({ code: error?.code ?? "internal" }),
         checks: this.checks,
         random: () => 0,
-        limits: this.limits,
+        limits: this.#limitsOf(this.build),
         report: (error, phase) => error instanceof UnsentMessageError || this.problems.push(["object", `${phase}: ${error?.stack ?? error}`]),
       });
     });
+  }
+
+  /**
+   * The release before cuts a catch-up of over `deltaRows` rows into ranges of
+   * versions, and a device cut off after one can miss rows for good. That is
+   * known (docs/limitations.md) and was fixed in 0.2.0-beta.3, so here it has
+   * its own 500, which no run comes near.
+   */
+  #limitsOf(build) {
+    if (build !== "before" || !this.limits) return this.limits;
+    const { deltaRows: _deltaRows, ...limits } = this.limits;
+    return limits;
   }
 
   get version() {
