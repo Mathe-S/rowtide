@@ -267,8 +267,7 @@ with their masks as they are now. That costs each device about as much as a
 snapshot, once. The first revision you set counts as a change too.
 
 After rolling back to a build from before the change, deploy it again with a
-new text. The devices were sent rows under the old rules in between, and a
-build on 0.2.0-beta.0 or older can't leave a note of that.
+new text. The devices were sent rows under the old rules in between.
 
 A device hears of it when it next connects. After a deploy that is at once,
 since a deploy closes every socket.

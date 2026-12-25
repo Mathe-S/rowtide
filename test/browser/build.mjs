@@ -14,9 +14,9 @@ import { build } from "vite";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-/** The release before in place of the sources, under today's names (docs/migrating-to-0.3.md). */
+/** The release before in place of the sources, under today's names (test/support/renamed.md). */
 async function previousRelease() {
-  const table = readFileSync(path.join(here, "../../docs/migrating-to-0.3.md"), "utf8");
+  const table = readFileSync(path.join(here, "../support/renamed.md"), "utf8");
   const renamed = [...table.matchAll(/^\| `(\w+)` \| `(\w+)` \| [\w, ]+ \|$/gm)];
   const code = {};
   for (const entry of ["browser", "core"]) {

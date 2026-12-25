@@ -19,8 +19,7 @@ version.
   over the server's changes ([writes](./writes.md)). There are no merge
   semantics and no conflict-free data types.
 - **One application runs it in production, and one person maintains it.**
-  Its API is what that application needed. [The kit](./kit.md) is newer than that:
-  it came in 0.3.0-beta.0.
+  Its API is what that application needed. [The kit](./kit.md) is newer than that.
 - **The repository has no history before its first release.** The guides
   say why things are as they are.
 
@@ -47,8 +46,6 @@ not kept:
   lost, [`unusedMs`](#local-retention) without use, the browser evicting its
   files, or a file that is damaged or that the disk failed to read three times
   in a row;
-- when a page of 0.2.0-beta.6 or earlier opens a replica of 0.3, after a
-  rollback or in a tab left open: it rebuilds it without them;
 - when the object was wiped while they waited: they are refused with
   `conflict`, since the rows they were made over are gone.
 
@@ -132,10 +129,8 @@ says how each works there.
 - `DeviceSync.signOut()` deletes the person's replicas. A sign-out that
   can't finish at once is finished by the next hub with a holder. Another
   person signing in on the device deletes them too.
-- While a tab of a build before 0.3.0-beta.0 has the replicas, a sign-out in
-  a newer build's tab doesn't reach it: it shows them until it is closed or
-  its token source returns null. The same goes for a sign-out from a page
-  where sync doesn't run.
+- A sign-out from a page where sync doesn't run doesn't reach the tab that has the
+  replicas: it shows them until it is closed or its token source returns null.
 - Browsers may evict the private file system's data, and WebKit refuses it
   in a private window. Rowtide then builds the replica again from a snapshot,
   or keeps it in memory and reports `saved: false` with a `fallback` reason.
@@ -261,42 +256,21 @@ shared worker from either build.
   leave the worker's file as it was. The hub then serves tabs of both builds,
   and each object's replica is of the version the server names. See
   [recovery](./recovery.md#two-schema-versions-on-one-hub).
-  A page of 0.3.0-beta.1 that holds the replicas opens one of another version
-  with its own code and doesn't say so. The hub goes by the version that page
-  opened objects of the same kind with. When it had opened none, the older code
-  runs the newer tabs' queries until the page closes or is asked to reload, and
-  sends a waiting write as it was. Where the hub itself is still of
-  0.3.0-beta.1, a tab with other code opens the replica without its queries and
-  instant writes: the waiting writes go out as they were made.
 - **One build has the replicas.** The holder lock is shared by all builds,
   so only one hub at a time has replicas. The build whose page was opened
   last gets them, usually within a second: the other build's tabs let go
   once none of their instant writes waits. From then on those tabs read
   `waiting`, and their queries and instant writes answer `not-ready`, until
   the tabs of the other build have closed or a page of their own build is
-  opened. In a tab of a build before 0.3.0-beta.0 a watched query says
-  nothing then and keeps its last answer. See
+  opened. See
   [recovery](./recovery.md#two-builds-open-at-once).
 - **When the other build doesn't let go.** The newer tab reads `waiting` and
-  uses the server until the older tabs close when one of them runs
-  0.2.0-alpha.1 or earlier, which don't know the request, is frozen by the
-  browser while it holds, or is offline with writes waiting. The same goes
+  uses the server until the older tabs close when one of them is
+  frozen by the browser while it holds, or is offline with writes waiting. The same goes
   for a newer tab whose SQLite worker can't start: it asks once, and the
   older tabs take the replicas back.
 - **Older peers.** A device accepts a write's answer without a version, and
   deltas without `changed` or a `sync`'s number, which older servers send.
-- **0.2.0-beta.0 and earlier could miss rows** when the tab holding the
-  replicas closed while commits arrived, and could keep a row replaced with
-  `INSERT OR REPLACE` or rows of an object that was wiped and used again
-  ([#14](https://github.com/Mathe-S/rowtide/issues/14)). Both sides have the
-  fixes from 0.2.0-beta.2 on. A replica that already misses a row gets it
-  when the row is next written; set a rules `revision` when you upgrade to
-  have every device compare its rows once
-  ([how](./schema-and-migrations.md#changing-a-rule)).
-- **0.2.0-beta.2 and earlier could miss or keep rows** when a connection
-  closed near the end of a catch-up of over 500 rows, in tables whose rule
-  has a `dependsOn` or a condition for the role. The server has the fix from
-  0.2.0-beta.3 on. A new `revision` mends the replicas here too.
 
 Keep these stable across upgrades, or replicas and sign-out records are
 orphaned:

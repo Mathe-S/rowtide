@@ -228,9 +228,9 @@ is both.
 The list names those parents, so it goes only to someone who heard of each
 in the same commit: they got its row, or were told that it left. For anyone
 else the whole list goes. The same holds when the role isn't sent the column
-or gets it masked, when over 500 parents were written, and for a device from
-before 0.3. So a dependency can always be written with `on()`; it saves the
-most where people hold the parents, or with `own()`
+or gets it masked, and when over 500 parents were written. So a dependency can
+always be written with `on()`; it saves the most where people hold the parents,
+or with `own()`
 ([why](decisions/0004-lists-among-parents.md)).
 
 ### Masks that read another table

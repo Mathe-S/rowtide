@@ -197,8 +197,7 @@ the newer one after a deploy, the older one after a rollback.
 3. The asking build's tab takes the lock and opens the replicas from their
    files. A file of an earlier release is upgraded in place, with the writes
    that wait in it. A file of a later release is built again from a snapshot,
-   with the writes that wait in it. A tab of 0.2 can't read those of 0.3: there
-   they are gone.
+   with the writes that wait in it.
 
 Tabs that let go read `waiting`, their queries and instant writes answer
 `not-ready`, and the host uses the server. A watched query keeps its last
@@ -215,8 +214,7 @@ has opened the replica, which may hold older writes.
 
 A person who signs out in one build is signed out in the other too: its tabs
 hear of it over the same channel, its hub ends the session, and the holder
-deletes the files. A build from before 0.3.0-beta.0 ignores that message
-([what then](./limitations.md#local-retention)).
+deletes the files.
 
 ### Two schema versions on one hub
 

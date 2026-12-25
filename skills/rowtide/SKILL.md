@@ -18,7 +18,7 @@ repository's front page and older posts may be about another version. In the gui
 
 - **A new application:** `npx @rowtide/sync@next init <folder>`, then `npm install` and
   `npm test` there. It works at once. Then change its model, its page and its test into
-  what was asked. (`init` needs 0.3.0-beta.2 or newer.)
+  what was asked.
 - **An application that exists:** read `docs/existing-app.md` and follow it, for the
   sign-in, the roles and the rows it has. Don't start from `init`.
 - **A change to the tables or rules:** see [below](#changing-the-model).

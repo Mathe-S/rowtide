@@ -251,7 +251,7 @@ server, as when access ends or on a later page, it does so before it says anythi
 
 **Asking by ID.** `ReplicaHandle.outcome(id)` asks the server whether a write
 ran, and answers from its receipt: `{ ran: true }`, `{ ran: false }`, or null
-when it can't be asked now (no connection, or a server of 0.2). It works for
+when it can't be asked now (no connection). It works for
 any write that has a receipt, so also for a confirmed write you sent over
 HTTP and got no answer to. A person can ask about their own writes only.
 `ran: false` is not a promise: a write on its way may still arrive, and one
@@ -373,7 +373,7 @@ Each outcome has the write's `id` and `method`, `madeAt`, `endedAt`,
 One that can't go out any more and may have been sent on an earlier visit
 isn't shown at once: the hub first asks the server whether it ran. If it did,
 nothing is shown. If it surely didn't, it is `refused` or `expired`. It is
-`unknown` when the server can't say: it is of 0.2, the write is older than
+`unknown` when the server can't say: the write is older than
 its receipts, or it was asked three times and said nothing.
 `clear(ids)` forgets those, `clear()` all of them; they leave the list once
 the replica has forgotten them, so a notice that went stays gone. Without React,
@@ -404,9 +404,6 @@ A confirmed write leaves no record: the person sees its rows.
   without them. A full disk or a write that fails deletes nothing.
 - **`unusedMs` without use** deletes the replica (30 days in the kit). Opening
   it, a write in it and a change from the server are uses.
-- **An older build.** A page running 0.1 treats a 0.2 replica as unreadable
-  and rebuilds it, without its saved writes. This happens while pages of
-  both versions are open after a deploy, and after rolling back.
 
 A schema change does keep them
 ([how](./schema-and-migrations.md#writes-that-wait-across-a-deploy)).

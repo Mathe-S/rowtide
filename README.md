@@ -21,7 +21,7 @@ in any 0.x minor version. Read [the limitations](docs/limitations.md) first.
   visit. Your methods must be right when replayed late
   ([writes](docs/writes.md#days-later)).
 - **One application in production, one maintainer.** The API is what that
-  application needed. The kit for Drizzle is newer: it came in 0.3.0-beta.0.
+  application needed. The kit for Drizzle is newer.
 - **No history.** The repository starts from the extraction. Why a thing
   is as it is lives in the [guides](#guides), not in the log.
 
@@ -35,8 +35,7 @@ npx @rowtide/sync@next init board
 cd board && npm install && npm run dev
 ```
 
-The [quickstart](docs/quickstart.md) says what is in it. `init` needs 0.3.0-beta.2 or
-newer.
+The [quickstart](docs/quickstart.md) says what is in it.
 
 **An application you have:**
 [add Rowtide to it](docs/existing-app.md), with your own sign-in and the rows you have.
@@ -230,7 +229,6 @@ or hide the code of a method, which is in the browser too. The
 | [Help review Rowtide](docs/review.md) | Where a fault would hurt most, and how to report one |
 | [Protocol](docs/protocol.md) | The messages and the files, and [why](docs/decisions/README.md) |
 | [Public names](docs/api.md) | Every name by entry, and which of them 1.0 keeps |
-| [Moving to 0.3](docs/migrating-to-0.3.md) | What a host on 0.2 changes |
 | [Examples](examples/README.md) | Four applications that run from the tarball |
 
 [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) ·

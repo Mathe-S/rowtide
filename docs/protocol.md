@@ -41,7 +41,7 @@ the rules below rely on.
 | Message | Fields | Meaning |
 | --- | --- | --- |
 | `sync` | `protocol`, `schema`, `version`, `n`, `life`, `scopes?` | Start, or resume from `version` (null: no replica). `schema` is the replica's label, `<schema version>:<role>`. `n` rises with every `sync` of a device. `life` is null when the replica never heard one. |
-| `rows` | `table`, `ids` | The rows it lacks after a `visible`, 5,000 IDs at most, each as the object listed it: an ID has no limit of its own. An object of 0.2 refuses one over 1,000 characters. |
+| `rows` | `table`, `ids` | The rows it lacks after a `visible`, 5,000 IDs at most, each as the object listed it: an ID has no limit of its own. |
 | `check` | | It takes the offer of a `checks`. |
 | `outcome` | `id` | Did my write with this ID, of 200 characters at most, run? Sent once the object has answered `sync` in protocol 2, or answered it with `forbidden`: it needs no role. |
 | `follow` | `scope`, `args` | One more [part of the object](#parts-of-an-object). |
@@ -181,7 +181,7 @@ with `_`: no rule may name them.
 | `_sync_version` | `id`, `v`, `at`, `pruned` | One row: the version, when it rose, and the version through which the log is pruned. It starts at the time in milliseconds. |
 | `_changes` | `version`, `tbl`, `row_id`, `deleted`, `at`, `scope`, `old_scope` | The change log, written by triggers: one entry per row and version, with whose the row is and was. Half a millisecond on `at` is a note of the triggers' own. |
 | `_mutations` | `caller`, `id`, `value`, `at`, `version` | Receipts of writes that ran. |
-| `_sync_meta` | `key`, `value` | `life`: a random name made with the tables. New in 0.3; made at the next start of an object that has none. |
+| `_sync_meta` | `key`, `value` | `life`: a random name made with the tables. Made at the next start of an object that has none. |
 
 The object's life changes when its rows are wiped and it starts again. A
 restored backup keeps the life it had, and `restartVersions` moves its
@@ -204,19 +204,17 @@ migrations make the object's tables; beside them:
 
 `PRAGMA user_version` holds the format, `REPLICA_FORMAT`:
 
-| Format | Rowtide | Opened by 0.3 |
-| --- | --- | --- |
-| 2 | 0.1 | upgraded in place |
-| 3 | 0.2 | upgraded in place, with the writes that wait in it |
-| 4 | 0.3 | as it is; `sent`, `caller` and `caller_at` are added to a file of 0.3.0-alpha.0 |
-| later | after 0.3 | built again from a snapshot, with the writes that wait in it |
-| any other | | built again from a snapshot |
+| Format | How it is opened |
+| --- | --- |
+| 4 | as it is |
+| 2 or 3 | upgraded in place, with the writes that wait in it |
+| later | built again from a snapshot, with the writes that wait in it |
+| any other | built again from a snapshot |
 
-0.2 can't use format 4. After a rollback, or in a tab left open across the deploy, it
-builds the replica again. 0.2.0-beta.6 and earlier lose the writes that waited in it.
-0.2.0-beta.7 and all of 0.3 carry them over: every later format keeps the columns that `_replica`, `_pending` and
-`_pending_ended` have in format 4, by name and meaning, so an older tab can carry them
-over.
+A page of an older build meets a later format after a rollback, or in a tab left open
+across a deploy. Every later format keeps the columns that `_replica`, `_pending` and
+`_pending_ended` have in format 4, by name and meaning, so that page can carry the
+waiting writes over.
 
 `SYNC_REPLICA_FORMAT` is another number: how rows are written into the
 tables. It is part of the schema version, so raising it replaces every
