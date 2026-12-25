@@ -35,7 +35,9 @@ import type { LateOutcome } from "./saved-writes.js";
  * - **Stop or close** (`drop`). Where the replica saves its writes they are
  *   `kept`: they stay saved and go again the next time it opens. Where they
  *   can't be, one that was never sent ends `refused` and one that was,
- *   `unknown`; those a tab heard of are taken off the replica's list.
+ *   `unknown`; those a tab heard of are taken off the replica's list. As the
+ *   person's access ends the two halves come apart (`end`, `tell`): the tabs
+ *   hear once the replica, which could still send them, is gone.
  */
 
 /** Instant writes that may wait while the socket is down... */
@@ -72,6 +74,9 @@ export type LinkWritesHost = {
 
 /** What a link's end left: `forget`, writes over for good that the replica must take out; `untold`, how those ended that no tab heard of; `kept`, those a replica that saves its writes takes up when it next opens, to send them or to record that they were refused. */
 export type DroppedWrites<Caller = unknown> = { forget: string[]; untold: LateOutcome[]; kept: PendingWrite<Caller>[] };
+
+/** A write that waits no more, and how it ended. */
+export type EndedWrite<Caller = unknown> = { write: PendingWrite<Caller>; end: WriteOutcome };
 
 export class LinkWrites<Caller> {
   /** The writes waiting for the object, in the order they were made. */
@@ -282,11 +287,20 @@ export class LinkWrites<Caller> {
    * one (`recorded` false) it is `kept` too: it goes again, and is refused again.
    */
   drop(error: WireError, kept: boolean, recorded = true): DroppedWrites<Caller> {
-    const ends = this.pending.all().map((write): [PendingWrite<Caller>, WriteOutcome] => {
+    const ends = this.end(error, kept, recorded);
+    const { forget, untold } = this.tell(ends);
+    const unheard = new Set(kept ? untold.map(({ id }) => id) : []);
+    const again = [...ends.filter(({ end }) => end.outcome === "kept"), ...ends.filter(({ write }) => unheard.has(write.id))];
+    return { forget, untold, kept: again.map(({ write }) => write) };
+  }
+
+  /** The first half of `drop`: nothing waits any more, and no tab has heard. */
+  end(error: WireError, kept = false, recorded = true): EndedWrite<Caller>[] {
+    const ends = this.pending.all().map((write): EndedWrite<Caller> => {
       const word = this.pending.word(write.id);
-      if (word && (word.ok || !kept || recorded)) return [write, endOf(word)];
-      if (kept) return [write, { outcome: "kept" }];
-      return [write, { outcome: write.sent === false ? "refused" : "unknown", error }];
+      if (word && (word.ok || !kept || recorded)) return { write, end: endOf(word) };
+      if (kept) return { write, end: { outcome: "kept" } };
+      return { write, end: { outcome: write.sent === false ? "refused" : "unknown", error } };
     });
     this.pending.clear();
     this.#offSocket();
@@ -294,18 +308,21 @@ export class LinkWrites<Caller> {
     this.#lostTimer = null;
     this.#unsentSince = null;
     this.#pastLimits = false;
-    const dropped: DroppedWrites<Caller> = { forget: [], untold: [], kept: ends.flatMap(([write, end]) => (end.outcome === "kept" ? [write] : [])) };
-    for (const [write, end] of ends) {
+    return ends;
+  }
+
+  /** The second half: the tabs hear how their writes ended, and all of them that these wait no more. */
+  tell(ends: readonly EndedWrite<Caller>[]): Omit<DroppedWrites, "kept"> {
+    const forget: string[] = [];
+    const untold: LateOutcome[] = [];
+    for (const { write, end } of ends) {
       const heard = this.#tell(write, end);
       if (end.outcome === "kept") continue;
-      if (heard) dropped.forget.push(write.id);
-      else if (end.outcome !== "confirmed") {
-        dropped.untold.push({ id: write.id, method: write.method, madeAt: write.now, endedAt: Date.now(), ...end });
-        if (kept) dropped.kept.push(write);
-      }
+      if (heard) forget.push(write.id);
+      else if (end.outcome !== "confirmed") untold.push({ id: write.id, method: write.method, madeAt: write.now, endedAt: Date.now(), ...end });
     }
     if (ends.length) this.#writesChanged();
-    return dropped;
+    return { forget, untold };
   }
 
   /** Whether the tab that made the write is there to hear how it ended. */

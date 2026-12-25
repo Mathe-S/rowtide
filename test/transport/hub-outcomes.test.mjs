@@ -295,6 +295,122 @@ describe("offline past the token", () => {
   });
 });
 
+describe("access that ends", () => {
+  /** Two tabs with the board open; `leave()` closes the one that holds the replicas, and no other gets them. */
+  async function withHolder() {
+    const holding = await f.ready();
+    const on = f.tab();
+    on.open();
+    await f.current(on);
+    return {
+      on,
+      leave: async () => {
+        await f.locks.letGo(`${TAB_LOCK_PREFIX}${holding.id}`);
+        await until(() => expect(on.state()?.holder).toBe(false));
+        f.disk.files.release();
+      },
+    };
+  }
+
+  it("asks the object about a write that the replica has as never sent: it may have gone out with no tab to save that", async () => {
+    // The holder doesn't get to it, as in a frozen tab.
+    const holder = f.holder();
+    const handlers = holder.handlers.bind(holder);
+    holder.handlers = () => ({ ...handlers(), markSent: () => new Promise(() => undefined) });
+    f.restart({ stallMs: 20 });
+    const before = f.tab();
+    f.hold(before, holder);
+    before.open();
+    await f.current(before);
+    const back = await offline(before);
+    await setBody(before, "w1", "a", "one");
+    await setBody(before, "w2", "b", "two");
+    f.board.loseNextReply = true;
+    back();
+    await until(() => expect(f.board.ran).toContain("w1"));
+    f.server.objects.delete(f.board.path);
+    f.board.forbidden.add(PERSON);
+    f.board.refuse.add("cards.setBody");
+    f.board.mutations.delete("w2");
+    f.server.add(f.board);
+    const on = await nextVisit();
+    await until(() => expect(on.status()?.phase).toBe("forbidden"));
+    // The first ran, and there is nothing to tell. The second didn't.
+    await until(() => expect(on.late()).toMatchObject([{ id: "w2", outcome: "refused", error: { code: "forbidden" } }]));
+    expect(f.asked()).toEqual(["w1", "w2"]);
+    expect(f.disk.disk.size).toBe(0);
+  });
+
+  it("tells an open tab that its write was refused only once the replica is gone, which could still send it", async () => {
+    let deleted;
+    const holder = f.holder();
+    const wipe = holder.wipeReplica.bind(holder);
+    const asked = new Promise((resolve) => (deleted = resolve));
+    holder.wipeReplica = (args) => asked.then(() => wipe(args));
+    const on = f.tab();
+    f.hold(on, holder);
+    on.open();
+    await f.current(on);
+    const back = await offline(on);
+    await setBody(on, "w1", "a", "one");
+    f.board.forbidden.add(PERSON);
+    back();
+    await until(() => expect(on.status()?.phase).toBe("forbidden"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect([on.settled("w1"), on.writes()]).toMatchObject([undefined, { pending: 1 }]);
+    deleted();
+    await until(() => expect(on.settled("w1")).toMatchObject({ outcome: "refused", error: { code: "forbidden" } }));
+    expect([on.writes().pending, f.disk.disk.size]).toEqual([0, 0]);
+  });
+
+  it("doesn't call a write refused that a later visit may send, whatever the object said of it", async () => {
+    const { on, leave } = await withHolder();
+    const back = await offline(on);
+    await setBody(on, "w1", "a", "one");
+    await leave();
+    f.board.forbidden.add(PERSON);
+    back();
+    await until(() => expect(on.settled("w1")).toMatchObject({ outcome: "unknown", error: { code: "forbidden" } }));
+    expect(f.disk.disk.size).toBe(1);
+    // The browser closes, and the person gets access again.
+    f.board.forbidden.clear();
+    await nextVisit();
+    await until(() => expect(f.board.ran).toEqual(["w1"]));
+  });
+
+  it("doesn't wait for a frozen tab to delete the replica", async () => {
+    f.restart({ stallMs: 20 });
+    const holder = f.holder();
+    holder.wipeReplica = () => new Promise(() => undefined);
+    const on = f.tab();
+    f.hold(on, holder);
+    on.open();
+    await f.current(on);
+    const back = await offline(on);
+    await setBody(on, "w1", "a", "one");
+    f.board.forbidden.add(PERSON);
+    back();
+    await until(() => expect(on.settled("w1")).toMatchObject({ outcome: "unknown", error: { code: "forbidden" } }));
+  });
+
+  it("sends none of them when the object is opened anew in the same browser", async () => {
+    const { on, leave } = await withHolder();
+    const back = await offline(on);
+    await setBody(on, "w1", "a", "one");
+    await leave();
+    f.board.forbidden.add(PERSON);
+    back();
+    await until(() => expect(on.settled("w1")).toBeDefined());
+    f.board.forbidden.clear();
+    on.close();
+    const again = f.tab();
+    f.hold(again);
+    again.open();
+    await f.current(again);
+    expect([f.muts(), await again.waiting(), (await again.query("cards.get", { id: "a" })).value.body]).toEqual([[], [], "house"]);
+  });
+});
+
 describe("the list of waiting writes", () => {
   it("shows what waits, from this visit and the last, and takes back what was never sent", async () => {
     const before = await f.ready();

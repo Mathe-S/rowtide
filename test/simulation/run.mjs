@@ -270,6 +270,8 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     // It also calls one `expired` without asking whether it had run, and one refused that its next page sends again.
     const lost = (device, write) =>
       ("ok" in (write.heard ?? {}) && ["forbidden", "unavailable"].includes(write.heard?.error?.code)) || (device.wasBefore && write.late?.outcome === "expired") || (write.unrecorded && write.heard.outcome === "refused") || write.unmarked;
+    /** As access ended the object was asked, whatever the replica had saved. */
+    const asked = (device, told) => device.build === "now" && !device.wasBefore && told.outcome === "refused" && told.error?.code === "forbidden" && !mayNotSay;
     /** Who had no access to an object at some time. */
     const noAccess = new Map(objects.map((each) => [each, new Set()]));
     const mayNotSay = setup.build === "before" || setup.faults.includes("days") || steps.some((step) => step.do === "deploy");
@@ -286,7 +288,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           if (write.life && object.ranIn.has(write.id) && object.ranIn.get(write.id) !== write.life)
             return ["other-life", `${write.method} ${write.id} was made over rows that are gone, and ran`];
           for (const told of [write.heard, write.late]) {
-            if (!["refused", "expired"].includes(told?.outcome) || !object.ran.has(write.id) || object.tooOld.has(write.id) || lost(device, write)) continue;
+            if (!["refused", "expired"].includes(told?.outcome) || !object.ran.has(write.id) || object.tooOld.has(write.id) || (lost(device, write) && !asked(device, told))) continue;
             return ["told", `${write.method} ${write.id} ran, and its person heard ${JSON.stringify(told)}`];
           }
           // An object of this build, asked in time, always knows.

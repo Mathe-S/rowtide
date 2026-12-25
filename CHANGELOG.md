@@ -4,6 +4,17 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## Unreleased
+
+- **A person could be told that a write was refused though it had run,** when they lost
+  access. The write went out while the tab that held the replicas didn't answer, so
+  nothing on the device said that it had, and the browser closed before the server's answer.
+  The device now asks the server which of its waiting writes ran before it says how they ended.
+- **A write could still run after a tab heard that it was refused,** when the person lost
+  access, the browser closed before the replica was deleted, and they got access again.
+  An open tab now hears once the replica is gone, as a later visit already did, and hears
+  `unknown` when no tab could delete it in five seconds.
+
 ## 0.3.0-beta.2
 
 Easier to start with, for people and for coding agents, and safer with tabs of two builds

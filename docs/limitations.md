@@ -60,7 +60,7 @@ same person is open. It can be lost without a word:
 - when the hub had just answered that the replica can't take the write, and the
   tab closed before it sent it another way.
 
-Six gaps in what a person is told:
+Five gaps in what a person is told:
 
 - A refusal counts as told once it was sent to the tab that made the write. If
   that tab closes or crashes in the moment before it reads it, no other tab
@@ -71,19 +71,17 @@ Six gaps in what a person is told:
   ends before the saved replica opens again, the write is sent again, and it may run.
 - When access ended, the replica goes, and what became of its waiting writes is
   in memory only: closing the browser before anyone has seen it loses it.
-- A tab that is open as access ends hears at once that its waiting writes are
-  `refused`. If the browser closes before the replica is deleted, or no tab could
-  delete it, and the person gets access again, the next visit sends them, and
-  they may run.
 - A refusal leaves no receipt. A write that was sent on a socket, then again on
   the next one and refused there, may still run when the first copy arrives late
   and is allowed by then. The person was told that it didn't run.
-- A write that goes out while no tab has the replica open (in the moment one
-  tab hands over to another, or while the tab that holds it has another schema
-  version) isn't saved as sent. If the browser or its shared worker ends before
-  the next tab has the replica open and the write then can't be sent again, it
-  is called `refused` or `expired` though it may have run. Nor does the list of
-  waiting writes know that it was sent, and it can be taken back there.
+- A write that goes out while no tab can save that in the replica (one tab is
+  handing over to another, the tab that holds it has another schema version, or
+  it doesn't answer) isn't saved as sent. If the browser or its shared worker
+  ends before a tab has, and the write then can't be sent again, it is called
+  `refused` or `expired` though it may have run. Not when the person's access
+  ended: then the server is asked, though not where the Worker's own `allow`
+  turned them away, which can't know. Nor does the list of waiting writes know
+  that it was sent, and it can be taken back there.
 
 A write runs once on the server only while the host keeps its receipts long
 enough and refuses older writes

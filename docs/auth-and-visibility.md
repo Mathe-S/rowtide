@@ -372,10 +372,11 @@ commit wrote.
 - **A new role** replaces the replica with a snapshot. Roles hold different
   columns, so a kept row could keep the old role's columns. The old rows stay
   until the snapshot begins to arrive.
-- **No role** answers `forbidden`. The link stops in phase `forbidden`, its
-  waiting writes end refused with `forbidden`, and the replica is deleted
-  with the writes saved in it. The link tries again once every tab has closed
-  the object and one opens it anew.
+- **No role** answers `forbidden`. With writes waiting, the link first asks
+  which of them ran, for two seconds at most. It stops in phase `forbidden`, and
+  the replica is deleted with the writes saved in it. Those that hadn't run then
+  end [`refused` with `forbidden`](./writes.md#how-a-write-ends). The link tries
+  again once every tab has closed the object and one opens it anew.
 - **Rows leaving.** When the owner makes a document private, the `visible`
   list sent after that commit removes it from the members' replicas.
 
