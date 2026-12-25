@@ -4,7 +4,13 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
-## Unreleased
+## 0.3.0-beta.2
+
+Easier to start with, for people and for coding agents, and safer with tabs of two builds
+open at once. Under the npm tag `next`. The names, the protocol and the replica format are
+those of 0.3.0-beta.1, whose replicas and waiting writes are kept. Look at two things as
+you update: an `allow` that answers false when it can't tell, and a `TOKEN_SECRET` that
+came from an example. Both are below.
 
 - **`npx @rowtide/sync init <folder>` makes an application** that runs on your machine:
   the [notes example](examples/notes/notes.ts), a secret of its own in a file that git
