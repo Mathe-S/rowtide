@@ -1,5 +1,9 @@
 # Quickstart
 
+> This is 0.2. For something new, take
+> [the quickstart of 0.3](https://github.com/Mathe-S/rowtide/blob/next/docs/quickstart.md),
+> which has far less to write.
+
 This guide goes from an empty folder to one synced table: a board of
 notes kept in a Durable Object, copied into a SQLite replica in each
 browser, and written to optimistically. The files are those of the
