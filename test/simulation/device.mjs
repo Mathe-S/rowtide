@@ -889,8 +889,8 @@ export class SimDevice {
                 }
                 const older = this.#olderThan(id);
                 if (older) this.problems.push(["order", `${id} goes out ahead of ${older.id}, which the replica had before it was made`]);
-                this.#sent.add(id);
               }
+              if (t === "mut") this.#sent.add(id);
               world.send(up, () => object.receive(ws, data));
             },
             close: () => connection.cut(false),

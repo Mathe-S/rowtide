@@ -341,6 +341,35 @@ describe("access that ends", () => {
     expect(f.disk.disk.size).toBe(0);
   });
 
+  it("asks on the socket that brought the word, not on the next one, though the replica is busy", async () => {
+    const holder = f.holder();
+    const drain = holder.drain.bind(holder);
+    const receive = holder.receive.bind(holder);
+    let go;
+    const gate = new Promise((resolve) => (go = resolve));
+    const on = f.tab();
+    f.hold(on, holder);
+    on.open();
+    await f.current(on);
+    f.board.holdMutations = true;
+    await setBody(on, "w1", "a", "one");
+    await until(() => expect(f.board.held).toHaveLength(1));
+    const busy = new Promise((resolve) => {
+      holder.receive = (args) => (resolve(), gate.then(() => receive(args)));
+      holder.drain = (args) => (resolve(), gate.then(() => drain(args)));
+    });
+    f.board.commit({ upsert: [["b", PERSON, "two", 0]] });
+    await busy;
+    f.board.broadcast({ t: "error", error: { code: "forbidden" } });
+    await until(() => expect(f.asked()).toEqual(["w1"]));
+    const sockets = f.board.received.filter(({ message }) => message.t === "auth").length;
+    f.drop()();
+    await until(() => expect(f.board.received.filter(({ message }) => message.t === "auth")).toHaveLength(sockets + 1), 8_000);
+    go();
+    await until(() => expect(on.settled("w1")).toMatchObject({ outcome: "refused", error: { code: "forbidden" } }));
+    expect(f.asked()).toEqual(["w1"]);
+  });
+
   it("tells an open tab that its write was refused only once the replica is gone, which could still send it", async () => {
     let deleted;
     const holder = f.holder();
