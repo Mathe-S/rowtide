@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_OFFLINE_MS, ReplicaWrites, SCHEMA_RETRY_MS } from "../../src/browser/index.ts";
+import { DEFAULT_OFFLINE_MS, IDLE_CLOSE_MS, ReplicaWrites, SCHEMA_RETRY_MS } from "../../src/browser/index.ts";
 import { OTHER_SCHEMA } from "../support/replicas.mjs";
-import { runner } from "../support/transport/app.mjs";
+import { runner, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
 import { fakeClock, hubFixture } from "../support/transport/fixture.mjs";
 import { boardSpec, HOUR, OTHER, PERSON, tabSync, testHolder, tokenFor, until } from "../support/transport/test-hub.mjs";
 
@@ -18,13 +18,15 @@ const DAY = 24 * HOUR;
 const setBody = (on, id, card, body) => on.write("cards.setBody", { id: card, body }, id);
 const bodies = async (on) => Promise.all(["a", "b", "c"].map(async (id) => (await on.query("cards.get", { id })).value?.body ?? null));
 
-/** The browser closes, and the next visit's tab holds; `spec` and `device` for one with other code. */
-async function nextVisit({ deps = {}, device = runner, spec = boardSpec(), tab = {}, person = PERSON } = {}) {
+/** The browser closes, and the next visit's tab holds; `spec` and `device` for one with other code, `delete` for one whose replicas are deleted no sooner. */
+async function nextVisit({ deps = {}, device = runner, spec = boardSpec(), tab = {}, person = PERSON, delete: deletes = null } = {}) {
   f.hub.close();
   f.disk.files.release();
   f.restart(deps);
   const on = f.tab(person, tab);
-  f.hold(on, testHolder(f.sqlite3, f.disk, f.server, undefined, device));
+  const holder = testHolder(f.sqlite3, f.disk, f.server, undefined, device);
+  if (deletes) holder.wipeReplica = () => deletes;
+  f.hold(on, holder);
   on.open(spec);
   return on;
 }
@@ -40,6 +42,7 @@ describe("a deploy with another schema", () => {
   const migrated = [];
   const next = {
     ...runner,
+    schemaVersion: OTHER_SCHEMA,
     migrateWrite(write, from) {
       migrated.push([write.id, from]);
       return write.args.id === "b" ? null : { method: "cards.setBody", args: { ...write.args, body: `${write.args.body} (moved)` } };
@@ -82,6 +85,7 @@ describe("a deploy with another schema", () => {
     const spec = boardSpec("home", OTHER_SCHEMA);
     const broken = {
       ...runner,
+      schemaVersion: OTHER_SCHEMA,
       migrateWrite() {
         throw new Error("a bug");
       },
@@ -251,6 +255,44 @@ describe("offline past the token", () => {
     on.send({ t: "late-clear", object: { kind: "board", name: "home" }, ids: ["w1"] });
     await until(() => expect(on.late()).toEqual([]));
   });
+
+  it("tells that one was refused only once the replica is gone, which could still send it", async () => {
+    const before = await f.ready();
+    await offline(before);
+    await setBody(before, "w1", "a", "one");
+    f.board.forbidden.add(PERSON);
+    f.server.add(f.board);
+    let deleted;
+    const on = await nextVisit({ delete: new Promise((resolve) => (deleted = resolve)) });
+    await until(() => expect(on.status()?.phase).toBe("forbidden"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(on.late() ?? []).toEqual([]);
+    // The browser closes before it is, and the person gets access again.
+    f.board.forbidden.clear();
+    const again = await nextVisit();
+    await until(() => expect(f.board.ran).toEqual(["w1"]));
+    expect(again.late() ?? []).toEqual([]);
+    deleted();
+  });
+
+  it("says that one may have been saved where no replica could be deleted", async () => {
+    const holding = await f.ready();
+    const on = f.tab();
+    on.open();
+    await f.current(on);
+    const closing = f.tab();
+    closing.open();
+    await f.current(closing);
+    const back = await offline(on);
+    await setBody(closing, "w1", "a", "one");
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${closing.id}`);
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${holding.id}`);
+    await until(() => expect(on.state()?.holder).toBe(false));
+    f.board.forbidden.add(PERSON);
+    back();
+    await until(() => expect(on.late()).toMatchObject([{ id: "w1", outcome: "unknown", error: { code: "forbidden" } }]), 8_000);
+    expect(f.disk.disk.size).toBe(1);
+  });
 });
 
 describe("the list of waiting writes", () => {
@@ -300,6 +342,29 @@ describe("the list of waiting writes", () => {
     const on = await nextVisit();
     await until(async () => expect((await on.waiting()).map(({ id, sent }) => [id, sent])).toEqual([["w1", true], ["w2", false]]));
     expect([await on.cancel("w1"), await on.cancel("w2")]).toEqual([false, true]);
+  });
+
+  it("doesn't take back one that ran while no replica was open, though its link has closed since", async () => {
+    const holding = await f.ready();
+    const on = f.tab();
+    on.open();
+    await f.current(on);
+    fakeClock();
+    const back = await offline(on);
+    await setBody(on, "w1", "a", "one");
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${holding.id}`);
+    f.disk.files.release();
+    back();
+    await until(() => vi.advanceTimersByTimeAsync(1_000).then(() => expect(on.settled("w1")).toMatchObject({ outcome: "confirmed" })));
+    on.close();
+    await vi.advanceTimersByTimeAsync(IDLE_CLOSE_MS + 1_000);
+    expect(f.server.openSockets(f.board)).toEqual([]);
+    // Opened again with no connection: only the hub knows that it went out.
+    f.server.objects.delete(f.board.path);
+    f.hold(on);
+    on.open();
+    await until(async () => expect((await on.waiting()).map(({ id, sent }) => [id, sent])).toEqual([["w1", true]]));
+    expect(await on.cancel("w1")).toBe(false);
   });
 
   it("says a write may have run once it has gone out on a later socket", async () => {

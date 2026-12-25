@@ -48,8 +48,8 @@ const allowed = (ctx, args) => {
  * parts, whose card it was doesn't settle which tags a device holds, so the
  * dependency isn't `own()`.
  */
-const rules = (scopes) => ({
-  roles: ["editor", "reader"],
+const rules = (scopes, auditor = false) => ({
+  roles: ["editor", "reader", ...(auditor ? ["auditor"] : [])],
   roleOf,
   tables: {
     members: notSent("roles come from it"),
@@ -66,7 +66,7 @@ const rules = (scopes) => ({
       },
       dependsOn: [on(scopes ? cards : own(cards), "cardId")],
     }),
-    cardComments: visibility(cardComments, { roles: { editor: { rows: all } } }),
+    cardComments: visibility(cardComments, { roles: { editor: { rows: all }, ...(auditor ? { auditor: { rows: all } } : {}) } }),
   },
   scopes,
 });
@@ -150,9 +150,15 @@ export function migrateWrite({ method, args }, from) {
 }
 
 export const SCHEMA_VERSION = schemaVersionOf(definition);
-const releases = (one, two) => ({ 1: { definition: one, schemaVersion: schemaVersionOf(one) }, 2: { definition: two, schemaVersion: schemaVersionOf(two) } });
+/** `form`: the release whose arguments its writes have (`argsIn`). */
+const releases = (one, two, form = 2) => ({ 1: { definition: one, schemaVersion: schemaVersionOf(one), form: 1 }, 2: { definition: two, schemaVersion: schemaVersionOf(two), form } });
 /** The two releases, by number. */
 export const RELEASES = releases(definition, nextDefinition);
+/** A next release with as many migrations and other rules: a role more, which no one has. */
+export const RELEASES_BY_RULES = releases(definition, { ...definition, sync: defineSync(cardsSchema, rules(undefined, true)) }, 1);
+/** Another kind of object, which both releases have the same. */
+const lists = { ...definition, kind: "lists" };
+export const LISTS = releases(lists, lists, 1);
 /** The same with the rows in parts: an instant write needs its card. */
 const needing = (its, sync) => ({
   ...its,

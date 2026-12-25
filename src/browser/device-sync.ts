@@ -749,6 +749,7 @@ class TabSync implements DeviceSync {
     // A tab the hub can't talk to mustn't hold the replicas the hub's own tabs wait for.
     if (this.#ending || this.#state.status === "other-build") return;
     this.#hold = this.#holdReplicas(locks);
+    this.#tellWaits();
     // Without a shared worker each tab has a hub of its own, whatever its build.
     if (!this.#shared) return;
     this.#handOver = new HandOver({
@@ -778,10 +779,16 @@ class TabSync implements DeviceSync {
         // One replaced meanwhile (`#queueAgain`) leaves the try to the hold that took its place.
         if (this.#hold !== hold) return;
         this.#cantHold = true;
+        this.#tellWaits();
         this.#watchHandOver();
       },
     });
     return hold;
+  }
+
+  /** Tells the hub whether this tab can hold the replicas. */
+  #tellWaits() {
+    if (this.#hold) this.#send({ t: "holder-wait", waits: !this.#cantHold });
   }
 
   /** This tab asks other builds for the replicas while its hub has no holder and it waits for the lock. */
@@ -895,6 +902,7 @@ class TabSync implements DeviceSync {
       viewAs: this.#options.viewAs,
       wipes: this.#app.signOuts.signOutRecord(),
     });
+    this.#tellWaits();
     for (const entry of this.#entries.values()) {
       this.#send({ t: "open", object: entry.spec });
       // A new hub knows of none, and says so only of what it has.

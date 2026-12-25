@@ -7,7 +7,7 @@ import { createHub, fakeToken, LOCATION, TAB_LOCK_PREFIX, TRANSPORT_VERSION } fr
 import { createCollection, createLiveQueryCollection, eq } from "@tanstack/db";
 import { scopeKey } from "../../src/core/index.ts";
 import { replicaTables } from "../../src/tanstack-db/index.ts";
-import { argsIn, definition, identityOf, migrateWrite, NO_PART, RELEASES, RELEASES_IN_PARTS, RULED, WATCHED, watchedRunner } from "./definition.mjs";
+import { argsIn, identityOf, migrateWrite, NO_PART, RULED, WATCHED, watchedRunner } from "./definition.mjs";
 
 /**
  * A browser of a simulated run: one person, a disk that outlives it, the
@@ -19,16 +19,24 @@ import { argsIn, definition, identityOf, migrateWrite, NO_PART, RELEASES, RELEAS
 const ORIGIN = "https://app.example";
 const TOKEN_MS = 10 * 60_000;
 const UNUSED_MS = 30 * 24 * 60 * 60_000;
-const OBJECT = { kind: definition.kind, name: "home" };
-/** What each release of the application gives a page: its spec and its device code. */
-const codeOf = (releases) => Object.fromEntries(
-  Object.entries(releases).map(([release, { definition: its, schemaVersion }]) => [
-    release,
-    { spec: { ...OBJECT, schemaVersion, migrations: its.migrations }, runner: { ...deviceRunner(its), ...watchedRunner(its), ...(release === "2" ? { migrateWrite } : {}) } },
-  ]),
-);
-const CODE = codeOf(RELEASES);
-const CODE_IN_PARTS = codeOf(RELEASES_IN_PARTS);
+/** What each release of the application gives a page for a kind: its version and migrations, and its device code. */
+const codes = new Map();
+function codeOf(releases) {
+  if (!codes.has(releases))
+    codes.set(
+      releases,
+      Object.fromEntries(
+        Object.entries(releases).map(([release, { definition: its, schemaVersion, form }]) => [
+          release,
+          { spec: { schemaVersion, migrations: its.migrations }, runner: { ...deviceRunner(its), ...watchedRunner(its), ...(form === 2 ? { migrateWrite } : {}) } },
+        ]),
+      ),
+    );
+  return codes.get(releases);
+}
+const keyOf = ({ kind, name }) => `${kind}/${name}`;
+/** An object, and what a browser has of it: the code of each release, and the replica while one is open. */
+const placeOf = (object) => ({ object, key: keyOf(object), at: { kind: object.kind, name: object.name }, code: codeOf(object.releases), replica: null });
 /** Its browser code: this one's, and the release's before. */
 const BUILDS = { now: browser, before: previous.browser };
 
@@ -48,9 +56,11 @@ export class SimDevice {
   serverDown = false;
   /** The write IDs each living tab made and the outcomes it heard. */
   writes = new Map();
-  /** The release its pages have, and the one the site serves: a page opened anew gets that. */
+  /** The release its pages had when the browser started, and the one the site serves: a page opened anew gets that. */
   release = 1;
   site = 1;
+  /** The two releases have one shared worker (`oneWorker`): a tab opened later is of the site's, on the hub of those before it. */
+  oneWorker = false;
   problems = [];
   /** Refusals of its writes the object has sent, and those it has read. */
   refusalsSent = 0;
@@ -72,15 +82,25 @@ export class SimDevice {
   #connections = new Set();
   #tabs = 0;
   #calls = 0;
+  /** The place each tab took in the holder lock's queue, and the replicas' times in one's hands. */
+  #turns = 0;
+  #holds = 0;
+  /** How often its hub let the replicas go for another of its tabs, and what happened that could be a reason. */
+  passes = 0;
+  changes = 0;
 
-  /** `parts`: those its first tab uses, when the object sends its cards in parts, and how long one is kept after. */
-  constructor(world, sqlite3, object, index, person, counts, build = "now", parts = null) {
-    this.code = object.parts ? CODE_IN_PARTS : CODE;
+  /**
+   * `objects`: the one every tab has open, unless `opens` says which of them
+   * its first has. `parts`: those its first tab uses, when the object sends its
+   * cards in parts, and how long one is kept after.
+   */
+  constructor(world, sqlite3, objects, index, person, counts, build = "now", parts = null, opens = [0]) {
+    this.places = objects.map(placeOf);
+    this.opens = opens;
     this.parts = parts;
     this.build = build;
     this.world = world;
     this.sqlite3 = sqlite3;
-    this.object = object;
     this.index = index;
     this.person = person;
     this.counts = counts;
@@ -113,6 +133,11 @@ export class SimDevice {
     return asCaller(this.person);
   }
 
+  /** The replica of the first object, whose rows the tabs show. */
+  get replica() {
+    return this.places[0].replica;
+  }
+
   // ---- The browser --------------------------------------------------------------
 
   start(tabs = 1) {
@@ -131,7 +156,7 @@ export class SimDevice {
       Hub: BUILDS[this.build].SyncHub,
       app: { callerOf: (_token, person) => asCaller(person), reachable: async () => this.online, ...(this.parts ? { scopeMs: this.parts.keepMs } : {}) },
       origin: ORIGIN,
-      openSocket: (url, protocols, handlers) => this.#openSocket(hub, protocols, handlers),
+      openSocket: (url, protocols, handlers) => this.#openSocket(hub, this.#placeAt(url), protocols, handlers),
       fetch: (input, init) => this.#fetch(input, init),
       locks: {
         request: (name, granted) => {
@@ -145,7 +170,13 @@ export class SimDevice {
     });
     this.hub = hub;
     for (let at = 0; at < tabs; at++) this.newTab();
-    this.hold(0);
+    this.hold();
+  }
+
+  /** What a URL is of. */
+  #placeAt(url) {
+    const { pathname } = new URL(String(url));
+    return this.places.find(({ object }) => pathname === object.path || pathname.startsWith(`${object.path}/`));
   }
 
   /** The browser goes, with everything but its disk. */
@@ -186,14 +217,25 @@ export class SimDevice {
 
   /** The page does what it was asked: it loads the site again. False when it wasn't asked. */
   reload() {
-    if (!this.hub || !this.tabs.some((tab) => tab.status?.phase === "reload")) return false;
+    if (!this.hub) return false;
+    const at = this.tabs.findIndex((tab) => [...tab.statuses.values()].some(({ phase }) => phase === "reload"));
+    if (at < 0) return false;
+    if (this.oneWorker) {
+      const { asked, opens } = this.tabs[at];
+      const held = this.closeTab(at, true);
+      // It closed before it could send these another way (docs/limitations.md).
+      for (const write of asked.values()) write.left = false;
+      this.newTab([...opens]);
+      if (held) this.hold();
+      return true;
+    }
     this.stop();
     this.start();
     return true;
   }
 
   #releaseDisk() {
-    this.replica = null;
+    for (const place of this.places) place.replica = null;
     this.query = null;
     this.rows = null;
     this.failAfter = null;
@@ -202,8 +244,12 @@ export class SimDevice {
 
   // ---- Tabs ------------------------------------------------------------------------
 
-  newTab() {
+  /** `opens`: which of the objects it has open. */
+  newTab(opens = this.opens) {
     const { world } = this;
+    this.changes++;
+    const release = this.oneWorker ? this.site : this.release;
+    if (this.tabs.some((other) => other.release !== release)) this.counts.beside++;
     const id = `${this.name}-tab-${++this.#tabs}`;
     const channel = world.channel(`${id} port`, this);
     const post = channel.one.postMessage;
@@ -212,7 +258,9 @@ export class SimDevice {
       if (message.t === "answer") this.#answered(tab, message);
       post(message, transfer);
     };
-    const tab = { id, port: channel.other, holder: null, status: null, answers: new Map(), asked: new Map(), attached: false, end: null, watches: [] };
+    const statuses = new Map();
+    const first = this.places[0].key;
+    const tab = { id, release, opens: new Set(), statuses, get status() { return statuses.get(first) ?? null; }, turn: ++this.#turns, port: channel.other, holder: null, answers: new Map(), asked: new Map(), attached: false, end: null, watches: [] };
     tab.end = () => {
       this.#unwatch(tab);
       channel.close();
@@ -227,10 +275,33 @@ export class SimDevice {
     };
     channel.other.onmessage = ({ data }) => this.#heard(tab, data);
     channel.other.postMessage({ t: "hello", v: TRANSPORT_VERSION, tab: id, person: this.person, viewAs: false, wipes: [] });
-    channel.other.postMessage({ t: "open", object: this.code[this.release].spec });
+    if (this.oneWorker) channel.other.postMessage({ t: "holder-wait", waits: true });
+    for (const at of opens) this.#open(tab, at);
     this.tabs.push(tab);
     if (this.parts && this.tabs.length === 1) this.use(0, this.parts.used);
     return tab;
+  }
+
+  #open(tab, at) {
+    const { at: object, code } = this.places[at];
+    tab.opens.add(at);
+    tab.port.postMessage({ t: "open", object: { ...object, ...code[tab.release].spec } });
+  }
+
+  /** A tab opens one more of the objects, or closes one it has open. False when it does already, or has no other. */
+  look(at, object, opens) {
+    const tab = this.tabs[at % this.tabs.length];
+    if (!tab || !this.places[object] || tab.opens.has(object) === opens || (!opens && tab.opens.size === 1)) return false;
+    this.changes++;
+    if (opens) this.#open(tab, object);
+    else {
+      const { key, at: closed } = this.places[object];
+      tab.opens.delete(object);
+      tab.statuses.delete(key);
+      if (object === 0) this.#unwatch(tab);
+      tab.port.postMessage({ t: "close", object: closed });
+    }
+    return true;
   }
 
   /** The parts a tab uses from now on; its first tab does after a restart too. */
@@ -239,14 +310,14 @@ export class SimDevice {
     if (!tab) return false;
     if (tab === this.tabs[0]) this.parts.used = used;
     tab.used = used;
-    tab.port.postMessage({ t: "scopes", object: OBJECT, used });
+    tab.port.postMessage({ t: "scopes", object: this.places[0].at, used });
     return true;
   }
 
   /** Whether the replica holds every part its tabs use, but for one no object gives. */
   get complete() {
     if (!this.parts || !this.replica || this.replica.closed) return true;
-    return this.tabs.every(({ used = [] }) => used.every((key) => key === NO_PART || this.replica.scopes.has(key)));
+    return this.#ofReplica().every(({ used = [] }) => used.every((key) => key === NO_PART || this.replica.scopes.has(key)));
   }
 
   /**
@@ -258,6 +329,7 @@ export class SimDevice {
   closeTab(at, leaves = false) {
     const [tab] = this.tabs.splice(at, 1);
     if (!tab) return;
+    this.changes++;
     const held = tab.holder !== null;
     if (leaves && (!held || tab.attached)) {
       // A tab whose replica has no rows asks no hub (`DeviceSync.#write`). The build before left such a write to its tab.
@@ -285,33 +357,61 @@ export class SimDevice {
     return held;
   }
 
-  /** The tab gets the replicas: a holder of its own over the disk, on a port the hub is handed. */
-  hold(at) {
-    const tab = this.tabs[at];
+  /** The tabs with the object open and the release of its replica that is open: the others ask the server. */
+  #ofReplica({ key, code, replica } = this.places[0]) {
+    return this.tabs.filter((tab) => tab.statuses.has(key) && code[tab.release].spec.schemaVersion === replica?.schemaVersion);
+  }
+
+  /** The replica, if the tab's link reads it: not once that stopped for its schema version, though the replica may be open yet. */
+  #readBy(tab) {
+    const { replica } = this;
+    return replica && !replica.closed && this.#ofReplica().includes(tab) && !["schema-mismatch", "reload"].includes(tab.status?.phase) ? replica : null;
+  }
+
+  /** The hub let the replicas go (`DeviceSync.#queueAgain`): the tab waits for the lock behind the others, and the first of them gets it. */
+  #yielded(tab, generation) {
+    if (tab.holder && tab.generation !== generation) return;
+    tab.turn = ++this.#turns;
+    if (!tab.holder) return;
+    tab.holder.close();
+    tab.holder = null;
+    this.#releaseDisk();
+    this.counts.passed++;
+    this.passes++;
+    this.hold();
+  }
+
+  /** The first tab in the lock's queue gets the replicas: a holder of its own over the disk, on a port the hub is handed. */
+  hold() {
+    const [tab] = [...this.tabs].sort((a, b) => a.turn - b.turn);
     if (!tab || this.tabs.some((other) => other.holder)) return false;
     const { world, sqlite3 } = this;
     const { ReplicaHolder, ReplicaStore, HOLDER_IMMEDIATE_OPS, serveRpc } = BUILDS[this.build];
     const open = this.build === "now" ? "openReplica" : "openCopy";
     const config = { location: LOCATION, loadSqlite: async () => sqlite3, unusedMs: UNUSED_MS };
     let store = null;
+    // A worker that is gone opens and deletes no file, though it was about to.
+    let gone = false;
+    const { files: all } = this.disk;
+    const files = { ...all, open: (path) => (gone ? new Promise(() => undefined) : all.open(path)), remove: (path) => (gone ? undefined : all.remove(path)) };
     const holder = new ReplicaHolder({
       openStore: async (mode) => {
-        store = await ReplicaStore.open({ mode, sqlite3, files: this.disk.files }, config);
+        store = await ReplicaStore.open({ mode, sqlite3, files }, config);
         const openReplica = store[open].bind(store);
         store[open] = async (options) => {
           const replica = await openReplica(options);
-          if (tab.holder) this.replica = replica;
+          if (!gone) this.places.find(({ key }) => key === keyOf(options.object)).replica = replica;
           return replica;
         };
         return store;
       },
       fetch: (input, init) => this.#fetch(input, init, tab),
-      loadRunner: async () => this.code[this.release].runner,
+      loadRunner: async (kind) => this.places.find(({ object }) => object.kind === kind).code[tab.release].runner,
     });
     const opens = holder.open.bind(holder);
     holder.open = async (args) => {
       const opened = await opens(args);
-      if (tab.holder) {
+      if (!gone && keyOf(args.object) === this.places[0].key) {
         this.query = (method) => holder.query({ id: opened.id, method, args: null, caller: this.caller() });
         this.rows = (tables) => holder.rows({ id: opened.id, tables });
       }
@@ -320,8 +420,14 @@ export class SimDevice {
     const channel = world.channel(`${tab.id} holder`, this);
     serveRpc(channel.other, holder.handlers(), undefined, HOLDER_IMMEDIATE_OPS);
     tab.attached = false;
-    tab.port.postMessage({ t: "holder", generation: `${tab.id}-holder` }, [channel.one]);
-    tab.holder = { close: () => channel.close() };
+    tab.generation = `${tab.id}-holder-${++this.#holds}`;
+    tab.port.postMessage({ t: "holder", generation: tab.generation }, [channel.one]);
+    tab.holder = {
+      close: () => {
+        gone = true;
+        channel.close();
+      },
+    };
     this.counts.holders++;
     return true;
   }
@@ -365,8 +471,8 @@ export class SimDevice {
     const listen = (set) => (listener) => (set.add(listener), () => set.delete(listener));
     const source = {
       read: async (tables) => {
-        const { replica } = this;
-        if (!replica || replica.closed || !this.rows) return { local: false, reason: "not-ready" };
+        const replica = this.#readBy(tab);
+        if (!replica || !this.rows) return { local: false, reason: "not-ready" };
         if (tab.status?.phase === "stalled") return { local: false, reason: "unavailable" };
         this.#look(() => replica.scopes);
         // One that fails is tried again in a while.
@@ -420,8 +526,8 @@ export class SimDevice {
 
   /** As the link answers (`ObjectLink.query`). */
   async #ask(tab, method) {
-    const { replica } = this;
-    if (!replica || replica.closed || !this.query) return { local: false, reason: "not-ready" };
+    const replica = this.#readBy(tab);
+    if (!replica || !this.query) return { local: false, reason: "not-ready" };
     if (tab.status?.phase === "stalled") return { local: false, reason: "unavailable" };
     // Read once and kept: not one of the disk's statements.
     this.#look(() => replica.scopes);
@@ -467,6 +573,15 @@ export class SimDevice {
   }
 
   #heard(tab, message) {
+    const place = this.places.find(({ key }) => key === message.object) ?? this.places[0];
+    // Closed since: it was on its way.
+    if (message.t === "status" && !tab.opens.has(this.places.indexOf(place))) return;
+    if (message.t === "status" && message.status.phase === "reload" && this.oneWorker && tab.release === 2) this.problems.push(["told", `${tab.id} has the newest release and is told to reload`]);
+    if (place !== this.places[0]) {
+      if (message.t === "status") return void tab.statuses.set(place.key, message.status);
+      // No tab shows its rows.
+      if (["changed", "scopes"].includes(message.t)) return;
+    }
     switch (message.t) {
       case "changed":
         tab.fed?.changed(message.tables, message.changedRows);
@@ -488,11 +603,13 @@ export class SimDevice {
         if (tab === this.tabs[0]) this.log?.(`${this.name} status ${JSON.stringify(message.status)}`);
         // A query goes to the hub after the tab opened the object there, and so do these: from here on the tab hears of changes.
         if (!tab.status && this.build === "now") this.#watch(tab);
-        tab.status = message.status;
+        tab.statuses.set(place.key, message.status);
         for (const watch of tab.watches) watch.heard(message.status.phase === "stalled");
         tab.fed?.status(message.status);
         tab.fed?.heard(message.status.phase === "stalled");
         return;
+      case "holder-yielded":
+        return this.#yielded(tab, message.generation);
       case "scopes":
         tab.held = message.held;
         tab.fed?.heard(true);
@@ -535,12 +652,14 @@ export class SimDevice {
   }
 
   /** An instant write in a tab, as `ReplicaHandle.write` sends it. */
-  write(at, method, planned, id) {
+  write(at, method, planned, id, object = 0) {
     const tab = this.tabs[at % this.tabs.length];
     if (!tab) return;
-    const args = argsIn(this.release, method, planned);
+    // Another it has open, when it hasn't that one.
+    const place = this.places[tab.opens.has(object) ? object : [...tab.opens][0]];
+    const args = argsIn(place.object.releases[tab.release].form, method, planned);
     const call = ++this.#calls;
-    const write = { id, method, args, accepted: false, heard: null, late: null, tab, ready: (tab.status?.version ?? null) !== null };
+    const write = { id, method, args, object: place.object, at: place.at, accepted: false, heard: null, late: null, tab, ready: (tab.statuses.get(place.key)?.version ?? null) !== null };
     this.writes.set(id, write);
     tab.asked.set(call, write);
     tab.answers.set(call, ({ value }) => {
@@ -550,7 +669,7 @@ export class SimDevice {
         this.counts.accepted++;
       } else write.refused = true;
     });
-    tab.port.postMessage({ t: "call", id: call, op: "write", object: OBJECT, write: { id, method, args } });
+    tab.port.postMessage({ t: "call", id: call, op: "write", object: place.at, write: { id, method, args } });
   }
 
   /** `ReplicaHandle.cancelWrite` for one of the writes no one was told of; false when there is none. */
@@ -568,7 +687,7 @@ export class SimDevice {
       write.cancelled = true;
       this.counts.cancelled++;
     });
-    tab.port.postMessage({ t: "call", id: call, op: "cancel", object: OBJECT, write: write.id });
+    tab.port.postMessage({ t: "call", id: call, op: "cancel", object: write.at, write: write.id });
     return true;
   }
 
@@ -588,8 +707,8 @@ export class SimDevice {
 
   // ---- The network ------------------------------------------------------------------
 
-  #openSocket(hub, protocols, handlers) {
-    const { world, object } = this;
+  #openSocket(hub, { object, key }, protocols, handlers) {
+    const { world } = this;
     return new Promise((resolve, reject) => {
       if (this.hub !== hub || !this.online) return reject(new Error("offline"));
       const up = world.lane(`${this.name} up`, this);
@@ -598,6 +717,9 @@ export class SimDevice {
       let open = true;
       let opened = false;
       const connection = {
+        /** The schema version its link asked in. */
+        schema: null,
+        key,
         up,
         down,
         /** The path is gone: what was on its way is lost. `heard`: the device notices at once. */
@@ -653,8 +775,10 @@ export class SimDevice {
               this.log?.(`${this.name} => ${open ? "" : "(closed) "}${data.slice(0, 300)}`);
               if (!open) return;
               const { t, id } = data.startsWith("{") ? JSON.parse(data) : {};
-              if (t === "mut" && this.build === "now" && this.release !== object.release && object.sockets.has(ws))
-                this.problems.push(["schema", `${id} goes to an object of release ${object.release} as release ${this.release} wrote it`]);
+              if (t === "sync") connection.schema = JSON.parse(data).schema.split(":")[0];
+              const { release } = object;
+              if (t === "mut" && this.build === "now" && connection.schema !== object.releases[release].schemaVersion && object.sockets.has(ws))
+                this.problems.push(["schema", `${id} goes to an object of release ${release} as one of ${connection.schema} wrote it`]);
               // One that ran goes out again for its receipt, and may be refused when the object started over since.
               const { heard, unrecorded } = (t === "mut" && this.writes.get(id)) || {};
               if (heard?.outcome === "refused" && !unrecorded) this.problems.push(["told", `${id} is sent again after its person heard that it was refused`]);
@@ -670,7 +794,8 @@ export class SimDevice {
 
   /** `from`: the tab whose worker asks, which takes the request with it when it closes. */
   #fetch(input, init, from = null) {
-    const { world, object } = this;
+    const { world } = this;
+    const { object } = this.#placeAt(input);
     return new Promise((resolve, reject) => {
       if (!this.online || this.failRequests > 0) {
         if (this.failRequests > 0) this.failRequests--;
@@ -748,11 +873,15 @@ export class SimDevice {
     return [...this.#connections].some((connection) => connection.up);
   }
 
+  #connectedTo({ key }) {
+    return [...this.#connections].some((connection) => connection.key === key);
+  }
+
   // ---- What it says and holds ----------------------------------------------------------
 
-  /** Current by its own word, with nothing on its way and no write waiting. */
-  get quiet() {
-    return this.#look(() => this.#quiet());
+  /** The object's replica is current by its own word, with nothing on its way and no write waiting. */
+  quiet(place = this.places[0]) {
+    return this.#look(() => this.#quiet(place));
   }
 
   #look(read) {
@@ -764,10 +893,11 @@ export class SimDevice {
     }
   }
 
-  #quiet() {
-    const status = this.tabs[0]?.status;
-    if (!this.replica || this.replica.closed || !this.connected || status?.phase !== "current") return false;
-    return !this.world.busy(this) && this.replica.pending === 0 && this.replica.undo.writes().length === 0;
+  #quiet(place) {
+    const { replica } = place;
+    const status = this.#ofReplica(place)[0]?.statuses.get(place.key);
+    if (!replica || replica.closed || !this.#connectedTo(place) || status?.phase !== "current") return false;
+    return !this.world.busy(this) && replica.pending === 0 && replica.undo.writes().length === 0;
   }
 
   /**
@@ -775,17 +905,19 @@ export class SimDevice {
    * object ran is left out: a later commit may have written over it. So is
    * one to a card that was gone, made again since by a write after it.
    */
-  unseen() {
+  unseen({ replica, object } = this.places[0]) {
     // While a snapshot comes in pages nothing is read of it.
-    if (!this.replica || this.replica.closed || this.replica.shown === null) return [];
+    if (!replica || replica.closed || replica.shown === null) return [];
     return this.#look(() =>
-      this.replica.savedWrites.all().filter(({ id, method, args }, at, list) => {
-        if (method !== "cards.append" || this.object.everRan.has(id)) return false;
+      replica.savedWrites.all().filter(({ id, method, args }, at, list) => {
+        if (method !== "cards.append" || object.everRan.has(id)) return false;
         // Its part went before it did, or comes again after a snapshot.
-        if (this.parts && !this.replica.scopes.has(scopeKey({ scope: "card", args: args.card ?? args.id }))) return false;
+        if (this.parts && !replica.scopes.has(scopeKey({ scope: "card", args: args.card ?? args.id }))) return false;
+        // Made by the next release, for an object still of this one: this code can't bring it over, and the object says what becomes of it.
+        if (replica.schemaVersion === object.releases[1].schemaVersion && "card" in args) return false;
         // The build before keeps one of the release before as it was, which doesn't run any more, and calls it one of the next.
         if (this.writes.get(id)?.undone && !args[this.release === 1 ? "id" : "card"]) return false;
-        const marks = this.replica.db.selectValue("SELECT body FROM cards WHERE id = ?", [args.card ?? args.id])?.split("+");
+        const marks = replica.db.selectValue("SELECT body FROM cards WHERE id = ?", [args.card ?? args.id])?.split("+");
         if (!marks || marks.includes(args.mark)) return false;
         return !list.slice(at + 1).some((later) => later.method === "cards.create" && later.args.mark === marks[0]);
       }),
@@ -793,12 +925,11 @@ export class SimDevice {
   }
 
   /** How the replica differs from what the person may see now. */
-  differences() {
-    return this.#look(() => this.#differences());
+  differences(place = this.places[0]) {
+    return this.#look(() => this.#differences(place));
   }
 
-  #differences() {
-    const { replica, object } = this;
+  #differences({ replica, object }) {
     const visible = object.visible(this.caller());
     const found = [];
     for (const table of RULED) {
@@ -809,7 +940,7 @@ export class SimDevice {
       const [a, b] = [held.sort().join("\n"), want.sort().join("\n")];
       if (a !== b) found.push(`${table}: holds [${held.join(" ")}], may see [${want.join(" ")}]`);
     }
-    for (const { held = [], id } of this.parts ? this.tabs : [])
+    for (const { held = [], id } of this.parts ? this.#ofReplica() : [])
       if ([...held].sort().join() !== [...replica.scopes].sort().join()) found.push(`${id} was told it holds [${held.join(" ")}], and it holds [${[...replica.scopes].join(" ")}]`);
     return found;
   }

@@ -35,8 +35,8 @@ export function hubFixture(cards = [
     holder(now) {
       return testHolder(f.sqlite3, f.disk, f.server, now, runner);
     },
-    hold(on, given = f.holder()) {
-      const channel = on.hold(given);
+    hold(on, given = f.holder(), generation) {
+      const channel = on.hold(given, generation);
       f.ports.push(channel.port1, channel.port2);
       return given;
     },

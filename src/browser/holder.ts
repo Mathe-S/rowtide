@@ -39,6 +39,12 @@ import type { RpcHandler } from "./rpc.js";
  *   rebase; a snapshot runs the waiting writes again over its rows. The
  *   replica saves the list (`saved-writes.ts`), and a link's first `open`
  *   takes up what a closed browser left there.
+ * - **Other code.** A holder runs its own build's device code, so it opens no
+ *   replica of another schema version than that code's (`OtherCode`, before
+ *   it reads the file): its queries would run over tables they weren't written
+ *   for, and a waiting write would go to the next schema as it was, past the
+ *   next build's `migrateWrite`. The hub then looks for a tab that has the code.
+ *   A hub that wouldn't know to gets the replica as if the code had failed to load.
  * - **Close** releases the files (the SAH pool pauses), so the next holder
  *   can open them.
  */
@@ -85,11 +91,17 @@ export type HolderWriteResult = ReplicaWriteResult & { life?: string; schemaVers
 /** `readable`: the rows it still waited for are here, so queries are answered again. Older holders don't say. */
 export type HolderDrainResult = DrainResult & { whole: boolean; scopes: string[]; readable?: boolean };
 
+/** In place of an opened replica: the holder's device code is of this schema version, not the replica's. */
+export type OtherCode = { otherCode: string };
+
 /**
  * `writes`: the hub's writes waiting for the object, run again in the replica
  * once it opens. `adopt`: the link's first opening, so the writes the replica
  * saved are taken up too, as `caller`, but for those made before `oldest`,
  * larger than `maxBytes`, or that this code can't take over.
+ * `ownCode`: the hub finds another tab when told that this one hasn't the
+ * replica's code (`OtherCode`). A hub that doesn't say so (0.3.0-beta.1 and
+ * before) gets the replica opened with none.
  */
 export type OpenArgs<Caller = unknown> = {
   person: string;
@@ -101,6 +113,7 @@ export type OpenArgs<Caller = unknown> = {
   maxBytes?: number;
   sent?: readonly string[];
   caller?: Caller | null;
+  ownCode?: boolean;
 };
 export type RememberArgs<Caller = unknown> = ReplicaArgs & { caller: Caller; at: number };
 export type ForgetArgs = ReplicaArgs & { ids: string[] };
@@ -137,14 +150,19 @@ export class ReplicaHolder<Caller> {
     return { saved: store.saved, fallback: store.saved ? null : (store.fallback ?? "the private file system stayed busy") };
   }
 
-  async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, sent, caller }: OpenArgs<Caller>): Promise<OpenedReplica<Caller>> {
+  async open({ person, object, mode, writes = [], adopt, oldest, maxBytes, sent, caller, ownCode }: OpenArgs<Caller>): Promise<OpenedReplica<Caller> | OtherCode> {
     const store = await this.#store(mode);
     // Without device code (it failed to load), the writes wait with no effect in the replica.
     let failed: { error: unknown } | null = null;
-    const runner = await this.#runner(object.kind).catch((error: unknown) => {
+    let runner = await this.#runner(object.kind).catch((error: unknown) => {
       failed = { error };
       return null;
     });
+    if (runner && !runs(runner, object.schemaVersion)) {
+      if (ownCode) return { otherCode: runner.schemaVersion! };
+      failed = { error: new Error(`This tab's code for ${object.kind} objects is of another schema version`) };
+      runner = null;
+    }
     let created = false;
     const replica = await store.openReplica({
       person,
@@ -156,7 +174,7 @@ export class ReplicaHolder<Caller> {
       },
     });
     // Writes made for another schema mustn't go out before the code that brings them over is here: the hub opens again later.
-    if (failed && adopt && replica.savedWrites.all().some((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion))
+    if (failed && adopt && [...replica.savedWrites.all(), ...writes].some((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion))
       throw (failed as { error: unknown }).error;
     // Leftover undo entries first, then the hub's writes, all before anything can read the replica.
     const listed = this.#writesOf(replica).replace(runner, writes, { adopt, oldest, maxBytes, sent, caller });
@@ -306,14 +324,13 @@ export class ReplicaHolder<Caller> {
    * would be short); otherwise local or not as `ReplicaRunner.run` decides.
    */
   async query({ id, method, args, caller }: ReplicaQueryArgs<Caller>): Promise<ReplicaAnswer> {
-    const kind = this.#replica(id).object.split("/")[0] ?? "";
-    const runner = await this.#runner(kind);
+    const runner = await this.#codeOf(this.#replica(id));
     if (!runner) return { local: false, reason: "no-method" };
     // Looked up again: the replica may have closed while the device code loaded.
     const replica = this.#replica(id);
     const { label, shown: version } = replica;
     if (label === null || version === null || replica.pending > 0) return { local: false, reason: "not-ready" };
-    const objectName = replica.object.slice(kind.length + 1);
+    const objectName = replica.object.slice(replica.object.indexOf("/") + 1);
     const result = runner.run(replica.storage(), { objectName, role: label.slice(label.lastIndexOf(":") + 1), method, args, caller, scopes: replica.scopes });
     if (!result.local) return result;
     if (result.rows) replica.rowChanges.follow(result.rows);
@@ -322,8 +339,7 @@ export class ReplicaHolder<Caller> {
 
   /** Whole tables of a replica, or what changed in each since a point: those that a query here could read, with the columns the role is sent. */
   async rows({ id, tables: asked }: RowsArgs): Promise<RowsAnswer> {
-    const kind = this.#replica(id).object.split("/")[0] ?? "";
-    const runner = await this.#runner(kind);
+    const runner = await this.#codeOf(this.#replica(id));
     // Looked up again: the replica may have closed while the device code loaded.
     const { label, shown: version, pending, scopes, rowChanges } = this.#replica(id);
     if (label === null || version === null || pending > 0) return { local: false, reason: "not-ready" };
@@ -402,7 +418,13 @@ export class ReplicaHolder<Caller> {
 
   /** The replica's device code for writes; a failed download leaves writes without effect here (the next call tries again). */
   #runnerOf(replica: Replica): Promise<ReplicaRunner<Caller> | null> {
-    return this.#runner(replica.object.slice(0, replica.object.indexOf("/"))).catch(() => null);
+    return this.#codeOf(replica).catch(() => null);
+  }
+
+  /** The device code for the replica's kind, or null for a kind without one and for code of another schema version, which failed to load when the replica opened. */
+  async #codeOf(replica: Replica): Promise<ReplicaRunner<Caller> | null> {
+    const runner = await this.#runner(replica.object.slice(0, replica.object.indexOf("/")));
+    return runner && runs(runner, replica.schemaVersion) ? runner : null;
   }
 
   #runner(kind: string): Promise<ReplicaRunner<Caller> | null> {
@@ -484,6 +506,9 @@ async function* textOf(response: Response): AsyncGenerator<string> {
     void reader.cancel().catch(() => undefined);
   }
 }
+
+/** Whether the device code is the one a replica of this schema version is read and written with. Code that names no version is taken at its word. */
+const runs = (runner: { schemaVersion: string | null }, schemaVersion: string) => (runner.schemaVersion ?? schemaVersion) === schemaVersion;
 
 /** The replica behind an ID was closed (a wipe, a holder closing): the hub opens it again. */
 export class ReplicaGoneError extends Error {

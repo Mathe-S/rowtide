@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { IDLE_CLOSE_MS } from "../../src/browser/index.ts";
+import { OTHER_SCHEMA } from "../support/replicas.mjs";
 import { KEEPALIVE_MS, PROBE_MS } from "../support/transport/app.mjs";
 import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
 import { boardSpec, HOUR, PERSON, tabSync, until } from "../support/transport/test-hub.mjs";
+import { nextSpec } from "../support/transport/two-schemas.mjs";
 
 // A replica that may be behind without knowing it: a frozen holder, a replica
 // that can't apply what arrives, a socket that can't reconnect or died
@@ -79,6 +82,44 @@ describe("a holder that stops answering", () => {
     expect((await on.inspect()).writes).toEqual([]);
     expect(f.muts()).toEqual([]);
   });
+
+  /** Holds after some steps of the clock, a minute at most, however slowly the ports answer meanwhile. */
+  const within = (ms, holds) =>
+    until(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await holds();
+    }, 60_000);
+  for (const newer of [false, true])
+    it(`undoes it too when no tab has the object open any more${newer ? ", and leaves the object to a waiting tab of the next build then" : ""}`, async () => {
+      fakeClock();
+      f.restart({ stallMs: 50 });
+      const frozen = freezable();
+      const holding = f.tab();
+      f.hold(holding, frozen.given);
+      const on = f.tab();
+      on.open();
+      await f.current(on);
+      const next = f.tab();
+      if (newer) next.open(nextSpec);
+      frozen.freeze();
+      const answer = on.write("cards.setBody", { id: "a", body: "house!" }, "w1");
+      await vi.advanceTimersByTimeAsync(100);
+      // Its tab sends it another way now, under another ID.
+      expect(await answer).toEqual({ local: false, reason: "unavailable" });
+      on.close();
+      await vi.advanceTimersByTimeAsync(IDLE_CLOSE_MS + 1_000);
+      // The link is still there to undo it, and closes after.
+      expect(f.server.openSockets(f.board)).toHaveLength(1);
+      if (newer) f.board.schema = OTHER_SCHEMA;
+      frozen.thaw();
+      if (newer) await within(1_000, () => expect(f.syncs().at(-1).schema).toBe(OTHER_SCHEMA));
+      else {
+        await within(1_000, () => expect(f.server.openSockets(f.board)).toEqual([]));
+        on.open();
+        await within(10, async () => expect(await on.query("cards.get", { id: "a" })).toMatchObject({ value: { body: "house" } }));
+      }
+      expect(f.muts()).toEqual([]);
+    });
 
   it("sends a write itself when its tab closed on a frozen holder, and doesn't undo it when it runs after all", async () => {
     f.restart({ stallMs: 50 });

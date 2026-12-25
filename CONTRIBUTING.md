@@ -65,7 +65,8 @@ pnpm test:two-builds
 - `test:two-builds` serves two builds of the harness in turn, with tabs of
   both open: a deploy and a rollback, and which build has the replicas. It
   runs twice: with two builds of this source, and with the release before
-  as the older one.
+  as the older one. A third run's deploy only adds a migration, so tabs of
+  both builds share one shared worker.
 
 The browser checks need Playwright's browsers:
 `pnpm exec playwright install chromium webkit firefox`.
@@ -84,7 +85,9 @@ too large to send, a server that sleeps, is pruned, wiped or restored, expired t
 roles. In some runs the server or a page is of the release before
 (`rowtide-0.2` in `package.json`), and a deploy or a rollback comes in the
 middle. In some the application itself has a next release with another schema,
-and writes wait across it. It checks that:
+and writes wait across it; in half of those, tabs of both releases share one
+hub, with several objects that the deploy reaches one after the other. It checks
+that:
 
 - a replica that says it is current holds exactly the rows its person may
   see at that version;
@@ -92,6 +95,8 @@ and writes wait across it. It checks that:
 - a write runs once, or ended refused or expired, and someone was told which;
 - no write goes to a server of another schema than it was made for;
 - a write never runs in another life of the object than it was made in;
+- no tab of the newest release is told to reload;
+- the replicas go from tab to tab no more often than tabs and objects change;
 - when the faults stop, everything becomes current.
 
 A failure prints its seed and the shortest steps that still show it, and

@@ -146,7 +146,8 @@ export class ReplicaWrites<Caller> {
    * Replaces the list when a holder opens the replica: undoes every entry the
    * log holds, leftovers of a worker that died included, then runs the
    * writes in order. With `adopt`, the writes the replica saved come first,
-   * but for those that can't be sent any more. Throws when `migrateWrite`
+   * but for those that can't be sent any more, and those given that were made
+   * for another schema version are brought over as they are. Throws when `migrateWrite`
    * does: nothing has changed then, and the writes wait for code that can.
    */
   replace(runner: ReplicaRunner<Caller> | null, writes: readonly ReplicaWrite<Caller>[], options: ReplaceOptions<Caller> = {}): ReplaceResult<Caller> {
@@ -155,11 +156,15 @@ export class ReplicaWrites<Caller> {
     const over: LateOutcome[] = [];
     let list = [...writes];
     if (adopt) {
-      const given = new Set(writes.map((write) => write.id));
       const taken: ReplicaWrite<Caller>[] = [];
-      const listed = new Map<string, ReplicaWrite<Caller>>();
-      for (const write of replica.savedWrites.all<Caller>()) {
-        listed.set(write.id, write);
+      const saved = replica.savedWrites.all<Caller>();
+      const listed = new Map(saved.map((write) => [write.id, write]));
+      // A tab that sends its write again doesn't say how its clock was corrected or what it was made for; the saved one does.
+      const known = writes.map((write) => ({ ...listed.get(write.id), ...write }));
+      const others = new Map(known.filter((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion).map((write) => [write.id, write]));
+      const given = new Set(known.filter((write) => !others.has(write.id)).map((write) => write.id));
+      for (const { id } of saved) others.delete(id);
+      for (const write of [...saved, ...others.values()]) {
         if (given.has(write.id)) continue;
         const end = (outcome: "refused" | "expired", error?: WireError) =>
           over.push({
@@ -181,9 +186,7 @@ export class ReplicaWrites<Caller> {
         else if (maxBytes !== undefined && sizeOfWrite(moved) > maxBytes) end("refused", { code: "too_large" });
         else taken.push(caller ? { ...moved, caller } : moved);
       }
-      // A tab that sends its write again doesn't say how its clock was corrected or what it was made for; the saved one does.
-      const known = writes.map((write) => ({ ...listed.get(write.id), ...write }));
-      list = [...taken, ...known];
+      list = [...taken, ...known.filter((write) => given.has(write.id))];
     }
     let ended: LateOutcome[] = [];
     // Read before the commit too: a read that failed after it would say that nothing changed.

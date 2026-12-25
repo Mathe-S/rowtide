@@ -50,9 +50,11 @@ Browser ([`src/browser`](../src/browser/index.ts)):
 - **Holder** (`ReplicaHolder`): runs in the SQLite worker of the one tab that
   holds the Web Lock (`holdReplicas`). It runs queries and instant writes
   over replicas and fetches snapshots. It never opens a socket.
-- **Hub** (`SyncHub`): one per origin and build, in a shared worker or in
-  the holding tab. It keeps the session (person, saved or memory), asks tabs
-  for tokens, and keeps one object link per object for every tab.
+- **Hub** (`SyncHub`): one per origin and shared worker file, or in the
+  holding tab. Builds whose worker file has the same URL share one, whatever
+  else differs between them. It keeps the session (person, saved or memory),
+  asks tabs for tokens, and keeps one object link per object, for every tab
+  whose device code has the link's schema version.
 - **Object link** (`ObjectLink`): one object's socket, its message inbox and
   its waiting writes (`LinkWrites`). It decides when to send `sync`, fetch
   a snapshot or retry, and follows and drops the [parts](./scopes.md) the

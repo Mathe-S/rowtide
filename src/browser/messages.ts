@@ -17,7 +17,7 @@ export type DeviceObjectSpec = ReplicaObject & {
 
 /** Where an object's replica stands, as tabs see it. */
 export type ReplicaPhase =
-  /** No tab of this build holds the replicas: one is starting, or a tab of another build holds them. */
+  /** No tab of this build holds the replicas: one is starting, or a tab of another build holds them, or has this object's in the schema version of its own code. */
   | "waiting"
   /** The holder is opening the replica, or the socket is opening. */
   | "connecting"
@@ -45,7 +45,7 @@ export type ReplicaPhase =
   | "schema-mismatch"
   /** Stopped: the object couldn't send the replica a message, twice; tried again after ten minutes. */
   | "too-large"
-  /** Stopped: the object refuses this code (`reload`). */
+  /** Stopped: the object refuses this code, or has more migrations than it knows (`reload`). */
   | "reload"
   /** Stopped: signed out, or another person signed in (the person's replicas were deleted). */
   | "signed-out";
@@ -160,6 +160,12 @@ export type TabMessage =
   | { t: "holder"; generation: string }
   /** This tab is giving the replicas up (it stops syncing); it closes its worker after `holder-released`. */
   | { t: "holder-release"; generation: string }
+  /**
+   * Whether this tab can hold the replicas: it waits for the holder lock, or
+   * has it. False once its SQLite worker failed to start. The hub gives the
+   * replicas to a tab that can when their schema version needs its build's code.
+   */
+  | { t: "holder-wait"; waits: boolean }
   /** A tab of another build waits for the replicas: the hub lets this holder go once no write waits, answered with `holder-yielded`. */
   | { t: "holder-yield"; generation: string }
   | { t: "call"; id: number; op: "inspect"; object: ReplicaObject }
@@ -234,12 +240,17 @@ export type HubMessage =
   | { t: "late"; object: string; outcomes: LateOutcome[] }
   /** The object's writes waiting for it, and whether they are past the drop limits. */
   | { t: "writes"; object: string; pending: number; lost: boolean }
-  /** The object refuses this code: the app asks the person to reload. */
+  /** The object refuses this tab's code, or has more migrations than it knows: the app asks the person to reload. */
   | { t: "reload" }
   /** Replicas of these people were deleted: forget them in the sign-out record. */
   | { t: "wiped"; persons: string[] }
   | { t: "holder-released"; generation: string }
-  /** The hub let the holder go as asked (`holder-yield`): that tab closes its worker and lets the lock go, and the hub's other tabs wait for it again behind the asking build's. */
+  /**
+   * The hub let the holder go, as asked (`holder-yield`) or because a tab of
+   * its own has the code the replicas need now: the holding tab closes its
+   * worker and lets the lock go, and every tab that hears this waits for the
+   * lock again behind the build that gets it.
+   */
   | { t: "holder-yielded"; generation: string }
   | { t: "answer"; id: number; value?: unknown; error?: string }
   | { t: "signed-out"; id: number; wiped: boolean }

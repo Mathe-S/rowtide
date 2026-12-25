@@ -8,7 +8,7 @@ import { drizzleSql, Refusal, syncCallerFor, tableNames, trackedStorage } from "
 import { CLOSE_TOKEN_EXPIRED, PING, PONG, readToken, TOKEN_PROTOCOL_PREFIX } from "../support/transport/app.mjs";
 import * as previous from "../support/previous.mjs";
 import { cardsSchema } from "../workers/definitions.mjs";
-import { argsIn, definition, identityOf, inParts, MAY_SEE, RELEASES, RELEASES_IN_PARTS, syncBefore } from "./definition.mjs";
+import { argsIn, identityOf, inParts, MAY_SEE, RELEASES, RELEASES_IN_PARTS, syncBefore } from "./definition.mjs";
 
 /**
  * The object of a simulated run: the package's server code and the
@@ -54,10 +54,12 @@ export class SimObject {
   /** What was asked of the object, in order, and what it sent for each: for a real one to answer the same (trace.mjs). */
   trace = [];
 
-  constructor(world, sqlite3, { skew = 0, numbers = true, build = "now", pages = null, limits, checks = 0, unsent = [], parts = false, counts }) {
+  constructor(world, sqlite3, { skew = 0, numbers = true, build = "now", pages = null, limits, checks = 0, unsent = [], parts = false, releases = parts ? RELEASES_IN_PARTS : RELEASES, name = "home", counts }) {
     /** Whether it sends its cards in parts, and by socket, the parts its device asked for. */
     this.parts = parts;
-    this.releases = parts ? RELEASES_IN_PARTS : RELEASES;
+    this.releases = releases;
+    this.kind = releases[1].definition.kind;
+    this.name = name;
     this.world = world;
     this.sqlite3 = sqlite3;
     this.skew = skew;
@@ -73,7 +75,7 @@ export class SimObject {
     this.unsent = new Set(unsent);
     this.refusedOnce = new Set();
     this.counts = counts;
-    this.path = `/live/${definition.kind}/home`;
+    this.path = `/live/${this.kind}/${name}`;
     this.#open(null);
   }
 
@@ -149,8 +151,8 @@ export class SimObject {
         ctx: { getWebSockets: (tag) => [...this.sockets].filter((ws) => tag === undefined || ws.tag === tag) },
         source: this.source,
         schemaVersion: () => this.schemaVersion,
-        kind: definition.kind,
-        objectName: () => "home",
+        kind: this.kind,
+        objectName: () => this.name,
         callerOf: (caller) => this.callerOf(caller),
         isExpired: (caller) => this.#expired(caller),
         closeExpired: (ws) => ws.end(CLOSE_TOKEN_EXPIRED, "token expired"),
@@ -180,7 +182,7 @@ export class SimObject {
   }
 
   callerOf(caller) {
-    return syncCallerFor(this.rules, { db: this.source.db, caller, objectName: "home" });
+    return syncCallerFor(this.rules, { db: this.source.db, caller, objectName: this.name });
   }
 
   #expired(caller) {
@@ -192,7 +194,7 @@ export class SimObject {
   /** `deviceNow` and `life` as the example's object takes them. */
   mutate(caller, name, given, id, deviceNow, life) {
     // A plan's own commits; a device's come as its code wrote them.
-    const args = deviceNow === undefined ? argsIn(this.release, name, given) : given;
+    const args = deviceNow === undefined ? argsIn(this.releases[this.release].form, name, given) : given;
     const { readReceipt, recordReceipt, syncState, writeTooOld, writeOfAnotherLife, RECEIPT_KEEP_MS } = this.engine;
     if (deviceNow === undefined) this.#asks({ do: "commit", person: caller.userId, method: name, args, id });
     return this.now(() => {
@@ -217,13 +219,13 @@ export class SimObject {
         }
         const method = this.releases[this.release].definition.methods[name];
         // The other release's, which a host's method refuses too.
-        if (name === "cards.append" && !args[this.release === 1 ? "id" : "card"]) throw new Refusal("invalid_args");
+        if (name === "cards.append" && !args[this.releases[this.release].form === 1 ? "id" : "card"]) throw new Refusal("invalid_args");
         const now = deviceNow !== undefined && Math.abs(deviceNow - serverNow) <= CLOCK_TRUST_MS ? deviceNow : serverNow;
         done = this.storage.transactionSync(() => {
           const version = this.engine.raiseVersion(sql, serverNow);
           this.#tracked = tracked;
           try {
-            const value = method.run({ db: this.source.db, caller, now, objectName: "home", onServer: true }, args) ?? null;
+            const value = method.run({ db: this.source.db, caller, now, objectName: this.name, onServer: true }, args) ?? null;
             recordReceipt(sql, caller.identity, id, value, version, serverNow, RECEIPT_KEEP_MS);
             return { value, version };
           } finally {

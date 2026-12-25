@@ -377,12 +377,12 @@ export class TestTab {
   }
 }
 
-/** A holder on the fake disk, with a clock, and the test device code for boards when given. */
-export function testHolder(sqlite3, disk, server, now = Date.now, runner = null) {
+/** A holder on the fake disk, with a clock, and the test device code for boards when given; `loadRunner` loads it otherwise. */
+export function testHolder(sqlite3, disk, server, now = Date.now, runner = null, { loadRunner = async (kind) => (kind === KIND ? runner : null) } = {}) {
   const config = { location: LOCATION, loadSqlite: async () => sqlite3, unusedMs: 30 * 24 * HOUR };
   return new ReplicaHolder({
     openStore: (mode) => ReplicaStore.open(mode === "saved" ? { mode, sqlite3, files: disk.files, now } : { mode, sqlite3, now }, config),
     fetch: server.fetch,
-    loadRunner: async (kind) => (kind === KIND ? runner : null),
+    loadRunner,
   });
 }

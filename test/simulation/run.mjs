@@ -1,5 +1,5 @@
 import initialize from "@sqlite.org/sqlite-wasm";
-import { ADMIN, CARDS, identityOf, NO_PART, PARTS, PEOPLE, ROOT } from "./definition.mjs";
+import { ADMIN, CARDS, identityOf, LISTS, NO_PART, PARTS, PEOPLE, RELEASES_BY_RULES, ROOT } from "./definition.mjs";
 import { SimDevice } from "./device.mjs";
 import { SimObject } from "./object.mjs";
 import { random, World } from "./world.mjs";
@@ -11,7 +11,7 @@ import { random, World } from "./world.mjs";
  * the list can be left out and the rest still runs: that is how a failure is
  * shortened (shrink.mjs).
  *
- * Seven things must hold:
+ * Eight things must hold:
  *
  * | Name        | What                                                                 | Looked at |
  * |-------------|----------------------------------------------------------------------|-----------|
@@ -22,12 +22,16 @@ import { random, World } from "./world.mjs";
  * | `ran-twice`, `told` | A write runs once, or ended refused or expired, and someone was told which | every write |
  * | `schema`    | An object gets no write as another release of the application made it   | every write sent |
  * | `other-life` | A write made before the object started over doesn't run after it      | every write |
- * | `stuck`     | Once nothing fails any more, every device is current with every part its tabs use and no write waiting | the end |
+ * | `passes`    | A hub lets its replicas go for another of its tabs no more often than its tabs and objects change | every step |
+ * | `stuck`     | Once nothing fails any more, every device is current with every part its tabs use and no write waiting; and with what a deploy has reached, before it has reached the rest | the end |
  */
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+
+/** How often a hub may let its replicas go for another of its tabs, after so many changes that can be a reason: a tab or an object opened or closed, an object deployed, a person's access. */
+const mayPass = (changes) => 1 + changes / 2;
 
 /** What may go wrong in a run. Each run has some of them, so that one doesn't always hide another. */
 export const FAULTS = ["cut", "silent", "tabs", "browser", "disk", "requests", "offline", "sleep", "prune", "wipe", "restore", "roles", "days", "replace"];
@@ -131,7 +135,19 @@ export function plan(seed, length = 300) {
   // Half the times nothing gets through, the server is down and the device doesn't know.
   const other10 = random(seed ^ 0x2d0e5);
   for (const step of steps) if (step.do === "offline" && step.on && other10() < 0.5) step.server = true;
+  // The next release leaves the shared worker's file as it was: tabs opened from then on join the hub of those before them. The build before knows of no such tabs.
+  const other11 = random(seed ^ 0x1f83d);
+  const besides = [];
+  if (upgrade && other11() < 0.5) {
+    setup.oneWorker = true;
+    setup.builds = devices.map(() => "now");
+    for (let at = releases.length - 1; at >= 0; at--) if (releases[at].do === "update") releases.splice(at, 1);
+    for (let left = 2 + Math.floor(other11() * 8); left > 0; left--)
+      besides.push(other11() < 0.7 ? { do: "new-tab", device: Math.floor(other11() * devices.length) } : { do: "close-tab", device: Math.floor(other11() * devices.length), tab: Math.floor(other11() * 3), leaves: true });
+  }
   for (const step of releases) steps.splice(Math.floor(more() * steps.length), 0, step);
+  const from = steps.findIndex((step) => step.do === "site");
+  for (const step of besides) steps.splice(from + 1 + Math.floor(other11() * (steps.length - from)), 0, step);
   // The holding tab closes around the refusal of another's write, and then the browser: rare by chance alone.
   const other9 = random(seed ^ 0x510e5);
   const some9 = (most) => ({ do: "run", at: Math.floor(other9() * 1000) / 1000, count: 1 + Math.floor(other9() * most) });
@@ -139,6 +155,38 @@ export function plan(seed, length = 300) {
     const at = Math.floor(other9() * devices.length);
     const refused = { do: "write", device: at, tab: 1, method: "cards.append", args: { id: pick(other9, CARDS), mark: `z${left}`, refuse: true } };
     steps.push({ do: "new-tab", device: at }, some9(200), { do: "pass", ms: 1_000 }, refused, { do: "until-refused", device: at, at: other9() }, { do: "close-tab", device: at, tab: 0, leaves: true }, { do: "until-refused", device: at, at: other9(), read: true }, some9(6), { do: "browser", device: at });
+  }
+  // There, with a second object of the kind that changed, and one of a kind that both releases have the same. Each tab has some of them open, and the deploy reaches one after the other.
+  const other12 = random(seed ^ 0x5be0c);
+  if (setup.oneWorker && !setup.parts) {
+    const some = () => {
+      const opens = [0.6, 0.6, 0.4].flatMap((share, at) => (other12() < share ? [at] : []));
+      return opens.length ? opens : [Math.floor(other12() * 2)];
+    };
+    const object = () => 1 + Math.floor(other12() * 2);
+    setup.objects = 3;
+    setup.rules = other12() < 0.3;
+    setup.opens = devices.map(some);
+    for (const step of steps) {
+      if (step.do === "new-tab") step.opens = some();
+      if (["write", "commit", "role", "sleep"].includes(step.do) && other12() < 0.5) step.object = object();
+      if (step.last && other12() < 0.5) step.last.object = object();
+    }
+    const more12 = [{ do: "upgrade", object: 1 }, { do: "upgrade", object: 2 }];
+    for (let left = Math.floor(other12() * 8); left > 0; left--)
+      more12.push({ do: other12() < 0.5 ? "open" : "shut", device: Math.floor(other12() * devices.length), tab: Math.floor(other12() * 3), object: Math.floor(other12() * 3) });
+    // Out of one of them alone, and in again.
+    for (let left = Math.floor(other12() * 5); left > 0; left--) more12.push({ do: "role", person: pick(other12, devices), role: pick(other12, [null, "editor"]), object: Math.floor(other12() * 3) });
+    // Long enough for one that no tab has open any more to close.
+    for (let left = Math.floor(other12() * 4); left > 0; left--) more12.push({ do: "pass", ms: 10_000 + Math.round(other12() * 5_000) });
+    for (const step of more12) steps.splice(Math.floor(other12() * steps.length), 0, step);
+    // Someone loses the object the deploy has reached, beside a tab of the release before that has only one open which it hasn't: rare by chance alone.
+    if (other12() < 0.1) {
+      const some12 = (most) => Array.from({ length: Math.floor(other12() * most) }, () => ({ do: "run", at: Math.floor(other12() * 1000) / 1000, count: 1 + Math.floor(other12() * 6) }));
+      const later = () => [...some12(80), { do: "pass", ms: Math.floor(other12() * 2_000) }];
+      setup.opens[0] = [1];
+      steps.unshift(...later(), { do: "site" }, { do: "upgrade" }, { do: "new-tab", device: 0, opens: [0] }, ...later(), ...later(), { do: "role", person: devices[0], role: null }, ...later(), { do: "cut", device: 0 }, ...later(), ...later());
+    }
   }
   return { setup, steps };
 }
@@ -158,10 +206,16 @@ const REPLAYED = ["cut", "silent", "tabs", "browser", "disk", "requests", "offli
 export async function trace(seed, length) {
   const { setup, steps } = plan(seed, length);
   const faults = setup.faults.filter((name) => REPLAYED.includes(name)).concat("sleep");
-  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update", "site", "upgrade", "reload", "use", "until-refused"].includes(name));
+  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update", "site", "upgrade", "reload", "use", "until-refused", "open", "shut"].includes(name));
+  // One object alone.
+  for (const step of kept) {
+    delete step.object;
+    delete step.last?.object;
+    delete step.opens;
+  }
   // A sleep every so often, and all of the log pruned: which entries are old depends on the clock.
   const played = kept.flatMap((step, at) => [...(step.do === "prune" ? [{ do: "pass", ms: 1 }, { ...step, window: 0 }] : [step]), ...(at % 40 === 39 ? [{ do: "sleep" }] : [])]);
-  const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true, build: "now", builds: [], pages: null, limits: undefined, checks: 0, unsent: [], parts: undefined }, steps: played });
+  const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true, build: "now", builds: [], pages: null, limits: undefined, checks: 0, unsent: [], parts: undefined, objects: undefined, opens: undefined }, steps: played });
   if (result.problem) throw new Error(`Seed ${seed}: ${result.problem.join(": ")}`);
   return result.counts.expired ? null : { seed, steps: result.trace };
 }
@@ -170,23 +224,28 @@ export async function trace(seed, length) {
 export async function simulate({ setup, steps }, { log = null } = {}) {
   const sqlite3 = await loadSqlite();
   const counts = Object.fromEntries(
-    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread", "fed", "refed", "outages"].map(
+    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread", "fed", "refed", "outages", "beside", "passed"].map(
       (name) => [name, 0],
     ),
   );
   const done = {};
   const world = new World(setup.seed);
   const restore = world.install();
-  let object;
+  let objects = [];
   let devices = [];
   try {
-    object = new SimObject(world, sqlite3, { ...setup, parts: Boolean(setup.parts), counts });
+    const object = new SimObject(world, sqlite3, { ...setup, parts: Boolean(setup.parts), counts, ...(setup.rules ? { releases: RELEASES_BY_RULES } : {}) });
+    objects = [object];
+    if (setup.objects) objects.push(new SimObject(world, sqlite3, { ...setup, releases: object.releases, name: "annex", counts }), new SimObject(world, sqlite3, { ...setup, releases: LISTS, counts }));
     let ids = 0;
     const nextId = (kind) => `${kind}-${++ids}`;
-    object.mutate(ADMIN, "members.set", { identity: ROOT.identity, role: "editor" }, nextId("role"));
-    for (const person of PEOPLE)
-      object.mutate(ADMIN, "members.set", { identity: identityOf(person), role: person === "ann" ? "editor" : "reader" }, nextId("role"));
-    devices = setup.devices.map((person, index) => new SimDevice(world, sqlite3, object, index, person, counts, setup.builds?.[index], setup.parts?.[index] ? { ...setup.parts[index] } : null));
+    for (const each of objects) {
+      each.mutate(ADMIN, "members.set", { identity: ROOT.identity, role: "editor" }, nextId("role"));
+      for (const person of PEOPLE)
+        each.mutate(ADMIN, "members.set", { identity: identityOf(person), role: person === "ann" ? "editor" : "reader" }, nextId("role"));
+    }
+    devices = setup.devices.map((person, index) => new SimDevice(world, sqlite3, objects, index, person, counts, setup.builds?.[index], setup.parts?.[index] ? { ...setup.parts[index] } : null, setup.opens?.[index]));
+    for (const device of devices) device.oneWorker = setup.oneWorker === true;
     if (log) for (const device of devices) device.log = (text) => log(text, world);
     for (const device of devices) device.start();
 
@@ -194,15 +253,18 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     // It also calls one `expired` without asking whether it had run, and one refused that its next page sends again.
     const lost = (device, write) =>
       ("ok" in (write.heard ?? {}) && ["forbidden", "unavailable"].includes(write.heard?.error?.code)) || (device.wasBefore && write.late?.outcome === "expired") || (write.unrecorded && write.heard.outcome === "refused");
-    const noAccess = new Set();
+    /** Who had no access to an object at some time. */
+    const noAccess = new Map(objects.map((each) => [each, new Set()]));
     const mayNotSay = setup.build === "before" || setup.faults.includes("days") || steps.some((step) => step.do === "deploy");
     const compared = new Map();
     const problem = () => {
-      if (object.problems.length) return object.problems[0];
+      for (const each of objects) if (each.problems.length) return each.problems[0];
       if (world.errors.length) return ["error", String(world.errors[0]?.stack ?? world.errors[0])];
       for (const device of devices) {
         if (device.problems.length) return device.problems[0];
+        if (device.passes > mayPass(device.changes)) return ["passes", `${device.name} let its replicas go ${device.passes} times after ${device.changes} changes`];
         for (const write of device.writes.values()) {
+          const { object } = write;
           if (write.heard?.outcome === "confirmed" && !object.ran.has(write.id) && !write.undone) return ["told", `${write.method} ${write.id} was confirmed and never ran`];
           if (write.life && object.ranIn.has(write.id) && object.ranIn.get(write.id) !== write.life)
             return ["other-life", `${write.method} ${write.id} was made over rows that are gone, and ran`];
@@ -211,20 +273,23 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
             return ["told", `${write.method} ${write.id} ran, and its person heard ${JSON.stringify(told)}`];
           }
           // An object of this build, asked in time, always knows.
-          if ([write.heard, write.late].some((told) => told?.outcome === "unknown") && device.build === "now" && !write.undone && !noAccess.has(device.person) && !mayNotSay)
+          if ([write.heard, write.late].some((told) => told?.outcome === "unknown") && device.build === "now" && !write.undone && !noAccess.get(object).has(device.person) && !mayNotSay)
             return ["told", `${write.method} ${write.id} may have run, its person heard, and the object was there to ask`];
           if (write.cancelled && object.everRan.has(write.id)) return ["told", `${write.method} ${write.id} was taken back, and ran`];
         }
         // A write that failed to run again for the disk's sake shows at the next rebase.
-        const [unseen] = setup.faults.includes("disk") ? [] : device.unseen();
-        if (unseen) return ["replica", `${device.name} doesn't show ${unseen.method} ${unseen.id}, which waits`];
-        if (!device.quiet || device.replica.version !== object.version) continue;
-        const key = `${object.life} ${object.version} ${device.replica.version} ${counts.checked} ${counts.snapshots}`;
-        if (compared.get(device) === key) continue;
-        compared.set(device, key);
-        counts.compared++;
-        const found = device.differences();
-        if (found.length) return ["replica", `${device.name} says it is current at ${device.replica.version}: ${found.join("; ")}`];
+        for (const place of device.places) {
+          const { object, replica } = place;
+          const [unseen] = setup.faults.includes("disk") ? [] : device.unseen(place);
+          if (unseen) return ["replica", `${device.name} doesn't show ${unseen.method} ${unseen.id}, which waits`];
+          if (!device.quiet(place) || replica.version !== object.version) continue;
+          const key = `${object.life} ${object.version} ${replica.version} ${counts.checked} ${counts.snapshots}`;
+          if (compared.get(place) === key) continue;
+          compared.set(place, key);
+          counts.compared++;
+          const found = device.differences(place);
+          if (found.length) return ["replica", `${device.name} says it is current at ${replica.version} of ${place.key}: ${found.join("; ")}`];
+        }
       }
       return null;
     };
@@ -247,36 +312,54 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     }
 
     // Nothing fails from here on: every device gets current, and every write ends. A release that began is finished.
-    if (object.release === 2 || devices.some((device) => device.site === 2)) {
-      object.upgrade();
-      for (const device of devices) device.site = 2;
-    }
+    const begun = objects.some(({ release }) => release === 2) || devices.some((device) => device.site === 2);
+    if (begun) for (const device of devices) device.site = 2;
+    // Before it has reached every object, its tabs have what it did reach. With rules alone changed, neither release is known to be the newer.
+    let reached = begun && Boolean(setup.objects) && !setup.rules && objects.some(({ release }) => release !== 2);
+    if (begun && !reached) finish();
+    const every = objects.map((_, at) => at);
+    const forbidden = (device) => device.tabs.some((tab) => [...tab.statuses.values()].some(({ phase }) => phase === "forbidden"));
     for (const device of devices) {
+      device.opens = every;
       device.online = true;
       device.failAfter = null;
       device.failRequests = 0;
       if (!device.hub) device.start();
       // Access that came back is seen by a tab opened after it.
-      if (device.tabs.some((tab) => tab.status?.phase === "forbidden")) {
+      if (forbidden(device)) {
         device.stop();
         device.start();
       }
-      if (!device.tabs.length) device.newTab();
-      if (!device.tabs.some((tab) => tab.holder)) device.hold(0);
+      // A tab with everything open, beside those that stay.
+      if (!device.tabs.some((tab) => tab.opens.size === every.length && (!setup.objects || tab.release === device.site))) device.newTab();
+      if (!device.tabs.some((tab) => tab.holder)) device.hold();
     }
     const until = world.now + 30 * MINUTE;
     let turns = 0;
     const ended = (device) => {
       if (device.reload()) return false;
-      if (device.tabs[0].status?.phase === "forbidden" && object.callerOf(device.caller())) {
-        device.stop();
-        device.start();
-        return false;
-      }
-      if (!object.callerOf(device.caller())) return !device.tabs[0].status || device.tabs[0].status.phase === "forbidden";
-      return device.quiet && device.replica.version === object.version && device.complete;
+      return device.places.every((place) => {
+        const { object, replica, key, code } = place;
+        if (reached && object.schemaVersion !== code[2].spec.schemaVersion) return true;
+        // Beside a tab of the other release, which only asks the server, another says so.
+        const statuses = device.tabs.flatMap((tab) => tab.statuses.get(key) ?? []);
+        const refused = statuses.some(({ phase }) => phase === "forbidden");
+        const mayRead = object.callerOf(device.caller());
+        if (refused && mayRead) {
+          device.stop();
+          device.start();
+          return false;
+        }
+        if (!mayRead) return !statuses.length || refused;
+        return device.quiet(place) && replica.version === object.version && device.complete;
+      });
     };
-    while (!(devices.every(ended) && !world.ready().length)) {
+    for (;;) {
+      if (devices.every(ended) && !world.ready().length) {
+        if (!reached) break;
+        reached = false;
+        finish();
+      }
       const ready = world.ready();
       if (ready.length) for (const lane of ready) await world.run(lane, 20);
       else await world.pass(world.untilNext() ?? MINUTE);
@@ -284,22 +367,35 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
       if (found) return { problem: found, at: steps.length, counts, done };
       if (world.now > until || ++turns > 20_000) {
         const say = (device) =>
-          `${device.name} ${JSON.stringify(device.tabs[0]?.status)}, at ${device.replica?.version} of ${object.version}, writes ${JSON.stringify(device.replica && !device.replica.closed ? device.replica.undo.writes() : null)}${device.complete ? "" : `, holds ${[...device.replica.scopes].join(" ")}`}`;
+          `${device.name} ${JSON.stringify(device.tabs.map((tab) => [tab.release, Boolean(tab.holder), Object.fromEntries(tab.statuses)]))}, at ${device.places.map(({ replica, object }) => `${replica?.version} of ${object.version}`)}, writes ${JSON.stringify(device.places.map(({ replica }) => (replica && !replica.closed ? replica.undo.writes() : null)))}${device.complete ? "" : `, holds ${[...device.replica.scopes].join(" ")}`}`;
         return { problem: ["stuck", devices.filter((device) => !ended(device)).map(say).join("; ") || "work without end"], at: steps.length, counts, done };
       }
     }
     // What a person made and the replica took: run, or its end told or kept to be told.
     for (const device of devices) {
       for (const write of device.writes.values()) {
+        const { object } = write;
         if (!(write.accepted || write.left) || object.ran.has(write.id) || write.undone || write.cancelled || write.cancelling) continue;
         // One on its way to a tab that closed is the tab's to have shown (docs/limitations.md).
         const left = device.tabs.includes(write.tab) ? (write.heard?.outcome !== "kept" && write.heard) || write.late : ((write.heard?.outcome !== "kept" && write.heard) || write.late || device.posted.has(write.id));
         // What someone without access is told lasts as long as the browser is open (docs/limitations.md).
-        if (!left && object.callerOf(device.caller()) && !noAccess.has(device.person))
+        if (!left && object.callerOf(device.caller()) && !noAccess.get(object).has(device.person))
           return { problem: ["told", `${write.method} ${write.id} never ran, and no one was told`], at: steps.length, counts, done };
       }
     }
     return { problem: null, at: steps.length, counts, done, trace: object.trace };
+
+    /** The deploy reaches the rest. */
+    function finish() {
+      for (const each of objects) upgrade(each);
+    }
+
+    /** The deploy reaches an object. */
+    function upgrade(each) {
+      if (!each.upgrade()) return false;
+      for (const device of devices) device.changes++;
+      return true;
+    }
 
     /** An object starts over in a new run of it, later than its last commit. */
     async function takesTime() {
@@ -309,6 +405,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     /** Does one step; false when there was nothing to do it to. */
     async function take(step) {
       const device = step.device === undefined ? null : devices[step.device % devices.length];
+      const object = objects[step.object ?? 0] ?? objects[0];
       switch (step.do) {
         case "run": {
           const ready = world.ready();
@@ -335,7 +432,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           return true;
         case "write":
           if (!device.hub || !device.tabs.length) return false;
-          device.write(step.tab, step.method, step.args, nextId("write"));
+          device.write(step.tab, step.method, step.args, nextId("write"), step.object);
           return true;
         case "commit":
           object.mutate(ROOT, step.method, step.args, nextId("commit"));
@@ -345,7 +442,8 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           return true;
         case "role":
           object.mutate(ADMIN, "members.set", { identity: identityOf(step.person), role: step.role }, nextId("role"));
-          if (step.role === null) noAccess.add(step.person);
+          if (step.role === null) noAccess.get(object).add(step.person);
+          for (const each of devices) if (each.person === step.person) each.changes++;
           return true;
         case "cut":
           if (!device.connected) return false;
@@ -364,12 +462,15 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           return true;
         case "new-tab":
           if (!device.hub || device.tabs.length > 2) return false;
-          device.newTab();
+          device.newTab(step.opens);
           return true;
+        case "open":
+        case "shut":
+          return Boolean(device.hub && device.look(step.tab, step.object, step.do === "open"));
         case "close-tab": {
           if (!device.hub || device.tabs.length < 2) return false;
-          if (step.last) device.write(step.tab, "cards.append", step.last, nextId("write"));
-          if (device.closeTab(step.tab % device.tabs.length, step.leaves)) device.hold(0);
+          if (step.last) device.write(step.tab, "cards.append", { id: step.last.id, mark: step.last.mark }, nextId("write"), step.last.object);
+          if (device.closeTab(step.tab % device.tabs.length, step.leaves)) device.hold();
           return true;
         }
         case "browser":
@@ -396,7 +497,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           for (const each of devices) each.site = 2;
           return true;
         case "upgrade":
-          return object.upgrade();
+          return upgrade(object);
         case "reload":
           return device.reload();
         case "cancel":
@@ -406,7 +507,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         case "wipe":
           await takesTime();
           object.wipe();
-          for (const each of devices) for (const write of each.writes.values()) write.undone = true;
+          for (const each of devices) for (const write of each.writes.values()) if (write.object === object) write.undone = true;
           return true;
         case "back-up":
           object.backUp();
@@ -414,7 +515,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         case "restore": {
           await takesTime();
           if (!object.restore()) return false;
-          for (const each of devices) for (const write of each.writes.values()) write.undone = true;
+          for (const each of devices) for (const write of each.writes.values()) if (write.object === object) write.undone = true;
           return true;
         }
       }
@@ -428,7 +529,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         // The run's problem is what matters.
       }
     }
-    object?.db.close();
+    for (const object of objects) object.db.close();
     await world.settle();
     restore();
   }
