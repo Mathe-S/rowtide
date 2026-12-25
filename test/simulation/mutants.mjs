@@ -32,6 +32,14 @@ export const MUTANTS = [
     seed: 2898,
   },
   {
+    name: "a replica is deleted, with the writes in it, though it was used since",
+    file: "src/browser/replica-store.ts",
+    from: "const oldest = this.#now() - this.#config.unusedMs;",
+    to: "const oldest = this.#now() - this.#config.unusedMs / 6;",
+    caught: ["told"],
+    seed: 62330214502,
+  },
+  {
     name: "a file that failed to open stays open",
     file: "src/browser/replica-store.ts",
     from: "// Left open, the file couldn't be opened again until its tab goes.\n      this.#closeQuietly(path, opened);",

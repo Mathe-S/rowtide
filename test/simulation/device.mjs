@@ -264,6 +264,13 @@ export class SimDevice {
     for (const write of this.writes.values()) write.undone = true;
   }
 
+  /** A replica unused for that long is deleted with what waits in it, and no one hears (docs/limitations.md). One used since isn't. */
+  #unused(path) {
+    const place = this.places.find((other) => other.path === path);
+    if (!place || this.world.now - place.usedAt <= UNUSED_MS) return;
+    for (const write of this.writes.values()) if (write.object === place.object) write.undone = true;
+  }
+
   /** The page does what it was asked: it loads the site again. False when it wasn't asked. */
   reload() {
     if (!this.hub) return false;
@@ -450,14 +457,23 @@ export class SimDevice {
     // A worker that is gone opens and deletes no file, though it was about to.
     let gone = false;
     const { files: all } = this.disk;
-    const files = { ...all, open: (path) => (gone ? new Promise(() => undefined) : all.open(path)), remove: (path) => (gone ? undefined : all.remove(path)) };
+    const files = {
+      ...all,
+      open: (path) => (gone ? new Promise(() => undefined) : all.open(path)),
+      remove: (path) => {
+        if (gone) return;
+        // As the store opens, it deletes those unused.
+        if (!store) this.#unused(path);
+        all.remove(path);
+      },
+    };
     const holder = new ReplicaHolder({
       openStore: async (mode) => {
         store = await ReplicaStore.open({ mode, sqlite3, files }, config);
         const openReplica = store[open].bind(store);
         store[open] = async (options) => {
           const replica = await openReplica(options);
-          if (!gone) Object.assign(this.places.find(({ key }) => key === keyOf(options.object)), { replica, path: replica.path });
+          if (!gone) Object.assign(this.places.find(({ key }) => key === keyOf(options.object)), { replica, path: replica.path, usedAt: world.now });
           return replica;
         };
         return store;
