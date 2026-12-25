@@ -376,6 +376,14 @@ export const MUTANTS = [
     seed: 700000152571,
   },
   {
+    name: "a refusal is told as its link stops, before a replica has recorded it",
+    file: "src/browser/link-writes.ts",
+    from: "if (word && (word.ok || !kept))",
+    to: "if (word)",
+    caught: ["told"],
+    seed: 610816623507,
+  },
+  {
     name: "a write is left to the tab that closed on it",
     file: "src/browser/object-link.ts",
     from: "if (answer.local || tab === null || this.#host.hasTab(tab)) return answer;",

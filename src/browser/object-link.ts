@@ -743,7 +743,7 @@ export class ObjectLink<Caller> {
     this.#idleWithWrites = false;
     this.#stalled = this.#behind = this.#broken = false;
     this.#holdRefusals(this.#inbox.map(({ item }) => item));
-    const { forget, kept } = this.#writes.drop({ code: ended ?? "unavailable" }, this.#keeps && ended === undefined, this.#replicaOpen);
+    const { forget, kept } = this.#writes.drop({ code: ended ?? "unavailable" }, this.#keeps && ended === undefined);
     this.#forget(forget);
     this.#handOn(kept);
     this.#closeSocket(1000, "closed");
@@ -1322,7 +1322,7 @@ export class ObjectLink<Caller> {
   /** A link that stopped sends nothing: its writes wait in the replica, or end with the person's access. */
   #letGo() {
     if (this.#stopped === "forbidden") return this.#endAll();
-    const { forget, kept } = this.#writes.drop({ code: "unavailable" }, this.#keeps, this.#replicaOpen);
+    const { forget, kept } = this.#writes.drop({ code: "unavailable" }, this.#keeps);
     this.#forget(forget);
     this.#handOn(kept);
   }

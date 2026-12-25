@@ -14,6 +14,8 @@ such change is listed here with what to do about it.
   access, the browser closed before the replica was deleted, and they got access again.
   An open tab now hears once the replica is gone, as a later visit already did, and hears
   `unknown` when no tab could delete it in five seconds.
+  It could also run when a deploy came just as the server refused it, and the page then
+  closed. That tab now hears `kept`, and the next replica to open says that it was refused.
 - **A write that had run could be taken back, or called refused,** when it went out just as
   another tab took over the replicas and the browser closed before the server's answer. It
   now goes out once the replica has saved that it does, or after five seconds.

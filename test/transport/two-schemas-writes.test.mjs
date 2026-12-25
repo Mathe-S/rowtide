@@ -300,6 +300,30 @@ describe("a write that waits as the versions change", () => {
     expect(f.muts()).toHaveLength(1);
   });
 
+  it("isn't called refused while the replica could still send it, and its person hears so later", async () => {
+    const { older, newer, letGo, holdNext } = await scene();
+    const back = f.drop();
+    await older.write("cards.setBody", { id: "a", body: "refused" }, "w1");
+    // The refusal comes while the rows are on their way, which turn out to be of the next version.
+    let answer;
+    f.server.snapshotAnswers.push(new Promise((resolve) => (answer = resolve)));
+    f.board.role = "editor";
+    f.board.refuse.add("cards.setBody");
+    back();
+    await until(() => expect(f.muts()).toHaveLength(1), 8_000);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    f.board.schema = OTHER_SCHEMA;
+    answer(Response.json(f.board.snapshot(PERSON)));
+    await until(() => expect(older.status()?.phase).toBe("reload"), 8_000);
+    // Its page may close before the replica has forgotten the write.
+    expect(older.settled("w1")).toMatchObject({ outcome: "kept" });
+    await letGo();
+    await holdNext();
+    await until(() => expect(newer.late(nextSpec)).toMatchObject([{ id: "w1", outcome: "refused", error: { code: "forbidden" } }]));
+    await settled(newer);
+    expect(f.muts()).toHaveLength(1);
+  });
+
   it("goes out brought over when the older tab was told to reload while its replica was still opening", async () => {
     const first = await f.ready();
     f.drop();

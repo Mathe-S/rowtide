@@ -284,11 +284,12 @@ export class LinkWrites<Caller> {
    * The link stops or closes, and its socket with it. The object's own word
    * on a write stands. Of the others, `kept` ones go again when the replica
    * next opens; else one that was never sent is refused with `error`, and
-   * one that was may have run. With no replica open to forget a refused
-   * one (`recorded` false) it is `kept` too: it goes again, and is refused again.
+   * one that was may have run. With `kept`, one that the object refused is
+   * kept too, since no replica has recorded that yet: told now, it would go
+   * out again should the browser close first.
    */
-  drop(error: WireError, kept: boolean, recorded = true): DroppedWrites<Caller> {
-    const ends = this.end(error, kept, recorded);
+  drop(error: WireError, kept: boolean): DroppedWrites<Caller> {
+    const ends = this.end(error, kept);
     const { forget, untold } = this.tell(ends);
     const unheard = new Set(kept ? untold.map(({ id }) => id) : []);
     const again = [...ends.filter(({ end }) => end.outcome === "kept"), ...ends.filter(({ write }) => unheard.has(write.id))];
@@ -296,10 +297,10 @@ export class LinkWrites<Caller> {
   }
 
   /** The first half of `drop`: nothing waits any more, and no tab has heard. */
-  end(error: WireError, kept = false, recorded = true): EndedWrite<Caller>[] {
+  end(error: WireError, kept = false): EndedWrite<Caller>[] {
     const ends = this.pending.all().map((write): EndedWrite<Caller> => {
       const word = this.pending.word(write.id);
-      if (word && (word.ok || !kept || recorded)) return { write, end: endOf(word) };
+      if (word && (word.ok || !kept)) return { write, end: endOf(word) };
       if (kept) return { write, end: { outcome: "kept" } };
       return { write, end: { outcome: write.sent === false ? "refused" : "unknown", error } };
     });
