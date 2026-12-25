@@ -5,6 +5,7 @@ import { cardsDefinition, plainDefinition } from "./definitions.mjs";
 import { kitDefinition, kitGuard } from "./kit-definition.mjs";
 
 export { Board, Ledger } from "../../examples/demo/worker";
+export { TeamObject } from "../../examples/excerpts/worker/existing-app";
 export { LiveObject } from "../live/worker.mjs";
 
 /** The Worker under test: the kit's Worker and object, with the notes example's definition and the test-only ones. */

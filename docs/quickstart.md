@@ -1,49 +1,72 @@
 # Quickstart
 
-From an empty folder to a synced table: a board of notes that lives in a
-Durable Object, with a SQLite replica in each browser that answers reads
-and takes writes at once, also offline. It uses the [kit](./kit.md), and
-the files are the [notes example](../examples/notes/notes.ts)'s own.
+A board of notes that lives in a Durable Object, with a SQLite replica in each browser that
+answers reads and takes writes at once, also offline. It uses the [kit](./kit.md), and
+its code is the [notes example](../examples/notes/notes.ts)'s own. To add Rowtide to an
+application that you have, read [this](./existing-app.md) instead.
 Rowtide is in beta; expect the API to change.
 
-You need Node 22 or newer and pnpm. Nothing here needs a Cloudflare account.
+You need Node 22.12 or newer. Nothing here needs a Cloudflare account.
 
-## 1. Install
+## 1. Make it and run it
 
 ```sh
-mkdir board && cd board
-pnpm init
-pnpm pkg set type=module
-pnpm add @rowtide/sync@next drizzle-orm react react-dom
-pnpm add -D vite wrangler typescript @cloudflare/workers-types @types/react @types/react-dom
-mkdir notes sign-in
-printf 'node_modules\ndist\n.wrangler\n' > .gitignore
+npx @rowtide/sync@next init board
+cd board
+npm install
+npm run dev
 ```
 
-The kit needs 0.3.0-beta.0 or newer. pnpm may warn that it ignored build
-scripts of some packages; this guide works without them.
+`init` needs 0.3.0-beta.2 or newer. It works with pnpm, Yarn and Bun too
+(`pnpm dlx @rowtide/sync@next init board`). npm and pnpm may say that they ignored the
+install scripts of some packages; this works without them.
 
-So that your editor and `pnpm tsc` check the files, put this in `tsconfig.json`:
+Open the address that it prints and sign in with a name. Then:
 
-```json
-{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "types": ["@cloudflare/workers-types"],
-    "jsx": "react-jsx",
-    "strict": true,
-    "skipLibCheck": true,
-    "noEmit": true
-  }
-}
+1. Add a note. It shows at once; `current, 0 waiting to send` says that the
+   server has it.
+2. Open a second tab. It shares the replica and the connection.
+3. Open the address in another browser, or a private window, and sign in
+   under another name. Each sees the other's notes, and only an author
+   removes one.
+4. Add a note with the word "spam". Your replica shows it, the server
+   refuses it, and it is undone. On your own machine that is too quick to
+   see; the message stays.
+5. Stop `npm run dev` and add a note. It shows and waits, also when you reload the page. Start
+   it again, and the note is sent within some ten seconds, or as soon as
+   you look at the tab again.
+
+The first word of the status line is where the replica stands. `connecting` and
+`retrying` mean that it looks for the server, `stalled` that the server answers
+but the connection doesn't open, so the page asks the server instead.
+[Recovery](./recovery.md#what-the-package-tells-you) has them all.
+
+A test does most of that with two people in a real browser
+([what it proves, and how](./testing.md)):
+
+```sh
+npx playwright install chromium
+npm test
 ```
 
-## 2. Describe the object
+## 2. What is in it
 
-`notes/notes.ts` is the whole model: a table, who sees it, and the methods.
+| File | What it is |
+| --- | --- |
+| `src/notes/notes.ts` | [The model](#3-the-model): what a board is, who sees it, and what they can do |
+| `src/notes/worker.ts` | [The server](#4-the-server): the Durable Object and the Worker |
+| `src/notes/sync.ts` | [The browser's worker](#5-the-browsers-worker), with SQLite and the connection |
+| `src/notes/page.tsx` | [The page](#6-the-page) |
+| `src/sign-in/` | A demo sign-in that believes any name. **Replace it before you deploy.** |
+| `wrangler.jsonc`, `vite.config.ts` | The object's binding, and how the page is built ([setup](./setup.md)) |
+| `service-worker.js`, `offline-page.ts` | Keep the page's own files on the device, so that it opens [without a network](./setup.md#open-the-page-without-a-network) |
+| `.dev.vars` | The secret that signs tokens, made for this copy. It stays out of git. |
+| `test/two-people.mjs` | The test |
+| `AGENTS.md` | The same table for a coding agent, and where to read more |
+
+## 3. The model
+
+`notes.ts` is all of it: a table, who sees it, and the methods.
 The Durable Object and the browser both load it, so a write runs the same
 code in each.
 
@@ -105,9 +128,9 @@ export const notes = defineObject({
 - A query ends in Drizzle's `.all()` or `.get()`, a write in `.run()`: SQLite
   answers at once, in the object and in the browser.
 
-## 3. The Worker
+## 4. The server
 
-`notes/worker.ts` is the Durable Object and the Worker in front of it:
+`worker.ts` is the Durable Object and the Worker in front of it:
 
 <!-- excerpt: examples/notes/worker.ts -->
 ```ts
@@ -128,6 +151,11 @@ export const NotesObject = syncObject(notes, {
 
 export default syncWorker<Env>({ notes: "NOTES" }, { verify, fetch: login });
 ```
+
+- `guard` has what must not be in the browser. A method's code is there too.
+- **Anyone signed in can open a board of any name,** and so make one. That suits a demo.
+  In an application of yours, give `syncWorker` an
+  [`allow`](./kit.md#the-worker) that says who may open what.
 
 `verify` turns a token into a caller. Signing in stays yours: here is one
 for a demo, `sign-in/server.ts`, that believes any name.
@@ -155,25 +183,30 @@ export async function login(request: Request, env: SignInEnv): Promise<Response>
 }
 ```
 
-`notes/wrangler.jsonc` binds them:
+`wrangler.jsonc` binds the object, and says that the Worker answers `/api` and `/live`
+itself:
 
+<!-- excerpt: starter/wrangler.jsonc -->
 ```jsonc
 {
-  "name": "board",
-  "main": "worker.ts",
+  "name": "rowtide-starter",
+  "main": "src/notes/worker.ts",
   "compatibility_date": "2026-10-01",
   // The built page (vite build). The Worker answers /api and /live itself.
   "assets": { "directory": "./dist", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/live/*"] },
   "durable_objects": { "bindings": [{ "name": "NOTES", "class_name": "NotesObject" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["NotesObject"] }],
-  // For local runs only: before you deploy, `wrangler secret put TOKEN_SECRET`.
-  "vars": { "TOKEN_SECRET": "local-demo-secret" }
+  // Signs the sync tokens. Here it is in .dev.vars; where you deploy, `wrangler secret put TOKEN_SECRET`. Never in "vars".
+  "secrets": { "required": ["TOKEN_SECRET"] }
 }
 ```
 
-## 4. The browser's worker
+**`TOKEN_SECRET` signs the tokens: who has it can be anyone.** So it is never in this file.
+Before you deploy, give the Worker one of its own ([how](./setup.md#the-tokens-secret)).
 
-`notes/sync.ts` runs beside the page, twice: as a shared worker that keeps
+## 5. The browser's worker
+
+`sync.ts` runs beside the page, twice: as a shared worker that keeps
 one connection for all tabs, and as a worker with SQLite and the replicas.
 
 <!-- excerpt: examples/notes/sync.ts -->
@@ -183,9 +216,9 @@ import { serveSync } from "@rowtide/sync/drizzle/browser";
 serveSync({ notes: () => import("./notes").then((module) => module.notes) });
 ```
 
-## 5. The page
+## 6. The page
 
-`notes/page.tsx`. `createClient` gives hooks typed from the methods you
+`createClient` gives hooks typed from the methods you
 described: `write("add", { id })` without a `body` doesn't compile.
 
 <!-- excerpt: examples/notes/page.tsx -->
@@ -248,151 +281,14 @@ createRoot(document.getElementById("root")!).render(
 );
 ```
 
-The page's half of the demo sign-in is `sign-in/page.tsx`:
-
-<!-- excerpt: examples/sign-in/page.tsx -->
-```tsx
-import { useState, type FormEvent, type ReactNode } from "react";
-
-/** The page's half of the examples' sign-in (server.ts): this browser remembers a name, and asks for tokens under it. */
-
-const person = (): string | null => localStorage.getItem("person");
-
-export async function getToken(): Promise<string | null> {
-  const name = person();
-  if (!name) return null;
-  const response = await fetch("/api/login", { method: "POST", body: name });
-  if (response.ok) return response.text();
-  throw new Error(`Signing in answered ${response.status}`);
-}
-
-type Props = {
-  title: string;
-  Sync(props: { person: string | null; children?: ReactNode }): ReactNode;
-  /** Takes the person's rows off the device; false when they would rather stay. */
-  signOut(options: { confirm(waiting: number): boolean }): Promise<boolean>;
-  children: ReactNode | ((person: string) => ReactNode);
-};
-
-/** The page around an example: a form for a name, then the example for that person. */
-export function SignedIn({ title, Sync, signOut, children }: Props) {
-  const [name, setName] = useState(person);
-  const [problem, setProblem] = useState("");
-  const enter = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const user = String(new FormData(event.currentTarget).get("user")).trim().toLowerCase();
-    localStorage.setItem("person", user);
-    try {
-      await getToken();
-      setName(user);
-    } catch {
-      localStorage.removeItem("person");
-      setProblem("Use 2 to 31 letters, digits or dashes, starting with a letter.");
-    }
-  };
-  const leave = async () => {
-    if (!(await signOut({ confirm: (waiting) => window.confirm(`${waiting === 1 ? "1 change isn't" : `${waiting} changes aren't`} saved on the server yet. Sign out and lose them?`) }))) return;
-    localStorage.removeItem("person");
-    setName(null);
-  };
-  return (
-    <main>
-      <header>
-        <h1>{title}</h1>
-        {name ? (
-          <p className="who">
-            Signed in as <strong data-testid="person">{name}</strong>{" "}
-            <button type="button" className="quiet" data-testid="sign-out" onClick={() => void leave()}>
-              Sign out
-            </button>
-          </p>
-        ) : null}
-      </header>
-      {name ? null : (
-        <form className="card" onSubmit={(event) => void enter(event)}>
-          <label htmlFor="user">Your name</label>
-          <p className="hint">A demo sign-in: any name of 2 letters or more works, and each is its own person.</p>
-          <div className="row">
-            <input id="user" name="user" data-testid="user" autoComplete="off" autoFocus />
-            <button type="submit" data-testid="sign-in">
-              Sign in
-            </button>
-          </div>
-          <p role="alert">{problem}</p>
-        </form>
-      )}
-      <Sync person={name}>{name === null ? null : typeof children === "function" ? children(name) : children}</Sync>
-    </main>
-  );
-}
-```
-
-`notes/index.html` loads the page:
-
-```html
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Notes</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="./page.tsx"></script>
-  </body>
-</html>
-```
-
-And `notes/vite.config.ts` builds it:
-
-<!-- excerpt: examples/notes/vite.config.ts -->
-```ts
-import { defineConfig } from "vite";
-
-export default defineConfig({
-  build: { outDir: "dist", emptyOutDir: true, target: "es2022", sourcemap: true },
-  // The two workers are ES modules, each its own file.
-  worker: { format: "es" },
-  // The engine's WASM is loaded by the SQLite worker at run time.
-  optimizeDeps: { exclude: ["@sqlite.org/sqlite-wasm"] },
-});
-```
-
-## 6. Run it
-
-```sh
-pnpm vite build notes
-pnpm wrangler dev --config notes/wrangler.jsonc
-```
-
-Open the address `wrangler dev` prints and sign in with a name. Then:
-
-1. Add a note. It shows at once; `current, 0 waiting to send` says that the
-   server has it.
-2. Open a second tab. It shares the replica and the connection.
-3. Open the address in another browser, or a private window, and sign in
-   under another name. Each sees the other's notes, and only an author
-   removes one.
-4. Add a note with the word "spam". Your replica shows it, the server
-   refuses it, and it is undone. On your own machine that is too quick to
-   see; the message stays.
-5. Stop `wrangler dev` and add a note. It shows and waits. Start
-   `wrangler dev` again, and it is sent within some ten seconds, or as soon as
-   you look at the tab again. Keep the tab open meanwhile: the page itself
-   comes from the server, and only a service worker of yours can open it
-   without one.
-
-The first word of the status line is where the replica stands. `connecting` and
-`retrying` mean that it looks for the server, `stalled` that the server answers
-but the connection doesn't open, so the page asks the server instead.
-[Recovery](./recovery.md#what-the-package-tells-you) has them all.
+`getToken` and the form for a name are in
+[sign-in/page.tsx](../examples/sign-in/page.tsx), the page's half of the demo sign-in.
 
 ## 7. Change the model
 
-After a change, run `vite build` again and reload the open tabs. A change of a
-table needs a migration too. To pin notes, all in
-`notes/notes.ts`, add the column to the table:
+After a change, run `npm run build`, also while `npm run dev` runs, and reload the open
+tabs. A change of a table needs a migration too. To pin notes, all in
+`notes.ts`, add the column to the table:
 
 <!-- excerpt: examples/excerpts/worker/quickstart.ts#column -->
 ```ts
@@ -417,7 +313,7 @@ pin: mutation({
 }),
 ```
 
-In `notes/page.tsx`, a button beside Remove calls it:
+In `page.tsx`, a button beside Remove calls it:
 
 <!-- excerpt: none, one line for the page above -->
 ```tsx
@@ -433,6 +329,7 @@ when it loads the new page, and what waited in it is still sent.
 ## Where to go next
 
 - [The kit](./kit.md): each part, and how to use one without the others.
+- [Test your application](./testing.md): two people, really offline, and what each received.
 - [Auth and visibility](./auth-and-visibility.md): roles, columns and rules
   that depend on other tables. The
   [workspace example](../examples/workspace/workspace.ts) has all three.

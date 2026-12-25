@@ -13,7 +13,7 @@ export const EDITOR = "editor1";
 export const READER = "reader1";
 export const OTHER = "reader2";
 
-const BINDINGS = { cards: "CARDS", notes: "NOTES", plain: "PLAIN", simulated: "SIMULATED", kit: "KIT" };
+const BINDINGS = { cards: "CARDS", notes: "NOTES", plain: "PLAIN", simulated: "SIMULATED", kit: "KIT", team: "TEAM" };
 
 /** An object stub by kind and name. */
 export const objectOf = (name, kind = "cards") => {

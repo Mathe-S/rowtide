@@ -9,9 +9,9 @@
     "build:shelf": "vite build shelf",
     "build:demo": "vite build demo",
     "build": "pnpm build:notes && pnpm build:workspace && pnpm build:shelf && pnpm build:demo",
-    "dev:notes": "pnpm build:notes && wrangler dev --config notes/wrangler.jsonc --port 8801",
-    "dev:workspace": "pnpm build:workspace && wrangler dev --config workspace/wrangler.jsonc --port 8802",
-    "dev:shelf": "pnpm build:shelf && wrangler dev --config shelf/wrangler.jsonc --port 8804",
+    "dev:notes": "pnpm build:notes && wrangler dev --config notes/wrangler.jsonc --port 8801 --var TOKEN_SECRET:local-demo-secret",
+    "dev:workspace": "pnpm build:workspace && wrangler dev --config workspace/wrangler.jsonc --port 8802 --var TOKEN_SECRET:local-demo-secret",
+    "dev:shelf": "pnpm build:shelf && wrangler dev --config shelf/wrangler.jsonc --port 8804 --var TOKEN_SECRET:local-demo-secret",
     "dev:demo": "pnpm build:demo && wrangler dev --config demo/wrangler.jsonc --port 8803 --var TOKEN_SECRET:local-demo-secret",
     "deploy:demo": "pnpm build:demo && wrangler deploy --config demo/wrangler.jsonc --domain demo.rowtide.dev",
     "verify": "node verify/run.mjs"

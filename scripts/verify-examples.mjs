@@ -14,7 +14,10 @@ import { fileURLToPath } from "node:url";
  * 3. Type-checks and builds the examples.
  * 4. Searches the tarball and the built pages, workers and source maps for
  *    anything `ROWTIDE_FORBIDDEN` names.
- * 5. Runs the examples against local Durable Objects in a real browser:
+ * 5. Makes an application with `rowtide init` from the tarball, installs it
+ *    with npm as its reader would, type-checks and builds it, and runs its
+ *    own test in Chromium.
+ * 6. Runs the examples against local Durable Objects in a real browser:
  *    Chromium, or the engines `--browser` names (`webkit`, `firefox`, a
  *    comma-separated list, or `all`; `ROWTIDE_BROWSER` does the same).
  *
@@ -26,6 +29,8 @@ const keep = process.argv.includes("--keep");
 const browserFlag = process.argv.findIndex((arg) => arg === "--browser" || arg.startsWith("--browser="));
 const browsers = browserFlag === -1 ? null : process.argv[browserFlag].includes("=") ? process.argv[browserFlag].split("=")[1] : process.argv[browserFlag + 1];
 const out = mkdtempSync(path.join(tmpdir(), "rowtide-examples-"));
+// Apart from the examples, or it would find in their node_modules what its own package.json forgot.
+const made = mkdtempSync(path.join(tmpdir(), "rowtide-init-"));
 const run = (command, args, cwd, quiet = true) =>
   execFileSync(command, args, { cwd, stdio: quiet ? ["ignore", "pipe", "inherit"] : "inherit", env: { ...process.env, CI: "1" } });
 const step = (label) => console.log(`\n${label}`);
@@ -124,6 +129,15 @@ try {
     for (const leak of leaks.slice(0, 20)) console.log(`  ✗ ${leak}`);
   } else console.log("  ✓ none in the tarball, the built pages, the workers or their source maps");
 
+  step("Make a new application with rowtide init");
+  const app = path.join(made, "board");
+  run("node", [path.join(out, "node_modules/@rowtide/sync/bin/rowtide.mjs"), "init", app, "--package", `file:${path.join(out, tarball)}`], made);
+  run("npm", ["install", "--no-audit", "--no-fund", "--loglevel", "error"], app);
+  run("npm", ["run", "typecheck"], app);
+  run("npm", ["run", "build"], app);
+  console.log(`  ${files(app).filter((file) => !/^(node_modules|dist)\//.test(file)).length} files, installed, type-checked and built`);
+  if (!process.argv.includes("--no-browser")) run("npm", ["test"], app, false);
+
   if (!process.argv.includes("--no-browser")) {
     step("Run the examples in a browser against local Durable Objects");
     try {
@@ -136,8 +150,8 @@ try {
   ok = false;
   console.error(error instanceof Error ? error.message : error);
 } finally {
-  if (keep) console.log(`\nKept ${out}`);
-  else rmSync(out, { recursive: true, force: true });
+  if (keep) console.log(`\nKept ${out} and ${made}`);
+  else for (const dir of [out, made]) rmSync(dir, { recursive: true, force: true });
 }
 console.log(ok ? "\nExamples verified." : "\nExamples failed.");
 process.exit(ok ? 0 : 1);

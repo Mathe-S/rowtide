@@ -1,12 +1,11 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** What the two examples' checks share: a local Worker, a proxy that can cut one person off, and a list of results. */
+/** What the examples' checks share: a local Worker, each person's browser, and a list of results. */
 
 export const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -50,7 +49,7 @@ export function profiles(type) {
 /** Starts `wrangler dev` for an example on fresh storage; resolves once it answers. */
 export async function startWorker(example, port, vars = {}) {
   const storage = mkdtempSync(path.join(tmpdir(), `rowtide-${example}-`));
-  const child = spawn("pnpm", ["exec", "wrangler", "dev", "--config", `${example}/wrangler.jsonc`, "--port", String(port), "--persist-to", storage, ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`])], {
+  const child = spawn("pnpm", ["exec", "wrangler", "dev", "--config", `${example}/wrangler.jsonc`, "--port", String(port), "--persist-to", storage, ...Object.entries({ TOKEN_SECRET: "local-demo-secret", ...vars }).flatMap(([name, value]) => ["--var", `${name}:${value}`])], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
@@ -76,60 +75,6 @@ export async function startWorker(example, port, vars = {}) {
       await new Promise((resolve) => child.once("exit", resolve));
       rmSync(storage, { recursive: true, force: true });
     },
-  };
-}
-
-/**
- * A proxy in front of the Worker for one person. `cut()` drops their sync
- * traffic (`/live/…`: the socket, snapshots and catch-up) and keeps the
- * page's files loading, so a reload still works; `restore()` lets it back.
- */
-export async function startProxy(targetPort, port) {
-  let blocked = false;
-  const sockets = new Set();
-  const live = (url) => (url ?? "").startsWith("/live/");
-  const server = http.createServer((request, response) => {
-    if (blocked && live(request.url)) return void request.socket.destroy();
-    const upstream = http.request({ host: "127.0.0.1", port: targetPort, path: request.url, method: request.method, headers: request.headers }, (answer) => {
-      response.writeHead(answer.statusCode ?? 502, answer.headers);
-      answer.pipe(response);
-    });
-    upstream.on("error", () => response.destroy());
-    request.pipe(upstream);
-  });
-  server.on("upgrade", (request, socket, head) => {
-    if (blocked) return void socket.destroy();
-    const upstream = net.connect(targetPort, "127.0.0.1", () => {
-      const headers = Object.entries(request.headers).map(([name, value]) => `${name}: ${Array.isArray(value) ? value.join(", ") : value}`);
-      upstream.write(`${request.method} ${request.url} HTTP/1.1\r\n${headers.join("\r\n")}\r\n\r\n`);
-      if (head.length) upstream.write(head);
-      socket.pipe(upstream);
-      upstream.pipe(socket);
-    });
-    const pair = { socket, upstream };
-    sockets.add(pair);
-    const end = () => {
-      sockets.delete(pair);
-      socket.destroy();
-      upstream.destroy();
-    };
-    socket.on("close", end).on("error", end);
-    upstream.on("close", end).on("error", end);
-  });
-  await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
-  return {
-    origin: `http://127.0.0.1:${port}`,
-    cut() {
-      blocked = true;
-      for (const { socket, upstream } of sockets) {
-        socket.destroy();
-        upstream.destroy();
-      }
-    },
-    restore() {
-      blocked = false;
-    },
-    stop: () => new Promise((resolve) => server.close(resolve)),
   };
 }
 

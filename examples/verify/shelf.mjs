@@ -1,4 +1,5 @@
-import { current, expect, results, signIn, startProxy, startWorker, status, until, wake } from "./harness.mjs";
+import { connectionTo } from "@rowtide/sync/testing";
+import { current, expect, results, signIn, startWorker, status, until, wake } from "./harness.mjs";
 
 /**
  * The shelf example in a real browser: a Vue page that reads its replica
@@ -27,10 +28,10 @@ async function addThing(page, name, where) {
 }
 const more = (page, name) => page.getByLabel(`One more: ${name}`).click();
 
-export async function verifyShelf(browser, port, proxyPort) {
+export async function verifyShelf(browser, port) {
   const { check, done } = results("shelf");
   const worker = await startWorker("shelf", port);
-  const proxy = await startProxy(port, proxyPort);
+  const connection = await connectionTo(worker.origin);
   const [adaContext, boContext] = [await browser.newContext(), await browser.newContext()];
   const problems = [];
   try {
@@ -38,7 +39,7 @@ export async function verifyShelf(browser, port, proxyPort) {
     for (const page of [ada, bo]) page.on("pageerror", (error) => problems.push(error.message));
 
     await check("a live query joins and sorts what two people write", async () => {
-      await signIn(ada, proxy.origin, "ada");
+      await signIn(ada, connection.origin, "ada");
       await current(ada);
       await addPlace(ada, "Attic");
       await addPlace(ada, "Cellar");
@@ -73,29 +74,29 @@ export async function verifyShelf(browser, port, proxyPort) {
     });
 
     await check("offline, a place goes with its things, and everyone hears of it afterwards", async () => {
-      proxy.cut();
+      connection.cut("sync");
       await place(ada, "Attic").getByRole("button").click();
       await reads(ada, ["Jam, Cellar: 5", "Ladder, Cellar: 1"], "the attic's things stayed");
       expect((await status(ada)).waiting === 1, "the write doesn't wait");
       expect((await list(bo)).length === 4, "Bo heard of it");
-      proxy.restore();
+      connection.restore();
       await wake(ada);
       await reads(bo, ["Jam, Cellar: 5", "Ladder, Cellar: 1"], "Bo never heard of it");
       await until(async () => (await status(ada)).waiting === 0, "the write never settled");
     });
 
     await check("a reload with the server cut off shows the saved shelf", async () => {
-      proxy.cut();
+      connection.cut("sync");
       await ada.reload();
       await reads(ada, ["Jam, Cellar: 5", "Ladder, Cellar: 1"], "the saved replica wasn't shown");
-      proxy.restore();
+      connection.restore();
     });
 
     await check("no page raised an error", async () => expect(problems.length === 0, problems.join("; ")));
   } finally {
     await adaContext.close();
     await boContext.close();
-    await proxy.stop();
+    await connection.close();
     await worker.stop();
   }
   return done();

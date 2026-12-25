@@ -38,6 +38,10 @@ it.each([
   ["browser/index.ts", 'import { createTransaction } from "@tanstack/db"'],
   // The panel brings nothing of the engine into its own file.
   ["inspector/index.ts", 'import { watchReplica } from "../browser/index.js"'],
+  // It runs in Node, beside a test, and brings nothing of the engine or of a test runner.
+  ["testing/index.ts", 'import { SOCKET_PROTOCOL } from "../core/index.js"'],
+  ["testing/index.ts", 'import { chromium } from "playwright"'],
+  ["testing/index.ts", 'import fs from "node:fs"'],
 ])("rejects %s containing %s", (file, source) => {
   expect(() => checkImports(file, source)).toThrow("cannot import");
 });
@@ -53,5 +57,6 @@ it("allows imports within a layer and through the public entry of a dependency",
   checkImports("drizzle/cloudflare/sync-object.ts", 'import "cloudflare:workers"; import "../../cloudflare/index.js"; import "drizzle-orm/durable-sqlite"');
   checkImports("tanstack-db/index.ts", 'import "@tanstack/db"; import { scopeKey } from "../core/index.js"');
   checkImports("inspector/index.ts", 'import type { DeviceSync } from "../browser/index.js"; import "./dom.js"');
+  checkImports("testing/index.ts", 'import http from "node:http"; import net from "node:net"');
   checkImports("drizzle/react/client.ts", 'import "react"; import "../../react/index.js"; import("../browser/index.js")');
 });

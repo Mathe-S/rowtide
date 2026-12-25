@@ -18,9 +18,9 @@ A field may be added to an answer, and an optional one to an argument, at any
 time. The messages between a device and an object, and the files on a device,
 follow [rules of their own](protocol.md#changing-any-of-this).
 
-Two entries are outside the promise until they have been used more:
+Three entries are outside the promise until they have been used more:
 `@rowtide/sync/tanstack-db`, since TanStack DB is a release candidate, and
-`@rowtide/sync/inspector`, a tool for development.
+`@rowtide/sync/inspector` and `@rowtide/sync/testing`, tools for development.
 
 ## `@rowtide/sync/core`
 
@@ -197,3 +197,10 @@ The inspector's panel.
 
 **May change:**
 `Inspector`, `InspectorOptions`, `openInspector`.
+
+## `@rowtide/sync/testing`
+
+For [an application's browser tests](./testing.md), in Node.
+
+**May change:**
+`connectionTo`, `TestConnection`.

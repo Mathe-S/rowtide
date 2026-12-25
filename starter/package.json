@@ -1,0 +1,27 @@
+{
+  "name": "rowtide-starter",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "dev": "vite build && wrangler dev",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vite build && node test/two-people.mjs"
+  },
+  "dependencies": {
+    "@rowtide/sync": "next",
+    "drizzle-orm": "0.45.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261110.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "playwright": "1.64.1",
+    "typescript": "5.9.3",
+    "vite": "8.3.7",
+    "wrangler": "4.160.0"
+  }
+}

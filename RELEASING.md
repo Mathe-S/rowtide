@@ -6,8 +6,8 @@ was reviewed and what the registry serves.
 
 ## Before
 
-1. Set the version in `package.json` and add its entry to
-   [CHANGELOG.md](CHANGELOG.md). Merge to `main` and wait for CI.
+1. Set the version in `package.json`, and in [CHANGELOG.md](CHANGELOG.md) make its
+   `## Unreleased` the entry of this version. Merge to `main` and wait for CI.
    In the same commit, set the version and the SQLite version in the
    install and clone lines of [README.md](README.md),
    [docs/quickstart.md](docs/quickstart.md) and the

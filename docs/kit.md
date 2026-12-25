@@ -21,7 +21,7 @@ what each part does, and how to use one without the others.
 ## When to use it
 
 Use the kit when you start with Rowtide and can use Drizzle. Use the
-[low-level entries](../README.md#the-low-level-entries) when one of these holds:
+[low-level entries](./low-level.md) when one of these holds:
 
 - Your tables are described with another library.
 - You have a Durable Object with sockets, transactions or an alarm of its own
@@ -98,6 +98,9 @@ addMember: mutation({
 }),
 ```
 
+When your own database knows the roles, copy them into the object from your Worker
+([how](./existing-app.md#4-the-object-and-who-gets-in)).
+
 In a method for `anyone`, `role` may be null, and TypeScript says so. In every
 other method it is one of `roles`. Having a role is all that the kit checks:
 what a role may do, the method decides.
@@ -147,7 +150,8 @@ addTask: mutation({
 ```
 
 - `text(max, pattern?)` takes 1 to `max` characters (2,000 when left out). Empty
-  text is refused.
+  text is refused: to clear a field, take `optional(text(max))` and leave it out. It
+  doesn't trim, and a pattern matches any part of the text unless it has `^` and `$`.
 - `integer(min?, max?)` takes whole numbers, `flag` true or false, and
   `oneOf(…)` one of the texts given.
 - `optional(…)` lets an argument be left out. Null counts as left out.
@@ -365,6 +369,27 @@ the replica that it may have from before. So answer false only when you know, an
 when you can't tell. It isn't asked again while a page is open: change the role in the
 object for that.
 
+### A call of your own
+
+The page's hooks call the server for you. A script, a test or another server can too:
+
+```http
+POST /live/<kind>/<name>/call
+Authorization: Bearer <token>
+
+{ "method": "add", "args": { "id": "…", "body": "Milk" }, "mutationId": "…" }
+```
+
+- `args` is left out for a method that takes none.
+- `mutationId` is yours, up to 200 characters. Send the same one when you try a write
+  again, and it runs once. **Without it each try is a new write.** A field with another
+  name is ignored, so a misspelt one goes unnoticed.
+- The answer is a 200 with `{ "ok": true, "value": …, "version": … }`, or another status
+  with `{ "error": { "code": "forbidden", … } }`: 401 without a valid token, 403 without
+  the right, 400 for arguments that don't fit. A refused write has `"ran": false` when it
+  surely didn't run.
+- Your own Worker needs none of this: it can [write over RPC](#write-from-the-server).
+
 ## Tokens
 
 `verify(token, env)` gets a token and answers the caller,
@@ -392,7 +417,9 @@ export async function token(request: Request, env: Env): Promise<Response> {
 
 The secret needs at least 16 characters. A token lasts ten minutes unless you
 pass `{ seconds }`, and the page gets another before it runs out.
-**`issue` signs any ID it is given**, so find out who is asking first.
+**`issue` signs any ID it is given**, so find out who is asking first. One `userId` has
+one role in an object: if your sessions have the role, put it
+[in the ID](./existing-app.md#when-the-role-is-in-the-session), which may be any text.
 
 The page's half is `getToken`:
 
@@ -602,7 +629,8 @@ A write belongs to the person who made it. If they sign out, or someone else sig
 also in another tab, before it went out, it isn't sent and ends with
 `unauthenticated`. If it may have gone out, it ends as above.
 
-`onShown`, in the call's options, runs when the write shows: clear the form there.
+`onShown`, in the call's options, runs when the write shows: clear the form there, as
+in `write("add", { id, body }, { onShown: () => setText("") })`.
 Writes refused on a later visit are in `useLateOutcomes(replica.handle)`
 ([late outcomes](./writes.md#late-outcomes)). Only a replica in memory needs a
 warning when the page closes:

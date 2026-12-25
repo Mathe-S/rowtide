@@ -2,7 +2,7 @@
 
 How to wire Rowtide into React, Vite, Cloudflare Workers and the browser's
 storage. The [Quickstart](./quickstart.md) builds an example up step by step,
-and the [README](../README.md) describes what each entry exports.
+and [the low-level entries](./low-level.md) are described on a page of their own.
 
 **With [the kit](./kit.md)** you need the sections on [Vite](#vite) and, of
 [Cloudflare Workers](#cloudflare-workers), the configuration. The kit does the
@@ -84,7 +84,7 @@ useLeaveWarning(state !== null && state.pendingWrites > 0 && !state.saved && sta
 
 ## Vite
 
-Both examples use the same config
+The examples use the same config
 ([`notes/vite.config.ts`](../examples/notes/vite.config.ts)):
 
 <!-- excerpt: examples/notes/vite.config.ts#setup-vite -->
@@ -117,6 +117,39 @@ export default defineConfig({
 - The built `dist/` holds the page, and `dist/assets/` a `sync-*.js` and a
   `sqlite3-*.wasm`, among others.
 
+## Open the page without a network
+
+Rowtide keeps the rows and the waiting writes on the device. The page's own files come
+from your server: without a network an open page goes on, but a new tab or a reload shows
+the browser's error. A service worker mends that. An application made with `rowtide init`
+has one. To any other with Vite, copy two files from `node_modules/@rowtide/sync/starter/`:
+
+- `service-worker.js`, the service worker. The page comes from the server whenever it
+  answers within four seconds, so a deploy is there at once. The built files come from the
+  device.
+- `offline-page.ts`, a Vite plugin that writes it to `/sw.js` with the list of this
+  build's files: `plugins: [offlinePage()]`.
+
+Then register it, in your `index.html` or your page's first file:
+
+<!-- excerpt: none, a line of starter/index.html -->
+```ts
+if (import.meta.env.PROD) navigator.serviceWorker?.register("/sw.js");
+```
+
+- It is for a page that is the same for everyone, as a single-page application's is.
+  A page that your server writes for one person must not be kept like this.
+- It never touches `/live/…`, nor any other request that isn't a page or a built file.
+- After a deploy it keeps the build before too: a page of it that is still open may load a
+  part of itself only now.
+- It takes a built file from the device without asking, so built files need a hash in their
+  names, as Vite gives them.
+- Cloudflare answers a file that isn't there with your page and status 200. The service
+  worker looks at what it was sent, so a deploy caught halfway isn't kept.
+
+`getToken` fails without a network, which is right: it throws, and the replica goes on
+with the person it knew ([for how long](./writes.md#offline-past-the-token)).
+
 ## Cloudflare Workers
 
 The examples serve the built page as static assets and let the Worker answer
@@ -136,6 +169,35 @@ the objects' routes, all under `/live`, and the demo sign-in's `/api/login`
 - **SQLite storage.** Rowtide's server side reads and writes through
   `ctx.storage.sql` and `transactionSync`, so each object class must be a
   SQLite-backed Durable Object (`new_sqlite_classes`).
+
+### The tokens' secret
+
+`signedTokens` needs a secret, and **who knows it can sign in as anyone**. A value under
+`vars` in `wrangler.jsonc` is in your repository, and is deployed as it is. So name it as a
+secret there, without its value, and Wrangler says when it is missing:
+
+```jsonc
+"secrets": { "required": ["TOKEN_SECRET"] }
+```
+
+On your machine it comes from `.dev.vars` beside `wrangler.jsonc`, which belongs in
+`.gitignore`:
+
+```sh
+echo "TOKEN_SECRET=$(openssl rand -hex 32)" >> .dev.vars
+```
+
+Where you deploy, make another one, and don't show it to anyone, your coding agent
+included:
+
+```sh
+openssl rand -hex 32 | npx wrangler secret put TOKEN_SECRET
+```
+
+A Worker without it refuses to make or check a token. With a new one, pages ask for
+new tokens by themselves.
+
+### Without the kit
 
 The kit's [object](./kit.md#the-durable-object) and [Worker](./kit.md#the-worker)
 do what follows. In an object of your own, do it yourself:
