@@ -220,6 +220,57 @@ describe("a write of the older build whose tab closed as the versions changed", 
 });
 
 describe("a write that waits as the versions change", () => {
+  it("goes out when a newer tab made it as it closed, though nothing needed the older version's socket when that dropped", async () => {
+    const { older, newer } = await scene();
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${newer.id}`);
+    older.close();
+    f.drop()();
+    await until(() => expect(f.server.openSockets(f.board)).toEqual([]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    post(newer, "last");
+    // The object is still of the older version, and says so once it is asked.
+    await until(() => expect(f.board.ran).toEqual(["w1"]));
+    expect(f.muts().map(({ args }) => args.body)).toEqual(["last"]);
+  });
+
+  it("doesn't keep the newer tabs waiting when the socket had dropped before the older one's replica had run it", async () => {
+    const older = f.tab();
+    const given = f.holder();
+    const handlers = given.handlers();
+    let runs;
+    const gate = new Promise((resolve) => (runs = resolve));
+    let begun = false;
+    given.handlers = () => ({
+      ...handlers,
+      write: async (args) => {
+        begun = true;
+        await gate;
+        return handlers.write(args);
+      },
+    });
+    f.hold(older, given);
+    older.open();
+    await f.current(older);
+    post(older, "last");
+    // Its page goes on with another object, so nothing needs this one's socket as the deploy ends it.
+    older.close();
+    await until(() => expect(begun).toBe(true));
+    deploy(OTHER_SCHEMA);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    runs();
+    await until(() => expect(older.messages.find((message) => message.t === "answer" && message.id === 900)?.value).toMatchObject({ local: true }));
+    const newer = f.tab();
+    newer.open(nextSpec);
+    // The older version's link learns that the object left it, and the newer one's takes its place.
+    await until(() => expect(f.syncs().at(-1)?.schema).toBe(OTHER_SCHEMA));
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${older.id}`);
+    f.disk.files.release();
+    f.hold(newer, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
+    await until(() => expect(newer.status(nextSpec)?.phase).toBe("current"), 8_000);
+    await until(() => expect(f.board.ran).toEqual(["w1"]));
+    expect(f.muts().map(({ args }) => args.body)).toEqual(["last (moved)"]);
+  });
+
   it("isn't sent again when its refusal was still unread, and the newer tabs hear so", async () => {
     const { older, newer, letGo, holdNext } = await scene();
     newer.close(nextSpec);

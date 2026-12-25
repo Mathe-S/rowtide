@@ -69,6 +69,10 @@ such change is listed here with what to do about it.
   the newer version before it was deployed. The newer tabs now take them over.
 - **A write sent again before its tab had a token wasn't shown** until the server confirmed
   it: the replica ran it as no one, and now as the person it was made by.
+- **A write made just before its object was closed could wait until a page opened that
+  object again,** when the connection dropped before the hub had taken the write up and no
+  other tab had the object open. Tabs of another schema version that opened it meanwhile
+  stayed on `waiting` for good. The hub now connects again for such a write, and sends it.
 
 ## 0.3.0-beta.1
 
