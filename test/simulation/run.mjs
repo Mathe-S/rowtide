@@ -296,7 +296,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           // An object of this build, asked in time, always knows.
           if ([write.heard, write.late].some((told) => told?.outcome === "unknown") && device.build === "now" && !write.undone && !noAccess.get(object).has(device.person) && !mayNotSay)
             return ["told", `${write.method} ${write.id} may have run, its person heard, and the object was there to ask`];
-          if (write.cancelled && object.everRan.has(write.id) && !write.unmarked) return ["told", `${write.method} ${write.id} was taken back, and ran`];
+          if (write.cancelled && object.everRan.has(write.id) && !write.unmarked && !write.resent) return ["told", `${write.method} ${write.id} was taken back, and ran`];
         }
         // A write that failed to run again for the disk's sake shows at the next rebase.
         for (const place of device.places) {
