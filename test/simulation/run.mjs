@@ -270,11 +270,13 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     // It also calls one `expired` without asking whether it had run, and one refused that its next page sends again.
     const lost = (device, write) =>
       ("ok" in (write.heard ?? {}) && ["forbidden", "unavailable"].includes(write.heard?.error?.code)) || (device.wasBefore && write.late?.outcome === "expired") || (write.unrecorded && write.heard.outcome === "refused") || write.unmarked;
+    /** The object ran the build before for a while. */
+    const olderObject = setup.build === "before" || steps.some((step) => step.do === "deploy");
     /** As access ended the object was asked, whatever the replica had saved. */
-    const asked = (device, told) => device.build === "now" && !device.wasBefore && told.outcome === "refused" && told.error?.code === "forbidden" && !mayNotSay;
+    const asked = (device, told) => device.build === "now" && !device.wasBefore && told.outcome === "refused" && told.error?.code === "forbidden" && !olderObject;
     /** Who had no access to an object at some time. */
     const noAccess = new Map(objects.map((each) => [each, new Set()]));
-    const mayNotSay = setup.build === "before" || setup.faults.includes("days") || steps.some((step) => step.do === "deploy");
+    const mayNotSay = olderObject || setup.faults.includes("days");
     const compared = new Map();
     const problem = () => {
       for (const each of objects) if (each.problems.length) return each.problems[0];

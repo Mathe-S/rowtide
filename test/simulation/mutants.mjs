@@ -352,6 +352,14 @@ export const MUTANTS = [
     seed: 1706,
   },
   {
+    name: "a write goes out while the replica that would save that is opening",
+    file: "src/browser/object-link.ts",
+    from: ": this.#enqueue(() => this.#withReplica(mark));",
+    to: ": Promise.resolve();",
+    caught: ["told"],
+    seed: 8649301154,
+  },
+  {
     name: "a write is left to the tab that closed on it",
     file: "src/browser/object-link.ts",
     from: "if (answer.local || tab === null || this.#host.hasTab(tab)) return answer;",
@@ -1012,8 +1020,8 @@ export const MUTANTS = [
   {
     name: "a write is told as refused before the replica that could send it is gone",
     file: "src/browser/object-link.ts",
-    from: "const gone = await this.#wiped();",
-    to: "this.#tellEnds(this.#ends.splice(0), true);\n    const gone = await this.#wiped();",
+    from: "const gone = await this.#inTime(this.#host.wipeReplica(this.spec));",
+    to: "this.#tellEnds(this.#ends.splice(0), true);\n    const gone = await this.#inTime(this.#host.wipeReplica(this.spec));",
     caught: ["told"],
     // Too rare for a seed: the browser closes in between, and the person gets access again.
     plan: {

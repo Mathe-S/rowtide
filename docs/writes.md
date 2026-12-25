@@ -418,6 +418,8 @@ A schema change does keep them
   server has answered it, and with the schema version of this page's code, the
   link sends every waiting write again under its first ID, in order, before
   any newer write. A server of another schema gets none of them.
+- A write that the replica has as never sent goes out once the replica has saved
+  that it does. While a replica opens, that waits too, for five seconds at most.
 - The server sends a commit's deltas before the writer's `mutResult`, as
   long as the host calls `afterCommit` before it answers. The replica then
   sees a write's rows before its answer.

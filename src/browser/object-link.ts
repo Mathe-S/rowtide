@@ -1076,13 +1076,16 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     const replica = this.#replica;
     // With no holder they go out all the same, and the next one is told when it lists its writes.
-    if (!this.#saves || !holder || !replica || replica.generation !== holder.generation) return null;
-    const run = this.#watched(() => holder.call("markSent", { id: replica.id, ids: [...ids] } satisfies ForgetArgs)).then(
-      () => true,
-      () => false,
-    );
+    if (!this.#saves || !holder) return null;
+    let saved = false;
+    const mark = async (now: Holder, id: number) => {
+      await now.call("markSent", { id, ids: [...ids] } satisfies ForgetArgs);
+      saved = true;
+    };
+    // A replica that is opening saves it once it is open: the writes wait for that too.
+    const run = replica && this.#replicaOpen ? this.#watched(() => mark(holder, replica.id)).catch(() => undefined) : this.#enqueue(() => this.#withReplica(mark));
     // A frozen holder does it once it wakes, unless another takes over first.
-    return this.#unlessStalled(run).then((saved) => saved === true);
+    return this.#inTime(this.#unlessStalled(run)).then(() => saved);
   }
 
   /** Resolves once the object has answered every write sent on this socket, or won't. */
@@ -1904,11 +1907,12 @@ export class ObjectLink<Caller> {
     this.#holds([]);
     this.#ends = [];
     this.stop("forbidden");
-    const gone = await this.#wiped();
+    // A frozen holder deletes it once it wakes, and the tabs don't wait for that.
+    const gone = await this.#inTime(this.#host.wipeReplica(this.spec));
     // Not before: in a browser that closes first the replica is still there, and sends the writes should the person get access again.
     const ends = this.#ends;
     this.#ends = null;
-    this.#tellEnds(ends, gone);
+    this.#tellEnds(ends, gone === true);
   }
 
   /**
@@ -1946,15 +1950,6 @@ export class ObjectLink<Caller> {
     if (link !== this || this.#stopped !== "forbidden") return link.#unrecorded(untold);
     this.#unsaved = [...this.#unsaved, ...untold];
     if (!this.#closed) this.#setLate(this.#unsaved);
-  }
-
-  /** Whether the replica is deleted. A frozen holder deletes it once it wakes, and the tabs don't wait for that. */
-  async #wiped(): Promise<boolean> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), this.#host.stallMs ?? HOLDER_STALL_MS)));
-    const gone = await Promise.race([this.#host.wipeReplica(this.spec), late]);
-    clearTimeout(timer);
-    return gone === true;
   }
 
   async #sendSync(holder: Holder, id: number) {
@@ -2110,6 +2105,17 @@ export class ObjectLink<Caller> {
       return await Promise.race([run, whenStalled]);
     } finally {
       this.#stallWaiters.delete(stalled);
+    }
+  }
+
+  /** What `run` gives, or null when it takes longer than a holder may. */
+  async #inTime<T>(run: Promise<T>): Promise<T | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), this.#host.stallMs ?? HOLDER_STALL_MS)));
+    try {
+      return await Promise.race([run, late]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

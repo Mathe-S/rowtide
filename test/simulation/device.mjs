@@ -76,6 +76,8 @@ export class SimDevice {
   /** The writes the object was sent, and counts what the hub read of a tab and answered: in which order writes were made. */
   #sent = new Set();
   #seen = 0;
+  /** Writes that the hub asked the tab holding the replicas to save as sent, and since when, until it has. */
+  #unsaid = new Map();
   /** Requests that fail before the network answers again. */
   failRequests = 0;
   /** When its browser last opened the site. */
@@ -493,6 +495,12 @@ export class SimDevice {
       }
       return opened;
     };
+    const marks = holder.markSent?.bind(holder);
+    if (marks)
+      holder.markSent = (args) => {
+        marks(args);
+        for (const id of args.ids) this.#unsaid.delete(id);
+      };
     tab.generation = `${tab.id}-holder-${++this.#holds}`;
     let channel = null;
     tab.holder = {
@@ -500,6 +508,11 @@ export class SimDevice {
       attach: () => {
         channel?.close();
         channel = world.channel(`${tab.id} holder`, this);
+        const ask = channel.one.postMessage;
+        channel.one.postMessage = (data, transfer) => {
+          if (data.op === "markSent") for (const id of data.args.ids) if (!this.#unsaid.has(id)) this.#unsaid.set(id, world.now);
+          ask(data, transfer);
+        };
         serveRpc(channel.other, holder.handlers(), undefined, HOLDER_IMMEDIATE_OPS);
         tab.attached = false;
         tab.port.postMessage({ t: "holder", generation: tab.generation }, [channel.one]);
@@ -869,7 +882,11 @@ export class SimDevice {
               if (t === "mut" && this.build === "now" && this.#refusals.has(id) && !object.everRan.has(id)) this.problems.push(["told", `${id} is sent again after its refusal`]);
               if (t === "mut" && this.build === "now") {
                 const place = this.places.find((each) => each.object === object);
-                if (this.writes.has(id)) this.writes.get(id).alone ||= !place.replica || place.replica.closed;
+                const write = this.writes.get(id);
+                if (write) {
+                  write.alone ||= !place.replica || place.replica.closed;
+                  write.unanswered ||= world.now - (this.#unsaid.get(id) ?? world.now) >= BUILDS.now.HOLDER_STALL_MS;
+                }
                 const older = this.#olderThan(id);
                 if (older) this.problems.push(["order", `${id} goes out ahead of ${older.id}, which the replica had before it was made`]);
                 this.#sent.add(id);
@@ -885,15 +902,16 @@ export class SimDevice {
 
   /**
    * The hub ends, and with it what it alone knew (docs/limitations.md): that a write went out while no tab had the
-   * replica open, or was refused then.
+   * replica open or the one that had didn't answer, or was refused while none had.
    */
   #hubForgets() {
     for (const { object, replica, path } of this.places) {
       if (this.disk.files.list().includes(path))
         for (const write of this.writes.values()) if (write.object === object && write.heard?.outcome === "refused" && write.alone) write.unrecorded = true;
       const recorded = replica && !replica.closed ? this.#look(() => replica.savedWrites.all()).filter(({ sent }) => sent !== false).map(({ id }) => id) : [];
-      for (const write of this.writes.values()) if (write.object === object && write.alone && !recorded.includes(write.id)) write.unmarked = true;
+      for (const write of this.writes.values()) if (write.object === object && (write.alone || write.unanswered) && !recorded.includes(write.id)) write.unmarked = true;
     }
+    this.#unsaid.clear();
   }
 
   /** A write that waits in the replica of the same object, that this one may build on, and that the object hasn't been sent. */
@@ -1022,8 +1040,10 @@ export class SimDevice {
     // While a snapshot comes in pages nothing is read of it.
     if (!replica || replica.closed || replica.shown === null) return [];
     return this.#look(() =>
-      replica.savedWrites.all().filter(({ id, method, args }, at, list) => {
+      replica.savedWrites.all().filter(({ id, method, args, caller }, at, list) => {
         if (method !== "cards.append" || object.everRan.has(id)) return false;
+        // Left by a tab that never had a token: until one names the person nothing runs, and nobody can read the replica either.
+        if (caller === null && replica.lastCaller?.() === null) return false;
         // Its part went before it did, or comes again after a snapshot.
         if (this.parts && !replica.scopes.has(scopeKey({ scope: "card", args: args.card ?? args.id }))) return false;
         // Made by the next release, for an object still of this one: this code can't bring it over, and the object says what becomes of it.

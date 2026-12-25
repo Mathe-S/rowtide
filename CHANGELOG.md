@@ -14,6 +14,9 @@ such change is listed here with what to do about it.
   access, the browser closed before the replica was deleted, and they got access again.
   An open tab now hears once the replica is gone, as a later visit already did, and hears
   `unknown` when no tab could delete it in five seconds.
+- **A write that had run could be taken back, or called refused,** when it went out just as
+  another tab took over the replicas and the browser closed before the server's answer. It
+  now goes out once the replica has saved that it does, or after five seconds.
 
 ## 0.3.0-beta.2
 
