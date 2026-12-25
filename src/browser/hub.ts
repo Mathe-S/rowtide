@@ -482,8 +482,8 @@ export class SyncHub<Caller> {
       const running = this.#links.get(key);
       // The object is there to say so: after a rollback nothing is known until it has been asked again.
       if (running?.agreed && this.#ofSession(tab) && isNewer(running.spec.schemaVersion, spec.schemaVersion)) this.#askToReload([tab]);
-      // A link made now has the tab already.
-      else if (this.#ofSession(tab) && !this.#chooseVersion(key)) this.#linkOf(tab, key)?.want(tab.id!);
+      // A link made now has the tab already. One left from tabs that closed makes way first.
+      else if (this.#ofSession(tab) && !this.#makeWay(key) && !this.#chooseVersion(key)) this.#linkOf(tab, key)?.want(tab.id!);
     }
     const link = this.#linkOf(tab, key);
     this.#post(tab, { t: "status", object: key, status: link?.status ?? this.#statusWithout(tab) });
@@ -895,14 +895,16 @@ export class SyncHub<Caller> {
   /**
    * A link that no tab uses any more makes way for the tabs of another version,
    * once no write waits in it. They weren't told to reload, so what the object
-   * said last may no longer be so: theirs asks it again.
+   * said last may no longer be so: theirs asks it again. True when it did.
    */
-  #makeWay(key: string) {
+  #makeWay(key: string): boolean {
     const link = this.#links.get(key);
-    if (!link || link.wanted || link.unsettled) return;
+    if (!link || link.wanted || link.unsettled) return false;
     const schema = this.#schemas.get(key);
     this.#schemas.delete(key);
-    if (!this.#chooseVersion(key) && schema) this.#schemas.set(key, schema);
+    if (this.#chooseVersion(key)) return true;
+    if (schema) this.#schemas.set(key, schema);
+    return false;
   }
 
   /** The object named its schema version, in answer to this link's. */

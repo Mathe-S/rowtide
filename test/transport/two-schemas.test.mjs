@@ -353,27 +353,41 @@ describe("a tab of the build before on the hub of the next", () => {
 });
 
 describe("a tab of the build before, as the newer tab that had the object open has gone", () => {
-  it("gets a link of its own once the newer one, which the object ended, has closed", async () => {
-    fakeClock();
+  /** The object refused the build before, which was told to reload. Then it refused the person, as the one tab of the next build closed; `left`: with a write that it had made on a hub before this one. */
+  async function refused({ left = false } = {}) {
     f.board.schema = OTHER_SCHEMA;
     const older = f.tab();
     f.hold(older);
     older.open();
     await until(() => expect(older.status()?.phase).toBe("reload"));
-    // The only tab of the next build closes the object before that refuses the person.
     const newer = f.tab();
     f.board.forbidden.add(PERSON);
     newer.open(nextSpec);
-    newer.close(nextSpec);
+    if (left) newer.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "left" }, now: Date.now() } });
+    newer.send({ t: "bye" });
     await until(() => expect(f.syncs()).toHaveLength(2));
-    // The page loaded again, and got the build before.
-    const again = f.tab();
-    again.open();
-    await until(() => expect(again.status()?.phase).toBe("waiting"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // A rollback, and the person has access again.
     f.board.forbidden.clear();
     f.board.schema = SCHEMA;
-    await vi.advanceTimersByTimeAsync(11_000);
+  }
+
+  it("gets a link of its own at once", async () => {
+    await refused();
+    const again = f.tab();
+    again.open();
     await until(() => expect(again.status()?.phase).toBe("current"));
+  });
+
+  it("gets it too when no one has heard how the newer one's write ended", async () => {
+    fakeClock();
+    await refused({ left: true });
+    // Such a link stays, so that the next tab hears.
+    await vi.advanceTimersByTimeAsync(11_000);
+    const again = f.tab();
+    again.open();
+    await until(() => expect(again.status()?.phase).toBe("current"));
+    expect(again.late()).toMatchObject([{ id: "w1", error: { code: "forbidden" } }]);
   });
 });
 
