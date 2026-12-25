@@ -21,6 +21,8 @@ such change is listed here with what to do about it.
   now goes out once the replica has saved that it does, or after five seconds.
 - **A refused write could go out again, and run,** when its tab had closed and no replica was
   open to record the refusal before the link closed too.
+- **Writes could go out ahead of an older one** that they may build on, when taking that one
+  back with `cancelWrite` failed. They now wait until it is known.
 - **An object could stay on `waiting` for good** in a tab of another schema version than the
   tabs before it, when a write of theirs had ended and no one had heard how. Such a tab also
   no longer waits ten seconds for the link that they left.

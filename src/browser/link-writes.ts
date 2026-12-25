@@ -88,6 +88,8 @@ export class LinkWrites<Caller> {
   #offset: number | null = null;
   /** Every pending write has gone out on the current socket: newer ones may go straight out. */
   #flushed = false;
+  /** A flush stopped at a write that its person is taking back: it goes on once that has ended. */
+  #waitsForHeld = false;
   /** What has gone out on the current socket: nothing goes twice on one. */
   readonly #onSocket = new Set<string>();
   /** What went out for the first time with no replica to save that, until one lists its writes. */
@@ -216,6 +218,7 @@ export class LinkWrites<Caller> {
       }
       if (!marking) for (const id of first) this.#unmarked.add(id);
       for (const write of waiting) if (!this.#send(write, marked.has(write.id))) return;
+      if (this.pending.holding) return void (this.#waitsForHeld = true);
       this.#flushed = true;
       this.#unsentSince = null;
       if (this.#lostTimer) clearTimeout(this.#lostTimer);
@@ -239,7 +242,7 @@ export class LinkWrites<Caller> {
   }
 
   #offSocket() {
-    this.#flushed = false;
+    this.#flushed = this.#waitsForHeld = false;
     this.#turn++;
     this.#onSocket.clear();
   }
@@ -266,18 +269,20 @@ export class LinkWrites<Caller> {
   /**
    * The person takes back a write: it doesn't go out any more, and once the
    * replica has forgotten it (`forget`), its tab hears. False when it isn't
-   * waiting, may have been sent, or couldn't be forgotten: then it goes on.
+   * waiting, may have been sent, or couldn't be forgotten: then it goes on,
+   * ahead of those made after it, which wait meanwhile.
    */
   async cancel(id: string, forget: () => Promise<boolean>): Promise<boolean> {
     if (this.pending.get(id)?.sent !== false) return false;
     this.pending.hold(id);
-    if (!(await forget())) {
-      this.pending.letGo(id);
-      if (this.pending.has(id) && this.#flushed) void this.flush();
-      return false;
+    const forgotten = await forget();
+    if (forgotten) this.settle([{ id, ok: false, error: { code: "cancelled" } }]);
+    else this.pending.letGo(id);
+    if (this.#waitsForHeld) {
+      this.#waitsForHeld = false;
+      void this.flush();
     }
-    this.settle([{ id, ok: false, error: { code: "cancelled" } }]);
-    return true;
+    return forgotten;
   }
 
   /**

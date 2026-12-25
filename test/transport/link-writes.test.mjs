@@ -174,17 +174,18 @@ describe("link writes", () => {
     const flushed = link.flush();
     expect([sent, marks.map(({ ids }) => ids)]).toEqual([[], [["w1", "w2"]]]);
     link.keep(make("w3"));
-    // Taken back before it left: it isn't sent, also while the replica still forgets it.
+    // Taken back before it left: it isn't sent, also while the replica still forgets it. What was made after it waits for that.
     let forgotten;
     const cancelled = link.cancel("w2", () => new Promise((resolve) => (forgotten = resolve)));
     marks[0].saved();
-    await until(() => expect(marks).toHaveLength(2));
-    expect(sent).toEqual([]);
-    marks[1].saved();
     await flushed;
-    expect(sent).toEqual(["w1", "w3"]);
+    expect(sent).toEqual(["w1"]);
     forgotten(true);
     expect(await cancelled).toBe(true);
+    await until(() => expect(marks).toHaveLength(2));
+    expect(sent).toEqual(["w1"]);
+    marks[1].saved();
+    await until(() => expect(sent).toEqual(["w1", "w3"]));
     expect(told.at(-1)[1]).toMatchObject({ id: "w2", outcome: "refused", error: { code: "cancelled" } });
     const never = () => {
       throw new Error("There is nothing to forget");
@@ -204,6 +205,22 @@ describe("link writes", () => {
     marks[0].saved();
     await flushed;
     expect([sent, told]).toEqual([["w1"], []]);
+  });
+
+  it("sends one that couldn't be taken back ahead of those made after it", async () => {
+    const { link, sent, make, open } = writes();
+    open(true);
+    await link.flush();
+    link.socketLost();
+    for (const id of ["w1", "w2"]) link.keep(make(id));
+    let forgotten;
+    const cancelled = link.cancel("w1", () => new Promise((resolve) => (forgotten = resolve)));
+    await link.flush();
+    link.keep(make("w3"));
+    expect(sent).toEqual([]);
+    forgotten(false);
+    expect(await cancelled).toBe(false);
+    await until(() => expect(sent).toEqual(["w1", "w2", "w3"]));
   });
 
   it("knows that a write went out while no replica could save that, once one lists it", async () => {
