@@ -238,6 +238,12 @@ schema version, and **the server says which**: the version it last named.
 - **An older tab opened later** is asked to reload at once, while the others'
   replica goes on. Offline it reads `waiting` until the server can say so. A write
   that a newer tab left goes out first, as the newer code made it.
+- **Writes that wait in the file while a tab with other code holds it** keep their
+  order. That tab can read which writes wait there, though not open the replica. The
+  hub sends them itself once its tabs have sent it all of them again (as they do when
+  the shared worker restarted). If one is only in the file, the others wait behind it
+  until a tab with their code holds the replicas, since a later write may need the row
+  that an earlier one makes.
 - **After a rollback** the older tabs get the replicas, and the newer ones read
   `waiting`. They have nothing to reload for.
 - **As many migrations, other rules.** Neither version is the newer one, so no
@@ -254,8 +260,10 @@ the tab whose code does the most for the replicas in use:
    one whose code opens the most of them.
 
 A replica that has stopped, for a person without access or because it is too
-large, isn't in use. The replicas only ever go to a tab that does more by this
-rule than the one that holds them, so they don't go to and fro.
+large, isn't in use. One that was too large is in use again only once the
+server has answered it with its rows, not when it has only named its version.
+The replicas only ever go to a tab that does more by this rule than the one
+that holds them, so they don't go to and fro.
 
 ### A holder tab that stops answering
 

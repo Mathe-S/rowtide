@@ -71,6 +71,11 @@ export class SimDevice {
   #refusals = new Set();
   /** The writes whose end the hub sent a tab, read or not. */
   posted = new Set();
+  /** Those it told every tab the end of (`late`). */
+  #over = new Set();
+  /** The writes the object was sent, and counts what the hub read of a tab and answered: in which order writes were made. */
+  #sent = new Set();
+  #seen = 0;
   /** Requests that fail before the network answers again. */
   failRequests = 0;
   /** When its browser last opened the site. */
@@ -152,6 +157,12 @@ export class SimDevice {
       if (this.build === "before") this.#undo();
     }
     this.wasBefore ||= this.build === "before";
+    this.#startHub();
+    for (let at = 0; at < tabs; at++) this.newTab();
+    this.hold();
+  }
+
+  #startHub() {
     const hub = createHub({
       Hub: BUILDS[this.build].SyncHub,
       app: { callerOf: (_token, person) => asCaller(person), reachable: async () => this.online, ...(this.parts ? { scopeMs: this.parts.keepMs } : {}) },
@@ -169,8 +180,45 @@ export class SimDevice {
       online: () => this.online || this.serverDown,
     });
     this.hub = hub;
-    for (let at = 0; at < tabs; at++) this.newTab();
-    this.hold();
+  }
+
+  /**
+   * The browser ends the shared worker and starts it again (WebKit): the tabs
+   * stay, with the SQLite worker of the one that holds the replicas, and each
+   * introduces itself to the new hub (`DeviceSync.#handBack`).
+   */
+  restartHub() {
+    if (!this.hub || !this.tabs.length || this.build !== "now") return false;
+    this.#hubForgets();
+    // The new hub hears from each object which version it has.
+    this.changes += 1 + this.places.length;
+    for (const connection of [...this.#connections]) if (!connection.from) connection.cut();
+    // What a closed tab had posted and only the hub had goes with it.
+    for (const write of this.writes.values()) if (!this.tabs.includes(write.tab)) write.left = false;
+    this.#refusals.clear();
+    this.locks.clear();
+    // The new hub answers no read before it has opened them itself.
+    for (const place of this.places) place.replica = null;
+    this.query = null;
+    this.rows = null;
+    const { hub } = this;
+    this.hub = null;
+    for (const tab of this.tabs) tab.leaveHub();
+    hub.close();
+    this.#startHub();
+    for (const tab of this.tabs) {
+      // Asked, and no answer read: the tab sends it another way, and no hub may.
+      const unanswered = [...this.writes.values()].filter((write) => write.tab === tab && !write.accepted && !write.refused);
+      for (const write of unanswered) write.refused = true;
+      tab.asked.clear();
+      tab.answers.clear();
+      this.#introduce(tab);
+      for (const write of unanswered) tab.port.postMessage({ t: "forget", object: write.at, ids: [write.id] });
+      for (const write of this.writes.values())
+        if (write.tab === tab && write.accepted && !write.heard) tab.port.postMessage({ t: "resend", object: write.at, write: { id: write.id, method: write.method, args: write.args, now: write.now, life: write.life } });
+      tab.holder?.attach();
+    }
+    return true;
   }
 
   /** What a URL is of. */
@@ -181,6 +229,7 @@ export class SimDevice {
 
   /** The browser goes, with everything but its disk. */
   stop() {
+    this.#hubForgets();
     for (const connection of [...this.#connections]) connection.cut();
     for (const tab of this.tabs) tab.end();
     this.tabs = [];
@@ -244,42 +293,50 @@ export class SimDevice {
 
   // ---- Tabs ------------------------------------------------------------------------
 
-  /** `opens`: which of the objects it has open. */
-  newTab(opens = this.opens) {
-    const { world } = this;
+  /** `opens`: which of the objects it has open. `release`: that of a page the browser had kept. */
+  newTab(opens = this.opens, release = this.oneWorker ? this.site : this.release) {
     this.changes++;
-    const release = this.oneWorker ? this.site : this.release;
     if (this.tabs.some((other) => other.release !== release)) this.counts.beside++;
     const id = `${this.name}-tab-${++this.#tabs}`;
-    const channel = world.channel(`${id} port`, this);
-    const post = channel.one.postMessage;
-    channel.one.postMessage = (message, transfer) => {
-      if (message.t === "settled" && message.outcome !== "kept") this.posted.add(message.id);
-      if (message.t === "answer") this.#answered(tab, message);
-      post(message, transfer);
-    };
     const statuses = new Map();
     const first = this.places[0].key;
-    const tab = { id, release, opens: new Set(), statuses, get status() { return statuses.get(first) ?? null; }, turn: ++this.#turns, port: channel.other, holder: null, answers: new Map(), asked: new Map(), attached: false, end: null, watches: [] };
+    const tab = { id, release, opens: new Set(opens), statuses, get status() { return statuses.get(first) ?? null; }, turn: ++this.#turns, port: null, holder: null, answers: new Map(), asked: new Map(), attached: false, leaveHub: null, end: null, watches: [] };
     tab.end = () => {
       this.#unwatch(tab);
-      channel.close();
+      tab.leaveHub();
       tab.holder?.close();
       tab.holder = null;
     };
+    this.#introduce(tab);
+    this.tabs.push(tab);
+    if (this.parts && this.tabs.length === 1) this.use(0, this.parts.used);
+    return tab;
+  }
+
+  /** The tab says hello to the hub on a port of its own, and what it has open. */
+  #introduce(tab) {
+    const channel = this.world.channel(`${tab.id} port`, this);
+    const post = channel.one.postMessage;
+    channel.one.postMessage = (message, transfer) => {
+      if (message.t === "settled" && message.outcome !== "kept") this.posted.add(message.id);
+      if (message.t === "late") for (const { id } of message.outcomes) this.#over.add(id);
+      if (message.t === "answer") this.#answered(tab, message);
+      post(message, transfer);
+    };
+    tab.port = channel.other;
+    tab.leaveHub = () => channel.close();
     this.hub.connect(channel.one);
     const read = channel.one.onmessage;
     channel.one.onmessage = (event) => {
       if (event.data.t === "holder") tab.attached = true;
+      const write = event.data.t === "call" && event.data.op === "write" && this.writes.get(event.data.write.id);
+      if (write) write.reached = ++this.#seen;
       read(event);
     };
     channel.other.onmessage = ({ data }) => this.#heard(tab, data);
-    channel.other.postMessage({ t: "hello", v: TRANSPORT_VERSION, tab: id, person: this.person, viewAs: false, wipes: [] });
+    channel.other.postMessage({ t: "hello", v: TRANSPORT_VERSION, tab: tab.id, person: this.person, viewAs: false, wipes: [] });
     if (this.oneWorker) channel.other.postMessage({ t: "holder-wait", waits: true });
-    for (const at of opens) this.#open(tab, at);
-    this.tabs.push(tab);
-    if (this.parts && this.tabs.length === 1) this.use(0, this.parts.used);
-    return tab;
+    for (const at of tab.opens) this.#open(tab, at);
   }
 
   #open(tab, at) {
@@ -400,7 +457,7 @@ export class SimDevice {
         const openReplica = store[open].bind(store);
         store[open] = async (options) => {
           const replica = await openReplica(options);
-          if (!gone) this.places.find(({ key }) => key === keyOf(options.object)).replica = replica;
+          if (!gone) Object.assign(this.places.find(({ key }) => key === keyOf(options.object)), { replica, path: replica.path });
           return replica;
         };
         return store;
@@ -411,23 +468,32 @@ export class SimDevice {
     const opens = holder.open.bind(holder);
     holder.open = async (args) => {
       const opened = await opens(args);
+      const { object } = this.places.find(({ key }) => key === keyOf(args.object));
+      // Given up as the replica opened: too old, or nothing the next release can bring over.
+      if (opened.writes) for (const write of this.writes.values()) if (write.object === object && write.saved && !opened.writes.some(({ id }) => id === write.id)) write.givenUp = true;
       if (!gone && keyOf(args.object) === this.places[0].key) {
         this.query = (method) => holder.query({ id: opened.id, method, args: null, caller: this.caller() });
         this.rows = (tables) => holder.rows({ id: opened.id, tables });
       }
       return opened;
     };
-    const channel = world.channel(`${tab.id} holder`, this);
-    serveRpc(channel.other, holder.handlers(), undefined, HOLDER_IMMEDIATE_OPS);
-    tab.attached = false;
     tab.generation = `${tab.id}-holder-${++this.#holds}`;
-    tab.port.postMessage({ t: "holder", generation: tab.generation }, [channel.one]);
+    let channel = null;
     tab.holder = {
+      /** Gives the hub a port to the worker, as each new hub needs. */
+      attach: () => {
+        channel?.close();
+        channel = world.channel(`${tab.id} holder`, this);
+        serveRpc(channel.other, holder.handlers(), undefined, HOLDER_IMMEDIATE_OPS);
+        tab.attached = false;
+        tab.port.postMessage({ t: "holder", generation: tab.generation }, [channel.one]);
+      },
       close: () => {
         gone = true;
         channel.close();
       },
     };
+    tab.holder.attach();
     this.counts.holders++;
     return true;
   }
@@ -666,6 +732,7 @@ export class SimDevice {
       if (value?.local && "value" in value) {
         write.accepted = true;
         write.life = value.life;
+        write.now = value.now;
         this.counts.accepted++;
       } else write.refused = true;
     });
@@ -696,6 +763,7 @@ export class SimDevice {
     const write = tab.asked.get(id);
     if (!write) return;
     tab.asked.delete(id);
+    if (value?.local && "value" in value) write.saved = ++this.#seen;
     // Told to send it another way, just before it closed: nobody did (docs/limitations.md).
     if (!value?.local) write.left = false;
     else if ("value" in value && write.left) write.accepted = true;
@@ -783,6 +851,13 @@ export class SimDevice {
               const { heard, unrecorded } = (t === "mut" && this.writes.get(id)) || {};
               if (heard?.outcome === "refused" && !unrecorded) this.problems.push(["told", `${id} is sent again after its person heard that it was refused`]);
               if (t === "mut" && this.build === "now" && this.#refusals.has(id) && !object.everRan.has(id)) this.problems.push(["told", `${id} is sent again after its refusal`]);
+              if (t === "mut" && this.build === "now") {
+                const place = this.places.find((each) => each.object === object);
+                if (this.writes.has(id)) this.writes.get(id).alone ||= !place.replica || place.replica.closed;
+                const older = this.#olderThan(id);
+                if (older) this.problems.push(["order", `${id} goes out ahead of ${older.id}, which the replica had before it was made`]);
+                this.#sent.add(id);
+              }
               world.send(up, () => object.receive(ws, data));
             },
             close: () => connection.cut(false),
@@ -790,6 +865,28 @@ export class SimDevice {
         });
       });
     });
+  }
+
+  /**
+   * The hub ends, and with it what it alone knew (docs/limitations.md): that a write went out while no tab had the
+   * replica open, or was refused then, and that access ended, which a tab heard of for its writes before the replica was deleted.
+   */
+  #hubForgets() {
+    for (const { object, replica, path } of this.places) {
+      if (this.disk.files.list().includes(path))
+        for (const write of this.writes.values()) if (write.object === object && write.heard?.outcome === "refused" && (write.alone || (write.heard.error?.code === "forbidden" && !this.#refusals.has(write.id)))) write.unrecorded = true;
+      const recorded = replica && !replica.closed ? this.#look(() => replica.savedWrites.all()).filter(({ sent }) => sent !== false).map(({ id }) => id) : [];
+      for (const write of this.writes.values()) if (write.object === object && write.alone && !recorded.includes(write.id)) write.unmarked = true;
+    }
+  }
+
+  /** A write that waits in the replica of the same object, that this one may build on, and that the object hasn't been sent. */
+  #olderThan(id) {
+    const write = this.writes.get(id);
+    if (!write?.reached) return null;
+    // `refused`: its tab sends it another way.
+    const ended = (other) => other.refused || other.givenUp || (other.heard && other.heard.outcome !== "kept") || other.late || this.posted.has(other.id) || this.#over.has(other.id) || other.undone || other.cancelled || other.cancelling;
+    return [...this.writes.values()].find((other) => other.object === write.object && other.saved < write.reached && !this.#sent.has(other.id) && !ended(other)) ?? null;
   }
 
   /** `from`: the tab whose worker asks, which takes the request with it when it closes. */

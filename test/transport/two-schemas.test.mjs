@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { SCHEMA_RETRY_MS } from "../../src/browser/index.ts";
 import { OTHER_SCHEMA, SCHEMA } from "../support/replicas.mjs";
 import { runner } from "../support/transport/app.mjs";
 import { FakeObject } from "../support/transport/fake-object.mjs";
-import { fakeClock, hubFixture } from "../support/transport/fixture.mjs";
+import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
 import { tabsScene } from "../support/transport/tabs.mjs";
 import { boardSpec, PERSON, until } from "../support/transport/test-hub.mjs";
 import { deployTo, next, nextSpec } from "../support/transport/two-schemas.mjs";
@@ -251,6 +252,33 @@ describe("a tab of the next build on the hub of the one before", () => {
       expect(starts).toEqual(["older", "newer", "older"]);
       await close();
     });
+
+  it("gives the replicas back once when the object still says its version and can't send a replica its rows", async () => {
+    const { build, open, close, sqliteWorker } = tabsScene(f);
+    f.server.add(new FakeObject(f.board.kind, "other", [["x", PERSON, "of the other", 0]]));
+    const hub = build();
+    const starts = [];
+    const older = open(hub, 1_000, { boards: ["other"], worker: noted(starts, "older", sqliteWorker, runner) });
+    await ready(older);
+    f.board.schema = OTHER_SCHEMA;
+    const newer = open(hub, 2_000, { code: next, worker: noted(starts, "newer", sqliteWorker, next) });
+    await ready(newer);
+    const receive = f.board.receive.bind(f.board);
+    f.board.receive = (connection, message) => (message.t === "sync" && message.version !== null ? connection.send({ t: "error", error: { code: "too_large" } }) : receive(connection, message));
+    fakeClock();
+    f.server.openSockets(f.board).forEach((socket) => socket.connection.close(1006, "drop"));
+    await untilRetried(() => expect(newer.replica.status.phase).toBe("too-large"), 8_000);
+    await until(() => expect(starts).toEqual(["older", "newer", "older"]), 4_000);
+    // Its link tries again every ten minutes, and the object answers a question without a replica.
+    for (let turn = 0; turn < 3; turn++) {
+      await vi.advanceTimersByTimeAsync(SCHEMA_RETRY_MS + 5_000);
+      await settle();
+    }
+    expect(f.syncs().at(-1)).toMatchObject({ schema: OTHER_SCHEMA, version: null });
+    expect(starts).toEqual(["older", "newer", "older"]);
+    vi.useRealTimers();
+    await close();
+  });
 
   it("isn't told to reload by an object that stopped as the older tabs were", async () => {
     // Both builds have the list the same: its link stops with the older tab, and starts again for the newer one.

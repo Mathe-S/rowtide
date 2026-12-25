@@ -74,6 +74,8 @@ export type OpenedReplica<Caller = unknown> = ReplicaState & {
   lastCaller: { caller: Caller; at: number } | null;
   /** The tables it holds rows in. Older holders don't say. */
   tables?: string[];
+  /** The schema version the holder's device code for the kind is of, if it has some that says so. Older holders don't, and open a replica of any version. */
+  code?: string;
 };
 
 export type SnapshotOutcome =
@@ -125,6 +127,7 @@ export type WriteArgs<Caller = unknown> = ReplicaArgs & { write: ReplicaWrite<Ca
 export type UseScopesArgs = ReplicaArgs & { used: readonly string[]; before: number; room?: number };
 export type DrainArgs = ReplicaArgs & { items: ReplicaInboxItem[] };
 export type WipeReplicaArgs = { person: string; object: { kind: string; name: string }; modes: readonly ReplicaMode[] };
+export type WritesSavedArgs = { person: string; object: { kind: string; name: string }; mode: ReplicaMode };
 export type WipePersonArgs = { person: string; modes: readonly ReplicaMode[] };
 
 const stateOf = (replica: Replica): ReplicaState => ({ label: replica.label, version: replica.shown, savedVersion: replica.savedVersion, scopes: [...replica.scopes] });
@@ -184,7 +187,12 @@ export class ReplicaHolder<Caller> {
       this.#ids.set(replica, id);
       this.#replicas.set(id, replica);
     }
-    return { id, created, saved: mode === "saved" && store.saved, ...stateOf(replica), writes: listed.writes, ended: listed.ended, lastCaller: replica.lastCaller<Caller>(), tables: userTables(replica.db) };
+    return { id, created, saved: mode === "saved" && store.saved, ...stateOf(replica), writes: listed.writes, ended: listed.ended, lastCaller: replica.lastCaller<Caller>(), tables: userTables(replica.db), ...(runner?.schemaVersion ? { code: runner.schemaVersion } : {}) };
+  }
+
+  /** The writes that wait in an object's replica, by ID and in order, also in one that this holder's device code can't open. */
+  async writesSaved({ person, object, mode }: WritesSavedArgs): Promise<string[]> {
+    return (await this.#store(mode)).writesSaved(person, object);
   }
 
   syncMessage({ id }: ReplicaArgs): SyncMessage {
@@ -384,6 +392,7 @@ export class ReplicaHolder<Caller> {
     return {
       prepare: (args: { mode: ReplicaMode }) => this.prepare(args),
       open: (args: OpenArgs<Caller>) => this.open(args),
+      writesSaved: (args: WritesSavedArgs) => this.writesSaved(args),
       syncMessage: (args: ReplicaArgs) => this.syncMessage(args),
       snapshot: (args: ReplicaArgs & { url: string; token: string }) => this.snapshot(args),
       receive: (args: ReplicaArgs & { message: DeltaMessage | VisibleMessage }) => this.receive(args),

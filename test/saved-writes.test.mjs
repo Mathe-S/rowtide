@@ -147,6 +147,23 @@ describe("a browser that closed with writes waiting", () => {
     expect(saved()).toEqual([old.id, resent.id]);
   });
 
+  it("keeps the saved order whatever that of the writes sent again, with one it lacks where its tab made it", () => {
+    const [first, second, third] = [rename("a", "oat milk"), add("tea"), add("coffee")];
+    for (const made of [first, second, third]) writes.write(runner, made);
+    const [between, last] = [add("cocoa"), add("juice")];
+    const ids = (list) => list.map((entry) => entry.id);
+    expect(ids(new ReplicaWrites(replica).replace(runner, [third, first, between], { adopt: true }).writes)).toEqual(ids([first, between, second, third]));
+    expect(saved()).toEqual(ids([first, between, second, third]));
+    expect(ids(new ReplicaWrites(replica).replace(runner, [last, third], { adopt: true }).writes)).toEqual(ids([first, between, second, last, third]));
+  });
+
+  it("runs a write sent again before its tab had a token as the person it was made by", () => {
+    const made = rename("a", "oat milk");
+    writes.write(runner, made);
+    expect(new ReplicaWrites(replica).replace(runner, [{ ...made, caller: null }], { adopt: true }).writes).toMatchObject([{ id: made.id, caller: ANN }]);
+    expect(titles()).toEqual({ a: "oat milk", b: "eggs" });
+  });
+
   it("drops a saved write older than the host's limit, undone and recorded as expired", () => {
     vi.useFakeTimers({ now: NOW + 10_000 });
     const old = { ...rename("a", "oat milk"), sent: false };

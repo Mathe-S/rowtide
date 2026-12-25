@@ -208,6 +208,8 @@ export type LinkHost = {
    */
   holderCode?(version: string): void;
   lacksCode?(): boolean;
+  /** The writes that wait in the object's replica, by ID and in order, from a holder whose code can't open it. Rejects when they can't be read now. */
+  writesSaved?(): Promise<string[]>;
   /** Sends to one tab (a write's `settled`); false when it is no longer there. */
   tell(tab: string, message: HubMessage): boolean;
   /** Whether a tab is still there. */
@@ -354,6 +356,9 @@ export class ObjectLink<Caller> {
   #saves = false;
   /** A replica has opened under this link, so its list has every write the replica saved before: a hub that restarted lacks the older ones until then. */
   #opened = false;
+  /** None opened, but the holder, whose code is another's, said which writes wait in the file, and this link has them all. */
+  #hasSaved = false;
+  #askingSaved = false;
   /** Writes that ended without being confirmed and that no tab heard of (`late`). */
   #late: LateOutcome[] = [];
   /** Those of them no replica holds: the object refused the person, and theirs was deleted. */
@@ -363,8 +368,10 @@ export class ObjectLink<Caller> {
   /** How often the object was asked about those and said nothing. */
   #vainAsks = 0;
   #askingUnsure = false;
-  /** The link stopped, and the object hasn't said since that its replicas are of this code's schema: it may well stop again. */
-  #unanswered = false;
+  /** Why the link stopped, until the object has answered it since: it may well stop again. */
+  #unanswered: StopReason | null = null;
+  /** The last `sync` on the current socket was a question of the schema alone (`#askSchema`), not a replica's own. */
+  #askedSchema = false;
   /** Asks on the current socket whether a mutation ran, by ID. */
   readonly #asks = new Map<string, Set<(answer: { ran: boolean } | null) => void>>();
   /** Told as each write is answered, and when the socket goes. */
@@ -493,7 +500,7 @@ export class ObjectLink<Caller> {
 
   /** A replica would be of use: the link runs, and if it had stopped, the object has answered it since. */
   get usesReplica(): boolean {
-    return !this.#stopped && !this.#closed && !this.#unanswered;
+    return !this.#stopped && !this.#closed && this.#unanswered === null;
   }
 
   /** The instant writes waiting for the object, in the order they were made. */
@@ -552,6 +559,11 @@ export class ObjectLink<Caller> {
   /** What waits as the link ends is for the next replica: this one's saves it, or none has opened here, and the next to may. */
   get #keeps(): boolean {
     return this.#saves || !this.#opened;
+  }
+
+  /** Every write that a replica saved before is known here: this link's go out in their turn, and never ahead of one they may build on. */
+  get #knowsOlder(): boolean {
+    return this.#opened || this.#hasSaved;
   }
 
   /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew, and one for `reload` when a page loaded since then does. */
@@ -616,12 +628,13 @@ export class ObjectLink<Caller> {
   /**
    * No tab wants the object, and no write keeps it: it closes (waiting writes
    * end `unavailable`) and the hub forgets it. Not while only it has a write for
-   * the next replica, or, stopped, how writes ended that no one has heard of. Nor
-   * while the replica may still run one that only it would undo.
+   * the next replica, or one that waits behind those in the file (`#askSaved`), or,
+   * stopped, how writes ended that no one has heard of. Nor while the replica may
+   * still run one that only it would undo.
    */
   #closeIdle() {
     if (this.#closed || this.#wanted.size > 0 || this.#undoing > 0) return;
-    this.#idleWithWrites = this.#handed.length > 0;
+    this.#idleWithWrites = this.#handed.length > 0 || (this.pending.size > 0 && !this.#knowsOlder && this.#host.lacksCode?.() === true);
     if (this.#idleWithWrites || (this.#stopped && this.#unsaved.length)) return;
     this.close();
     this.onIdle?.();
@@ -696,21 +709,11 @@ export class ObjectLink<Caller> {
   /** Stops for good (until a tab opens it anew after `forbidden`, or the schema retry). */
   stop(reason: StopReason) {
     this.#stopped = reason;
-    this.#unanswered = true;
+    this.#unanswered = reason;
     this.#stalled = this.#behind = this.#broken = false;
     this.#idleWithWrites = false;
     this.#holdRefusals(this.#inbox.map(({ item }) => item));
-    const forbidden = reason === "forbidden";
-    // No replica takes them up any more: how they end is told with the others.
-    if (forbidden) for (const write of this.#handed.splice(0)) this.pending.add({ ...write, tab: null });
-    const { forget, untold, kept } = this.#writes.drop({ code: forbidden ? "forbidden" : "unavailable" }, this.#keeps && !forbidden, this.#replicaOpen);
-    this.#forget(forget);
-    this.#handOn(kept);
-    if (forbidden) {
-      // The replica goes, and its list with it: the tabs hear from here, once it has gone (`#forbidden`).
-      const told = new Set(this.#late.map(({ id }) => id));
-      this.#unsaved = [...this.#late, ...this.#unsaved.filter(({ id }) => !told.has(id)), ...this.#unsure.splice(0), ...untold];
-    }
+    this.#letGo(reason);
     this.#closeSocket(1000, reason);
     this.#clearTimers();
     this.#setPhase(reason);
@@ -761,6 +764,7 @@ export class ObjectLink<Caller> {
     const link = this.#current;
     if (link.#closed) return this.#host.handOver?.(write, caller, schemaVersion, tab);
     const tell = (end: WriteOutcome) => tab !== null && link.#host.tell(tab, { t: "settled", object: link.key, id: write.id, ...end });
+    if (link.#refusedBefore(write.id, tab)) return;
     if (link.pending.has(write.id)) return void tell({ outcome: "kept" });
     // What a replica may have saved of it isn't known here.
     const { sent: _sent, ...made } = { ...link.#writes.stamp(write, caller ?? link.#caller, null), ...write } as PendingWrite<Caller>;
@@ -797,9 +801,36 @@ export class ObjectLink<Caller> {
     this.#drive();
   }
 
+  /**
+   * The holder's code can't open the replica, but which writes wait in the file
+   * can be read without it. When this link has them all, they go out from here, in
+   * the file's order, since the holder may stay for long. Else they wait for the
+   * code that opens it: sent ahead of one that only the file has, an edit would
+   * reach the object before the write that made its row.
+   */
+  async #askSaved() {
+    if (this.#askingSaved || !this.#host.writesSaved || !(this.pending.size || this.#handed.length)) return;
+    this.#askingSaved = true;
+    const saved = await this.#host.writesSaved().catch(() => null);
+    this.#askingSaved = false;
+    if (this.#closed || this.#stopped || !this.#host.lacksCode?.()) return;
+    if (!saved) return this.#retryLater();
+    const over = new Set([...this.#leaveOut, ...this.#ran, ...this.#heldRefusals.map(({ id }) => id)]);
+    const own = new Set([...this.pending.ids(), ...this.#ownHanded.map(({ id }) => id), ...over]);
+    if (!saved.every((id) => own.has(id))) return;
+    this.#hasSaved = true;
+    this.#keepHanded();
+    this.pending.arrange(saved);
+    if (this.#admitted) void this.#writes.flush();
+  }
+
+  get #ownHanded(): ReplicaWrite<Caller>[] {
+    return this.#handed.filter(({ schemaVersion }) => schemaVersion === this.spec.schemaVersion);
+  }
+
   /** With no replica to give them to, and maybe none for long, those of this version go out from here. */
   #keepHanded() {
-    const own = this.#handed.filter(({ schemaVersion }) => schemaVersion === this.spec.schemaVersion);
+    const own = this.#ownHanded;
     if (!own.length) return;
     this.#handed.splice(0, this.#handed.length, ...this.#handed.filter((write) => !own.includes(write)));
     for (const write of own) if (!this.pending.has(write.id)) void this.resend(write, write.caller, null);
@@ -1251,13 +1282,35 @@ export class ObjectLink<Caller> {
   async resend(write: MadeWrite, caller: Caller | null, tab: string | null) {
     // One the replica saved and this link took up: the tab that made it hears how it ends.
     if (this.pending.has(write.id)) return this.pending.claim(write.id, tab);
-    if (this.#stopped || this.#closed) return;
+    if (this.#stopped || this.#closed || this.#refusedBefore(write.id, tab)) return;
     const pending: PendingWrite<Caller> = { ...write, schemaVersion: this.spec.schemaVersion, caller, tab };
     this.#unlisted.add(write.id);
     this.#writes.keep(pending);
     // It may be all that keeps the link: no tab need have the object open.
     this.#drive();
     await this.#listInReplica(pending);
+  }
+
+  /** The replica recorded that the object refused it, and the hub restarted before its tab heard: that word stands, or it might run now. */
+  #refusedBefore(id: string, tab: string | null): boolean {
+    const error = this.#late.find((late) => late.id === id && late.outcome === "refused")?.error;
+    if (!error) return false;
+    if (tab !== null && this.#host.tell(tab, { t: "settled", object: this.key, id, outcome: "refused", error })) this.clearLate([id]);
+    return true;
+  }
+
+  /** A link that stopped sends nothing: its writes wait in the replica, or end with it. */
+  #letGo(reason: StopReason) {
+    const forbidden = reason === "forbidden";
+    // No replica takes them up any more: how they end is told with the others.
+    if (forbidden) for (const write of this.#handed.splice(0)) this.pending.add({ ...write, tab: null });
+    const { forget, untold, kept } = this.#writes.drop({ code: forbidden ? "forbidden" : "unavailable" }, this.#keeps && !forbidden, this.#replicaOpen);
+    this.#forget(forget);
+    this.#handOn(kept);
+    if (!forbidden) return;
+    // The replica goes, and its list with it: the tabs hear from here, once it has gone (`#forbidden`).
+    const told = new Set(this.#late.map(({ id }) => id));
+    this.#unsaved = [...this.#late, ...this.#unsaved.filter(({ id }) => !told.has(id)), ...this.#unsure.splice(0), ...untold];
   }
 
   /** Has the open replica list a write this link already sends, and run it if it can. One without rows yet runs it over the snapshot. */
@@ -1290,7 +1343,8 @@ export class ObjectLink<Caller> {
     const holder = this.#host.holder();
     if (!holder) {
       this.#setPhase("waiting");
-      if (this.#opened || this.agreed) this.#keepHanded();
+      if (this.#knowsOlder) this.#keepHanded();
+      else if (this.#host.lacksCode?.()) void this.#askSaved();
       // Writes this link keeps go out all the same, since another build may have the replicas for long; but never ahead of older ones it doesn't know of.
       // With a holder of other code the object is asked for its version: the replicas go to a tab of this one only once that is the object's (`hub.ts`).
       const asks = (this.#opened && this.pending.size) || this.#host.lacksCode?.();
@@ -1336,7 +1390,8 @@ export class ObjectLink<Caller> {
       } satisfies OpenArgs<Caller>);
       if (this.#host.holder() !== holder) return;
       if ("otherCode" in opened) return this.#host.holderCode?.(opened.otherCode);
-      this.#host.holderCode?.(this.spec.schemaVersion);
+      // One of 0.3.0-beta.1 doesn't say: it opens a replica of any version, and has the code of its own.
+      if (opened.code !== undefined) this.#host.holderCode?.(opened.code);
       this.#replica = { id: opened.id, generation: holder.generation };
       // It opens at its saved version: what waits here for the replica before it no longer fits.
       this.#asked++;
@@ -1348,6 +1403,8 @@ export class ObjectLink<Caller> {
       this.#writes.limitsChanged();
       this.#handed.splice(0, this.#handed.length, ...this.#handed.filter((write) => !handed.includes(write)));
       this.#takeUp(opened);
+      // Stopped while it opened: its writes wait in the replica, as they would had it stopped now. Held here, they would keep the link from ever making way for another version.
+      if (this.#stopped && !this.#closed) this.#letGo(this.#stopped);
       this.#step("replica-opened");
       // A tab reads a replica only once it knows the replica has rows, and while the socket can't open the phase doesn't
       // change again. So say the version here, once: after the catch-up request has left, since the tabs' first
@@ -1514,8 +1571,11 @@ export class ObjectLink<Caller> {
         if (this.#handedOff && message.t === "delta") this.#noticeAlone(message);
         if (typeof message.n === "number") this.#numbered = true;
         this.#answered = true;
-        if (message.t !== "snapshot" || labelSchemaVersion(message.schema) === this.spec.schemaVersion) this.#admitWrites();
-        else if (!this.#host.holder()) return this.#otherSchema(message.schema);
+        if (message.t !== "snapshot" || labelSchemaVersion(message.schema) === this.spec.schemaVersion) {
+          // Whether the rows of a replica fit is only said in answer to one.
+          if (this.#unanswered !== "too-large" || !this.#askedSchema) this.#unanswered = null;
+          this.#admitWrites();
+        } else if (!this.#host.holder()) return this.#otherSchema(message.schema);
         else this.#otherNamed = message.schema;
         if (this.#unsure.length) void this.#askUnsure();
         if (message.t === "snapshot") this.#quiet = true;
@@ -1566,13 +1626,13 @@ export class ObjectLink<Caller> {
    * writes go again under their first IDs, in order (the object runs a
    * repeat once), before any newer one. An object of another schema gets
    * none of them: they wait for the code that brings them over
-   * (`migrateWrite`), or for the object this code was deployed with.
+   * (`migrateWrite`), or for the object this code was deployed with. Nor does
+   * one get them while older ones may wait in a replica this link hasn't seen.
    */
   #admitWrites() {
     if (this.#admitted || !this.#socket) return;
     this.#admitted = true;
-    this.#unanswered = false;
-    void this.#writes.flush();
+    if (this.#knowsOlder) void this.#writes.flush();
     this.#host.schemaMatch?.();
     this.#takeHanded();
   }
@@ -1588,6 +1648,7 @@ export class ObjectLink<Caller> {
     const n = ++this.#asked;
     if (!this.#send({ t: "sync", protocol: this.#speaks, schema: this.spec.schemaVersion, version: null, life: null, n })) return;
     this.#socketAsked = n;
+    this.#askedSchema = true;
     this.#quiet = false;
     this.#socketSynced = true;
   }
@@ -1855,6 +1916,7 @@ export class ObjectLink<Caller> {
     }
     if (this.#socket !== socket || !this.#send({ ...message, protocol: this.#speaks, n })) return;
     this.#socketAsked = n;
+    this.#askedSchema = false;
     this.#quiet = false;
     this.#socketSynced = true;
     this.#counters.syncs++;
@@ -1995,6 +2057,12 @@ export class ObjectLink<Caller> {
     const refused = (id: string) => this.pending.word(id)?.ok === false && this.#hasTabFor(id);
     for (const { id } of opened.ended ?? []) if (this.#ran.has(id) || refused(id) || (this.#leaveOut.has(id) && !this.pending.has(id))) this.#clearLater.add(id);
     if (this.#saves) this.#ran.clear();
+    // Recorded as refused before the hub restarted, and sent again by a tab that hadn't heard: that word stands, or it might run now.
+    for (const { id, outcome, error } of opened.ended ?? []) {
+      if (outcome !== "refused" || !error || !this.pending.has(id) || this.pending.word(id)) continue;
+      if (this.#writes.settle([{ id, ok: false, error }]).has(id)) this.#clearLater.add(id);
+      this.#leaveOut.add(id);
+    }
     // Ended here with no replica open, or sent another way by the tab that got no answer.
     const over = writes.filter((write) => this.#leaveOut.has(write.id) && !this.pending.has(write.id)).map((write) => write.id);
     if (this.#saves) this.#leaveOut.clear();
@@ -2007,7 +2075,7 @@ export class ObjectLink<Caller> {
     for (const id of listed) this.#unlisted.delete(id);
     if (opened.writes) for (const write of this.pending.all()) if (!listed.has(write.id)) void this.#listInReplica(write);
     // On a socket that takes writes already these follow. Otherwise they go with the others, in the replica's order.
-    if (joined && this.#admitted) void this.#writes.flush();
+    if (this.#admitted && (joined || !this.#writes.flushed)) void this.#writes.flush();
     // Seen by the person, or heard by a tab, while no replica was open.
     const cleared = [...this.#clearLater];
     void this.#clearEnded(cleared);

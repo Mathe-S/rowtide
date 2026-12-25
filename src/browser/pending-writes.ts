@@ -72,6 +72,11 @@ export class PendingWrites<Caller> {
     return this.#writes.get(id);
   }
 
+  /** It waits, and the tab that sent it again couldn't say whether it had gone out before. */
+  maybeSent(id: string): boolean {
+    return this.#writes.has(id) && this.#writes.get(id)!.sent === undefined;
+  }
+
   /** It went out: from here on it may have run. */
   sent(id: string) {
     const write = this.#writes.get(id);
@@ -118,6 +123,14 @@ export class PendingWrites<Caller> {
     this.#writes.clear();
     for (const [id, write] of next) this.#writes.set(id, write);
     return joined;
+  }
+
+  /** Puts these first, in this order, with what the replica hasn't listed after them. */
+  arrange(ids: readonly string[]) {
+    const listed = ids.flatMap((id) => this.#writes.get(id) ?? []);
+    const rest = this.all().filter(({ id }) => !ids.includes(id));
+    this.#writes.clear();
+    for (const write of [...listed, ...rest]) this.#writes.set(write.id, write);
   }
 
   /** A tab sent a write again that waits here with no tab: it hears how the write ends. */
