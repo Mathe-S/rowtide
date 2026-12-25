@@ -932,4 +932,12 @@ export const MUTANTS = [
       ],
     },
   },
+  {
+    name: "a link that never had a replica takes its writes with it",
+    file: "src/browser/object-link.ts",
+    from: "return this.#saves || !this.#opened;",
+    to: "return this.#saves;",
+    caught: ["told"],
+    seed: 920482321736,
+  },
 ];
