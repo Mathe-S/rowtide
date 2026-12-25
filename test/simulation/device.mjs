@@ -78,6 +78,8 @@ export class SimDevice {
   #seen = 0;
   /** Writes that the hub asked the tab holding the replicas to save as sent, and since when, until it has. */
   #unsaid = new Map();
+  /** Writes that a replica lists with who made them. */
+  #called = new Set();
   /** Requests that fail before the network answers again. */
   failRequests = 0;
   /** When its browser last opened the site. */
@@ -483,10 +485,13 @@ export class SimDevice {
       fetch: (input, init) => this.#fetch(input, init, tab),
       loadRunner: async (kind) => this.places.find(({ object }) => object.kind === kind).code[tab.release].runner,
     });
-    const opens = holder.open.bind(holder);
+    const opens = Object.assign(holder.open.bind(holder), { places: new Map() });
     holder.open = async (args) => {
+      const place = this.places.find(({ key }) => key === keyOf(args.object));
+      place.named = false;
       const opened = await opens(args);
-      const { object } = this.places.find(({ key }) => key === keyOf(args.object));
+      const { object } = place;
+      opens.places.set(opened.id, place);
       // Given up as the replica opened: too old, or nothing the next release can bring over.
       if (opened.writes) for (const write of this.writes.values()) if (write.object === object && write.saved && !opened.writes.some(({ id }) => id === write.id)) write.givenUp = true;
       if (!gone && keyOf(args.object) === this.places[0].key) {
@@ -494,6 +499,17 @@ export class SimDevice {
         this.rows = (tables) => holder.rows({ id: opened.id, tables });
       }
       return opened;
+    };
+    const remember = holder.remember?.bind(holder);
+    if (remember)
+      holder.remember = (args) => {
+        if (!gone && opens.places.has(args.id)) opens.places.get(args.id).named = true;
+        return remember(args);
+      };
+    const forget = holder.forget.bind(holder);
+    holder.forget = (args) => {
+      for (const id of args.ids) this.#called.delete(id);
+      return forget(args);
     };
     const marks = holder.markSent?.bind(holder);
     if (marks)
@@ -902,9 +918,11 @@ export class SimDevice {
 
   /**
    * The hub ends, and with it what it alone knew (docs/limitations.md): that a write went out while no tab had the
-   * replica open or the one that had didn't answer, or was refused while none had.
+   * replica open or the one that had didn't answer, or was refused while none had. A tab that hasn't heard yet that
+   * another took its write back sends it again.
    */
   #hubForgets() {
+    for (const write of this.writes.values()) if (write.cancelled && !write.heard && this.tabs.includes(write.tab)) write.resent = true;
     for (const { object, replica, path } of this.places) {
       if (this.disk.files.list().includes(path))
         for (const write of this.writes.values()) if (write.object === object && write.heard?.outcome === "refused" && write.alone) write.unrecorded = true;
@@ -1036,14 +1054,16 @@ export class SimDevice {
    * object ran is left out: a later commit may have written over it. So is
    * one to a card that was gone, made again since by a write after it.
    */
-  unseen({ replica, object } = this.places[0]) {
+  unseen({ replica, object, named } = this.places[0]) {
     // While a snapshot comes in pages nothing is read of it.
     if (!replica || replica.closed || replica.shown === null) return [];
     return this.#look(() =>
       replica.savedWrites.all().filter(({ id, method, args, caller }, at, list) => {
+        if (caller) this.#called.add(id);
         if (method !== "cards.append" || object.everRan.has(id)) return false;
         // Left by a tab that never had a token: until one names the person nothing runs, and nobody can read the replica either.
-        if (caller === null && replica.lastCaller?.() === null) return false;
+        // One that a tab sent to a hub that restarted before the replica had it runs once the hub has said as whom (`remember`).
+        if (caller === null && !this.#called.has(id) && (!named || replica.lastCaller?.() === null)) return false;
         // Its part went before it did, or comes again after a snapshot.
         if (this.parts && !replica.scopes.has(scopeKey({ scope: "card", args: args.card ?? args.id }))) return false;
         // Made by the next release, for an object still of this one: this code can't bring it over, and the object says what becomes of it.

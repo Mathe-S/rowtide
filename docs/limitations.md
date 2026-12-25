@@ -64,7 +64,8 @@ Five gaps in what a person is told:
 
 - A refusal counts as told once it was sent to the tab that made the write. If
   that tab closes or crashes in the moment before it reads it, no other tab
-  hears of it.
+  hears of it. If the shared worker ends in that moment, the tab sends the write
+  again, also one that was taken back in another tab.
 - When the files are busy and a replica is in memory for a while, or the tab that
   holds it has another schema version, the refusal of a write saved before that is
   told at once, and only the hub remembers it. If the browser or its shared worker
