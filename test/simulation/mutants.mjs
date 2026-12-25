@@ -1193,4 +1193,12 @@ export const MUTANTS = [
     caught: ["told"],
     seed: 715893102740,
   },
+  {
+    name: "a write goes out after the object was asked whether it ran",
+    file: "src/browser/object-link.ts",
+    from: "this.#writes.stopSending();",
+    to: "",
+    caught: ["told"],
+    seed: 715892902144,
+  },
 ];

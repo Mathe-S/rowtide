@@ -90,6 +90,8 @@ export class LinkWrites<Caller> {
   #flushed = false;
   /** A flush stopped at a write that its person is taking back: it goes on once that has ended. */
   #waitsForHeld = false;
+  /** Nothing goes out any more, until these have ended (`stopSending`). */
+  #silent = false;
   /** What has gone out on the current socket: nothing goes twice on one. */
   readonly #onSocket = new Set<string>();
   /** What went out for the first time with no replica to save that, until one lists its writes. */
@@ -202,11 +204,17 @@ export class LinkWrites<Caller> {
     return true;
   }
 
+  /** The object is about to say which of them ran, and they end by its answer: one that went out after the question could still run. */
+  stopSending() {
+    this.#silent = true;
+    this.#flushed = false;
+  }
+
   /** Every pending write that hasn't gone out on this socket, in order; then newer ones go straight out, and `lost` clears. */
   async flush(): Promise<void> {
     const turn = ++this.#turn;
     const marked = new Set<string>();
-    while (this.#turn === turn && this.#host.socketOpen()) {
+    while (this.#turn === turn && !this.#silent && this.#host.socketOpen()) {
       const waiting = this.pending.toSend().filter((write) => !this.#onSocket.has(write.id));
       const first = waiting.filter((write) => (write.sent === false || this.#unsentThere.has(write.id)) && !marked.has(write.id)).map((write) => write.id);
       const marking = first.length ? this.#host.markSent?.(first) : null;
@@ -311,6 +319,7 @@ export class LinkWrites<Caller> {
     });
     this.pending.clear();
     this.#offSocket();
+    this.#silent = false;
     if (this.#lostTimer) clearTimeout(this.#lostTimer);
     this.#lostTimer = null;
     this.#unsentSince = null;

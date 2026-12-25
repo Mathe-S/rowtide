@@ -370,6 +370,39 @@ describe("access that ends", () => {
     expect(f.asked()).toEqual(["w1"]);
   });
 
+  it("sends nothing once it has asked: a write could run after the object said that it hadn't", async () => {
+    const holder = f.holder();
+    const markSent = holder.markSent.bind(holder);
+    let mark;
+    const gate = new Promise((resolve) => (mark = resolve));
+    const marking = new Promise((resolve) => {
+      holder.markSent = (args) => (resolve(), gate.then(() => markSent(args)));
+    });
+    const on = f.tab();
+    f.hold(on, holder);
+    on.open();
+    await f.current(on);
+    const back = await offline(on);
+    await setBody(on, "w1", "a", "one");
+    back();
+    await marking;
+    const receive = f.board.receive.bind(f.board);
+    const answered = new Promise((resolve) => {
+      f.board.receive = (connection, message) => {
+        if (message.t !== "outcome") return receive(connection, message);
+        const ran = f.board.mutations.has(message.id);
+        resolve(() => connection.send({ t: "outcome", id: message.id, ran }));
+      };
+    });
+    f.board.broadcast({ t: "error", error: { code: "forbidden" } });
+    const answer = await answered;
+    mark();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    answer();
+    await until(() => expect(on.settled("w1")).toMatchObject({ outcome: "refused", error: { code: "forbidden" } }));
+    expect([f.muts(), f.board.ran]).toEqual([[], []]);
+  });
+
   it("tells an open tab that its write was refused only once the replica is gone, which could still send it", async () => {
     let deleted;
     const holder = f.holder();
