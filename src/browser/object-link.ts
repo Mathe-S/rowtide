@@ -1617,7 +1617,9 @@ export class ObjectLink<Caller> {
           this.#onWord?.();
           return;
         }
-        return this.#enqueue(() => this.#syncError(message.error.code));
+        // Asked on the socket that brought it: a turn of the queue may come when the next one is open, whose object hasn't said which protocol it speaks.
+        const ran = message.error.code === "forbidden" ? this.#whichRan() : null;
+        return this.#enqueue(() => (ran ? this.#forbidden(ran) : this.#syncError(message.error.code)));
       case "mutResult":
         // Settles once the replica reaches its version: a delta carries the write's rows.
         if (!this.pending.has(message.id)) return;
@@ -1862,7 +1864,7 @@ export class ObjectLink<Caller> {
         this.#changed([], null, "catching-up", undefined);
         throw new Error(outcome.reason);
       case "refused":
-        if (outcome.code === "forbidden") return this.#forbidden();
+        if (outcome.code === "forbidden") return this.#forbidden(this.#numbered ? this.#whichRan() : null);
         if (outcome.emptied) {
           this.#holds([]);
           this.#changed([], null, "catching-up", undefined);
@@ -1876,7 +1878,6 @@ export class ObjectLink<Caller> {
 
   async #syncError(code: string) {
     if (this.#stopped || this.#closed) return;
-    if (code === "forbidden") return this.#forbidden();
     if (code === "too_large") return this.stop("too-large");
     // A device newer than the object, during a deploy: it may speak the protocol before. It has sent nothing yet, so nothing of it is on its way.
     if (code === "unavailable" && this.#socketSynced && !this.#answered && this.#speaks === SYNC_PROTOCOL) {
@@ -1891,11 +1892,12 @@ export class ObjectLink<Caller> {
   }
 
   /** The person has no access any more: the replica goes, and its waiting writes with it. */
-  async #forbidden() {
+  async #forbidden(asked: Promise<Map<string, boolean>> | null) {
+    if (this.#stopped || this.#closed) return;
     this.#replica = null;
     this.#status = { ...this.#status, version: null };
     // Its refusals of the writes sent after `sync` are right behind: without them, those might have run.
-    const [ran] = await Promise.all([this.#whichRan(), this.#lastWord()]);
+    const [ran] = await Promise.all([asked ?? new Map<string, boolean>(), this.#lastWord()]);
     if (this.#stopped || this.#closed) return;
     // No replica takes these up any more: how they end is told with the others.
     for (const write of this.#handed.splice(0)) this.pending.add({ ...write, tab: null });
