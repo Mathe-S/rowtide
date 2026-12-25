@@ -11,7 +11,7 @@ import { random, World } from "./world.mjs";
  * the list can be left out and the rest still runs: that is how a failure is
  * shortened (shrink.mjs).
  *
- * Eight things must hold:
+ * Nine things must hold:
  *
  * | Name        | What                                                                 | Looked at |
  * |-------------|----------------------------------------------------------------------|-----------|
@@ -21,6 +21,7 @@ import { random, World } from "./world.mjs";
  * | `leak`      | No message holds a row, column or removed ID its person may not see, nor a row of a part the device didn't ask for | every message |
  * | `ran-twice`, `told` | A write runs once, or ended refused or expired, and someone was told which | every write |
  * | `schema`    | An object gets no write as another release of the application made it   | every write sent |
+ * | `order`     | A write doesn't go out ahead of an older one that waits in the same replica | every write sent |
  * | `other-life` | A write made before the object started over doesn't run after it      | every write |
  * | `passes`    | A hub lets its replicas go for another of its tabs no more often than its tabs and objects change | every step |
  * | `stuck`     | Once nothing fails any more, every device is current with every part its tabs use and no write waiting; and with what a deploy has reached, before it has reached the rest | the end |
@@ -188,6 +189,21 @@ export function plan(seed, length = 300) {
       steps.unshift(...later(), { do: "site" }, { do: "upgrade" }, { do: "new-tab", device: 0, opens: [0] }, ...later(), ...later(), { do: "role", person: devices[0], role: null }, ...later(), { do: "cut", device: 0 }, ...later(), ...later());
     }
   }
+  // The browser ends their shared worker and starts it again under the open tabs, which send the new hub what they made.
+  const other13 = random(seed ^ 0x9b05688c);
+  if (setup.oneWorker && !setup.parts && other13() < 0.4) {
+    for (let left = 1 + Math.floor(other13() * 3); left > 0; left--) steps.splice(Math.floor(other13() * steps.length), 0, { do: "hub", device: Math.floor(other13() * devices.length) });
+    // The replica has a write that only an earlier page knew of, and one made after it, when the tab with the replicas is of the next release: rare by chance alone.
+    if (other13() < 0.4) {
+      const some13 = (most) => Array.from({ length: Math.floor(other13() * most) }, () => ({ do: "run", at: Math.floor(other13() * 1000) / 1000, count: 1 + Math.floor(other13() * 6) }));
+      const later = (most = 40) => [...some13(most), { do: "pass", ms: 500 + Math.floor(other13() * 1_500) }];
+      const id = pick(other13, CARDS);
+      const writes = (tab) => ({ do: "write", device: 0, tab, method: tab ? "cards.append" : "cards.create", args: { id, mark: `y${tab}` } });
+      setup.opens[0] = [0];
+      const beside = [{ do: "site" }, { do: "new-tab", device: 0, opens: [other13() < 0.5 ? 1 : 0] }, { do: "new-tab", device: 0, opens: [0], release: 1 }];
+      steps.unshift(...later(80), ...later(80), ...beside, ...later(80), { do: "offline", device: 0, on: true }, writes(0), ...later(), writes(2), ...later(), { do: "close-tab", device: 0, tab: 0, leaves: other13() < 0.5 }, ...later(), { do: "hub", device: 0 }, ...some13(20), { do: "offline", device: 0, on: false }, ...later());
+    }
+  }
   return { setup, steps };
 }
 
@@ -206,10 +222,11 @@ const REPLAYED = ["cut", "silent", "tabs", "browser", "disk", "requests", "offli
 export async function trace(seed, length) {
   const { setup, steps } = plan(seed, length);
   const faults = setup.faults.filter((name) => REPLAYED.includes(name)).concat("sleep");
-  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update", "site", "upgrade", "reload", "use", "until-refused", "open", "shut"].includes(name));
+  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update", "site", "upgrade", "reload", "use", "until-refused", "open", "shut", "hub"].includes(name));
   // One object alone.
   for (const step of kept) {
     delete step.object;
+    delete step.release;
     delete step.last?.object;
     delete step.opens;
   }
@@ -252,7 +269,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     // The build before ends every write that waits when a replica stops, also one that ran and whose answer was on its way.
     // It also calls one `expired` without asking whether it had run, and one refused that its next page sends again.
     const lost = (device, write) =>
-      ("ok" in (write.heard ?? {}) && ["forbidden", "unavailable"].includes(write.heard?.error?.code)) || (device.wasBefore && write.late?.outcome === "expired") || (write.unrecorded && write.heard.outcome === "refused");
+      ("ok" in (write.heard ?? {}) && ["forbidden", "unavailable"].includes(write.heard?.error?.code)) || (device.wasBefore && write.late?.outcome === "expired") || (write.unrecorded && write.heard.outcome === "refused") || write.unmarked;
     /** Who had no access to an object at some time. */
     const noAccess = new Map(objects.map((each) => [each, new Set()]));
     const mayNotSay = setup.build === "before" || setup.faults.includes("days") || steps.some((step) => step.do === "deploy");
@@ -275,7 +292,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           // An object of this build, asked in time, always knows.
           if ([write.heard, write.late].some((told) => told?.outcome === "unknown") && device.build === "now" && !write.undone && !noAccess.get(object).has(device.person) && !mayNotSay)
             return ["told", `${write.method} ${write.id} may have run, its person heard, and the object was there to ask`];
-          if (write.cancelled && object.everRan.has(write.id)) return ["told", `${write.method} ${write.id} was taken back, and ran`];
+          if (write.cancelled && object.everRan.has(write.id) && !write.unmarked) return ["told", `${write.method} ${write.id} was taken back, and ran`];
         }
         // A write that failed to run again for the disk's sake shows at the next rebase.
         for (const place of device.places) {
@@ -462,8 +479,10 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           return true;
         case "new-tab":
           if (!device.hub || device.tabs.length > 2) return false;
-          device.newTab(step.opens);
+          device.newTab(step.opens, step.release);
           return true;
+        case "hub":
+          return device.restartHub();
         case "open":
         case "shut":
           return Boolean(device.hub && device.look(step.tab, step.object, step.do === "open"));

@@ -367,6 +367,74 @@ describe("the list of waiting writes", () => {
     expect(await on.cancel("w1")).toBe(false);
   });
 
+  for (const when of ["before", "after"])
+    it(`doesn't send one again that the replica recorded as refused, when its tab sends it again to a hub that restarted, ${when} that has the replica`, async () => {
+      const before = await f.ready();
+      const made = f.tab();
+      made.open();
+      await f.current(made);
+      const back = await offline(before);
+      await setBody(made, "w1", "a", "refused");
+      // The word never reaches it.
+      await f.locks.letGo(`${TAB_LOCK_PREFIX}${made.id}`);
+      f.board.role = "editor";
+      f.board.refuse.add("cards.setBody");
+      back();
+      await until(() => expect(before.late()).toMatchObject([{ id: "w1", outcome: "refused" }]), 8_000);
+      // What was refused then would be allowed now.
+      f.board.refuse.clear();
+      const sent = f.muts().length;
+      f.hub.close();
+      f.disk.files.release();
+      f.restart();
+      f.server.add(f.board);
+      const same = f.tab();
+      same.open();
+      const again = () =>
+        same.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "refused" }, now: Date.now() } });
+      if (when === "before") again();
+      f.hold(same);
+      await f.current(same);
+      if (when === "after") again();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect([f.muts().length - sent, f.board.ran]).toEqual([0, []]);
+    });
+
+  it("doesn't take back one that its tab sent again to a hub that restarted, once that has sent it", async () => {
+    const before = await f.ready();
+    await offline(before);
+    await setBody(before, "w1", "a", "waits");
+    f.hub.close();
+    f.disk.files.release();
+    f.restart();
+    f.board.holdMutations = true;
+    f.server.add(f.board);
+    const same = f.tab();
+    same.open();
+    const holder = f.holder();
+    const open = holder.open.bind(holder);
+    let lets;
+    const listed = new Promise((resolve) => {
+      holder.open = async (args) => {
+        const opened = await open(args);
+        resolve(opened.writes);
+        await new Promise((go) => (lets = go));
+        return opened;
+      };
+    });
+    f.hold(same, holder);
+    // The replica has it as never sent. The tab doesn't know whether the hub before sent it, and says so as the replica opens.
+    expect(await listed).toMatchObject([{ id: "w1", sent: false }]);
+    same.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "waits" }, now: Date.now() } });
+    await until(async () => expect(await same.waiting()).toMatchObject([{ id: "w1" }]));
+    lets();
+    await until(() => expect(f.board.held).toHaveLength(1));
+    f.server.objects.delete(f.board.path);
+    const on = await nextVisit();
+    await until(async () => expect(await on.waiting()).toMatchObject([{ id: "w1", sent: true }]));
+    expect(await on.cancel("w1")).toBe(false);
+  });
+
   it("says a write may have run once it has gone out on a later socket", async () => {
     const before = await f.ready();
     const back = await offline(before);

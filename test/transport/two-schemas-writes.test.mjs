@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { OTHER_SCHEMA, SCHEMA } from "../support/replicas.mjs";
 import { runner, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
+import { FakeObject } from "../support/transport/fake-object.mjs";
 import { fakeClock, hubFixture } from "../support/transport/fixture.mjs";
 import { tabsScene } from "../support/transport/tabs.mjs";
 import { boardSpec, PERSON, testHolder, until } from "../support/transport/test-hub.mjs";
@@ -247,6 +248,89 @@ describe("a write that waits as the versions change", () => {
     expect(f.muts()).toHaveLength(1);
   });
 
+  it("goes out brought over when the older tab was told to reload while its replica was still opening", async () => {
+    const first = await f.ready();
+    f.drop();
+    await until(() => expect(first.status().phase).toBe("retrying"));
+    expect(await first.write("cards.setBody", { id: "a", body: "waits" }, "w1")).toMatchObject({ local: true });
+    f.hub.close();
+    f.disk.files.release();
+    f.restart();
+    f.board.schema = OTHER_SCHEMA;
+    f.server.add(f.board);
+    f.server.add(new FakeObject("board", "other", [])).schema = OTHER_SCHEMA;
+    const newer = f.tab();
+    newer.open(boardSpec("other", OTHER_SCHEMA));
+    const older = f.tab();
+    older.open();
+    const holder = f.holder();
+    const open = holder.open.bind(holder);
+    let opened;
+    const lists = new Promise((resolve) => (opened = resolve));
+    let lets;
+    const held = new Promise((resolve) => (lets = resolve));
+    holder.open = async (args) => {
+      const replica = await open(args);
+      if (args.object.name !== "home") return replica;
+      opened(replica.writes);
+      await held;
+      return replica;
+    };
+    f.hold(older, holder);
+    expect(await lists).toMatchObject([{ id: "w1" }]);
+    // The object is of the next version, which the newer tab has open already.
+    await until(() => expect(f.server.objects.get("/live/board/other").received.some(({ message }) => message.t === "sync")).toBe(true));
+    older.open(boardSpec("other"));
+    await until(() => expect(older.status()?.phase).toBe("reload"));
+    lets();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    newer.open(nextSpec);
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${older.id}`);
+    f.disk.files.release();
+    f.hold(newer, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
+    await until(() => expect(f.board.ran).toEqual(["w1"]), 8_000);
+    expect(f.muts().map(({ args }) => args.body)).toEqual(["waits (moved)"]);
+    await until(() => expect(newer.status(nextSpec)?.phase).toBe("current"));
+  });
+
+  it("goes out brought over to an object that had refused the newer version, once the older tab was told to reload", async () => {
+    f.server.add(new FakeObject("board", "other", [])).schema = OTHER_SCHEMA;
+    const newer = f.tab();
+    f.hold(newer, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
+    newer.open(boardSpec("other", OTHER_SCHEMA));
+    await until(() => expect(newer.status(boardSpec("other", OTHER_SCHEMA))?.phase).toBe("current"));
+    // This one is deployed later: its replicas are still of the older version.
+    newer.open(nextSpec);
+    await until(() => expect(newer.status(nextSpec)?.phase).toBe("schema-mismatch"));
+    f.server.objects.delete(f.board.path);
+    const older = f.tab();
+    older.open();
+    older.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "waits" }, now: Date.now() } });
+    await until(async () => expect(await older.waiting()).toMatchObject([{ id: "w1" }]));
+    older.open(boardSpec("other"));
+    await until(() => expect(older.status()?.phase).toBe("reload"));
+    f.board.schema = OTHER_SCHEMA;
+    f.server.add(f.board);
+    await until(() => expect(f.board.ran).toEqual(["w1"]), 4_000);
+    expect(f.muts().map(({ args }) => args.body)).toEqual(["waits (moved)"]);
+    await until(() => expect(newer.status(nextSpec)?.phase).toBe("current"));
+  });
+
+  it("goes out brought over, too, when the hub hears that the tab went before it reads what the tab had open", async () => {
+    f.board.schema = OTHER_SCHEMA;
+    const newer = f.tab();
+    f.hold(newer, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
+    newer.open(nextSpec);
+    await until(() => expect(newer.status(nextSpec)?.phase).toBe("current"));
+    const older = f.tab();
+    await until(() => expect(older.state()).toBeTruthy());
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${older.id}`);
+    older.open();
+    post(older, "last");
+    await until(() => expect(f.board.ran).toEqual(["w1"]));
+    expect(f.muts().map(({ args }) => args.body)).toEqual(["last (moved)"]);
+  });
+
   it("goes to the next version's link as its tab sends it again, before any replica is open", async () => {
     f.board.schema = OTHER_SCHEMA;
     const newer = f.tab();
@@ -304,6 +388,71 @@ describe("a write that waits as the versions change", () => {
   });
 });
 
+describe("a write of the older build that waits in the file since an earlier visit, while the next build holds the replicas", () => {
+  const create = (id) => ["cards.create", { id, body: "new card" }, "w0"];
+  /** w0 makes a card and is only in the file. The hub is a new one, whose holder has the next build's code and another object open. */
+  async function savedFirst(id) {
+    const first = await f.ready();
+    const back = f.drop();
+    await until(() => expect(first.status().phase).toBe("retrying"));
+    expect(await first.write(...create(id))).toMatchObject({ local: true });
+    f.hub.close();
+    f.disk.files.release();
+    f.restart();
+    back();
+    const newer = f.tab();
+    f.hold(newer, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
+    newer.open(boardSpec("unrelated", OTHER_SCHEMA));
+    await until(() => expect(newer.state()?.holder).toBe(true));
+  }
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const edits = (id) => ({ id: "w1", method: "cards.setBody", args: { id, body: "edited" }, now: Date.now() });
+  const object = { kind: "board", name: "home" };
+  const olderTakesOver = () => {
+    const other = f.tab();
+    other.open();
+    f.disk.files.release();
+    f.hold(other);
+  };
+
+  for (const [how, sends] of [
+    ["one its tab sends again", (older, write) => older.send({ t: "resend", object, write })],
+    [
+      "the last one of a tab that closed",
+      async (older, write) => {
+        await f.locks.letGo(`${TAB_LOCK_PREFIX}${older.id}`);
+        // The hub hears of its lock before it reads what the tab posted last.
+        older.send({ t: "call", id: 900, op: "write", object, write });
+      },
+    ],
+  ])
+    it(`goes out ahead of ${how}`, async () => {
+      const id = crypto.randomUUID();
+      await savedFirst(id);
+      const older = f.tab();
+      older.open();
+      await until(() => expect(older.status()).toBeTruthy());
+      await sends(older, edits(id));
+      await pause(100);
+      // It made the card that the other edits.
+      expect(f.muts()).toEqual([]);
+      olderTakesOver();
+      await until(() => expect(f.board.ran).toEqual(["w0", "w1"]), 4_000);
+    });
+
+  it("goes out from the hub, in the file's order, once the tabs have sent all of them again", async () => {
+    const id = crypto.randomUUID();
+    await savedFirst(id);
+    const older = f.tab();
+    older.open();
+    // Two tabs send theirs in any order; the file has only w0.
+    older.send({ t: "resend", object, write: edits(id) });
+    const [method, args, w0] = create(id);
+    older.send({ t: "resend", object, write: { id: w0, method, args, now: Date.now() } });
+    await until(() => expect(f.board.ran).toEqual(["w0", "w1"]), 8_000);
+  });
+});
+
 describe("tabs of 0.3.0-beta.1", () => {
   /** Its holder opens a replica of any version with the code it has, and says nothing. */
   const holderBefore = (code) => testHolder(f.sqlite3, f.disk, f.server, undefined, { ...code, schemaVersion: null });
@@ -327,9 +476,42 @@ describe("tabs of 0.3.0-beta.1", () => {
     await until(() => expect(f.board.ran).toEqual(["w1"]), 8_000);
     expect(f.muts().map(({ args }) => args.body)).toEqual(["waits (moved)"]);
   });
+
+  it("aren't taken to have the next build's code because their holder opened a replica of its version", async () => {
+    f.board.schema = OTHER_SCHEMA;
+    f.server.add(new FakeObject("list", "l", []));
+    const older = f.tab();
+    f.hold(older, holderBefore(runner));
+    older.open({ ...boardSpec("l"), kind: "list" });
+    await until(() => expect(older.state()?.holder).toBe(true));
+    const newer = f.tab();
+    newer.send({ t: "holder-wait", waits: true });
+    newer.open(nextSpec);
+    await until(() => expect(newer.status(nextSpec)?.phase).toBe("current"));
+    // The hub learns whose code it is as its own page opens a board.
+    older.open();
+    await until(() => expect(older.messages.some(({ t }) => t === "holder-yielded")).toBe(true), 8_000);
+  });
 });
 
 describe("a holder", () => {
+  it("lists the writes that wait in a replica it can't open, and leaves the file to be opened", async () => {
+    const holder = testHolder(f.sqlite3, f.disk, f.server, undefined, runner);
+    const args = { person: PERSON, object: boardSpec("home"), mode: "saved", adopt: true, ownCode: true };
+    const opened = await holder.open(args);
+    expect(opened.code).toBe(SCHEMA);
+    for (const id of ["w1", "w2"]) await holder.write({ id: opened.id, write: { id, method: "cards.create", args: { id: crypto.randomUUID(), body: "waits" }, now: Date.now(), caller: { userId: PERSON } }, keep: true });
+    await holder.close();
+    f.disk.files.release();
+    const other = testHolder(f.sqlite3, f.disk, f.server, undefined, next);
+    const asked = { person: PERSON, object: { kind: "board", name: "home" }, mode: "saved" };
+    expect(await other.writesSaved(asked)).toEqual(["w1", "w2"]);
+    expect(await other.writesSaved({ ...asked, object: { kind: "board", name: "never opened" } })).toEqual([]);
+    const both = await Promise.all([other.writesSaved(asked), other.open({ ...args, object: nextSpec })]);
+    expect([both[0], both[1].writes.map(({ id }) => id)]).toEqual([["w1", "w2"], ["w1", "w2"]]);
+    await other.close();
+  });
+
   it("doesn't open a replica of another version than its device code's, and leaves its file alone", async () => {
     const args = (schemaVersion) => ({ person: PERSON, object: boardSpec("home", schemaVersion), mode: "saved", adopt: true, ownCode: true });
     const holder = testHolder(f.sqlite3, f.disk, f.server, undefined, runner);

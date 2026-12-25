@@ -87,6 +87,8 @@ export class LinkWrites<Caller> {
   readonly #onSocket = new Set<string>();
   /** What went out for the first time with no replica to save that, until one lists its writes. */
   readonly #unmarked = new Set<string>();
+  /** The open replica has them as never sent, which the tab that sent them again to a restarted hub couldn't say: marked before they go out. */
+  readonly #unsentThere = new Set<string>();
   /** Rises with each flush and each lost socket: a flush that waited for the replica stops when it isn't the last. */
   #turn = 0;
   /** When the first write that couldn't go out was made (the drop limit's clock), or null. */
@@ -104,6 +106,11 @@ export class LinkWrites<Caller> {
   /** Past the drop limits: new writes aren't run in the replica. */
   get lost(): boolean {
     return this.#pastLimits;
+  }
+
+  /** On the current socket newer writes go straight out: the older ones have gone. */
+  get flushed(): boolean {
+    return this.#flushed;
   }
 
   /** What went out with no replica to save that: the next to open is told. */
@@ -148,7 +155,10 @@ export class LinkWrites<Caller> {
     return Date.now() + (this.#offset ?? 0);
   }
 
-  /** Keeps a write and sends it, or keeps it until the socket opens and the older ones have gone. `sent`: what the replica has saved of it. */
+  /**
+   * Keeps a write and sends it, or keeps it until the socket opens and the older ones have gone. `sent`: what the
+   * replica has saved of it, if that is known.
+   */
   keep(write: PendingWrite<Caller>) {
     const marked = write.sent !== false;
     this.pending.add(marked ? { ...write, sent: write.sent === undefined ? undefined : false } : write);
@@ -175,6 +185,8 @@ export class LinkWrites<Caller> {
       void this.#host.markSent?.(late)?.then((saved) => {
         if (!saved) for (const id of late) this.#unmarked.add(id);
       });
+    this.#unsentThere.clear();
+    for (const { id, sent } of listed) if (sent === false && !late.includes(id) && this.pending.maybeSent(id)) this.#unsentThere.add(id);
     if (this.pending.adopt(listed.map((write) => (late.includes(write.id) ? { ...write, sent: true } : write))).length === 0) return false;
     this.#flushed = false;
     this.#keptUnsent();
@@ -188,7 +200,7 @@ export class LinkWrites<Caller> {
     const marked = new Set<string>();
     while (this.#turn === turn && this.#host.socketOpen()) {
       const waiting = this.pending.toSend().filter((write) => !this.#onSocket.has(write.id));
-      const first = waiting.filter((write) => write.sent === false && !marked.has(write.id)).map((write) => write.id);
+      const first = waiting.filter((write) => (write.sent === false || this.#unsentThere.has(write.id)) && !marked.has(write.id)).map((write) => write.id);
       const marking = first.length ? this.#host.markSent?.(first) : null;
       if (marking) {
         for (const id of first) marked.add(id);
@@ -197,7 +209,7 @@ export class LinkWrites<Caller> {
         continue;
       }
       if (!marking) for (const id of first) this.#unmarked.add(id);
-      for (const write of waiting) if (!this.#send(write)) return;
+      for (const write of waiting) if (!this.#send(write, marked.has(write.id))) return;
       this.#flushed = true;
       this.#unsentSince = null;
       if (this.#lostTimer) clearTimeout(this.#lostTimer);
@@ -206,8 +218,10 @@ export class LinkWrites<Caller> {
     }
   }
 
-  #send(write: PendingWrite<Caller>): boolean {
+  #send(write: PendingWrite<Caller>, marked = false): boolean {
     if (!this.#host.send(mut(write))) return false;
+    // A replica that opens later may have it as never sent.
+    if (write.sent === undefined && !marked) this.#unmarked.add(write.id);
     this.#onSocket.add(write.id);
     this.pending.sent(write.id);
     return true;

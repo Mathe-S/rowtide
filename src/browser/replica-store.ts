@@ -51,6 +51,8 @@ export class ReplicaStore {
   readonly fallback: string | null;
   readonly #open = new Map<string, Replica>();
   readonly #opening = new Map<string, Promise<Replica>>();
+  /** Files read without being opened as a replica (`writesSaved`). */
+  readonly #reading = new Map<string, Promise<string[]>>();
   /** How often the disk failed to read each file, since it last could. */
   readonly #unread = new Map<string, number>();
   #closed = false;
@@ -93,10 +95,24 @@ export class ReplicaStore {
     open?.close();
     let opening = this.#opening.get(path);
     if (!opening) {
-      opening = this.#openReplica(path, input).finally(() => this.#opening.delete(path));
+      const reading = this.#reading.get(path)?.catch(() => undefined);
+      opening = (reading ? reading.then(() => this.#openReplica(path, input)) : this.#openReplica(path, input)).finally(() => this.#opening.delete(path));
       this.#opening.set(path, opening);
     }
     return opening;
+  }
+
+  /** The writes that wait in the person's replica of the object, by ID and in order, whatever its schema version. The file is only read, and closed again. */
+  async writesSaved(person: string, object: ReplicaObject): Promise<string[]> {
+    this.#assertOpen();
+    const path = await replicaPath(this.#config.location, person, object);
+    await this.#settle(path);
+    const open = this.#open.get(path);
+    if (open) return open.savedWrites.all().map(({ id }) => id);
+    if (!this.#files.list().includes(path)) return [];
+    const reading = this.#readsWrites(path, person, objectKey(object)).finally(() => this.#reading.delete(path));
+    this.#reading.set(path, reading);
+    return reading;
   }
 
   /** Deletes one replica (the object answered that the person has no access). Returns whether there was one. */
@@ -162,9 +178,27 @@ export class ReplicaStore {
     if (this.#closed) throw new Error("The replica store is closed");
   }
 
-  /** Waits for an open in progress, so a wipe never races it. */
+  #busy(path: string): Promise<unknown> | undefined {
+    return this.#opening.get(path) ?? this.#reading.get(path);
+  }
+
+  /** Waits for an open or a read in progress, so nothing races it. */
   async #settle(path: string) {
-    await this.#opening.get(path)?.catch(() => undefined);
+    for (let busy = this.#busy(path); busy; busy = this.#busy(path)) await busy.catch(() => undefined);
+  }
+
+  async #readsWrites(path: string, person: string, object: string): Promise<string[]> {
+    const db = await this.#files.open(path);
+    try {
+      const header = readHeader(db);
+      // One of someone else, or that isn't a replica, is built again without them.
+      return header?.person === person && header.object === object ? readSavedWrites(db).map(({ id }) => id) : [];
+    } catch (error) {
+      if (notAReplica(error)) return [];
+      throw error;
+    } finally {
+      this.#closeQuietly(path, db);
+    }
   }
 
   /** Closes a database that may not be one (a file that failed to read). */
@@ -177,7 +211,7 @@ export class ReplicaStore {
   }
 
   async #wipeWhere(matches: (path: string) => boolean): Promise<number> {
-    await Promise.all([...this.#opening.keys()].filter(matches).map((path) => this.#settle(path)));
+    await Promise.all([...this.#opening.keys(), ...this.#reading.keys()].filter(matches).map((path) => this.#settle(path)));
     for (const replica of [...this.#open.values()]) if (matches(replica.path)) replica.close();
     const paths = this.#files.list().filter(matches);
     for (const path of paths) this.#files.remove(path);

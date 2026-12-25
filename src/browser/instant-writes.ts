@@ -71,7 +71,8 @@ export type DrainResult = {
 export type ReplaceOptions<Caller> = {
   /**
    * `true`, a link's first opening of the replica: the writes the replica saved
-   * go before the given ones. `false`: the given list is the whole truth,
+   * keep their order, whatever that of the given ones (tabs send them again to a
+   * hub that restarted, each its own), and go before those it lacks. `false`: the given list is the whole truth,
    * and saved writes it lacks are dropped. Left out (a hub from before
    * saved writes): the given ones run, and what else the replica saved stays
    * there untouched for a hub that knows of it.
@@ -98,6 +99,19 @@ export type ReplaceResult<Caller> = {
 };
 
 type RowState = { removed: true } | { removed: false; columns: string[]; row: Json[] };
+
+/** The writes a replica saved, with the given ones that it lacks: each after the one given before it, or else before the next that was saved, or last. */
+function withOthers<Write extends { id: string }>(saved: readonly Write[], given: readonly Write[]): Write[] {
+  const list = [...saved];
+  const at = (id: string | undefined) => list.findIndex((write) => write.id === id);
+  given.forEach((write, index) => {
+    if (at(write.id) >= 0) return;
+    const before = at(given[index - 1]?.id);
+    const next = given.slice(index + 1).find(({ id }) => at(id) >= 0);
+    list.splice(before >= 0 ? before + 1 : next ? at(next.id) : list.length, 0, write);
+  });
+  return list;
+}
 
 /** A held value and a delta's: SQLite's integers past 2^53 come back as BigInt. */
 const sameValue = (held: unknown, sent: Json) => {
@@ -159,13 +173,19 @@ export class ReplicaWrites<Caller> {
       const taken: ReplicaWrite<Caller>[] = [];
       const saved = replica.savedWrites.all<Caller>();
       const listed = new Map(saved.map((write) => [write.id, write]));
-      // A tab that sends its write again doesn't say how its clock was corrected or what it was made for; the saved one does.
-      const known = writes.map((write) => ({ ...listed.get(write.id), ...write }));
+      // A tab that sends its write again doesn't say how its clock was corrected or what it was made for, nor, before a token came, as whom; the saved one does.
+      // One it recorded as refused is over, though a tab that hadn't heard sent it to a hub that restarted.
+      const refused = new Set(replica.savedWrites.ended().filter(({ outcome }) => outcome === "refused").map(({ id }) => id));
+      const known = writes.filter(({ id }) => !refused.has(id)).map((write) => ({ ...listed.get(write.id), ...write, caller: write.caller ?? listed.get(write.id)?.caller ?? null }));
       const others = new Map(known.filter((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion).map((write) => [write.id, write]));
-      const given = new Set(known.filter((write) => !others.has(write.id)).map((write) => write.id));
+      const given = new Map(known.filter((write) => !others.has(write.id)).map((write) => [write.id, write]));
       for (const { id } of saved) others.delete(id);
       for (const write of [...saved, ...others.values()]) {
-        if (given.has(write.id)) continue;
+        const again = given.get(write.id);
+        if (again) {
+          taken.push(again);
+          continue;
+        }
         const end = (outcome: "refused" | "expired", error?: WireError) =>
           over.push({
             id: write.id,
@@ -186,7 +206,7 @@ export class ReplicaWrites<Caller> {
         else if (maxBytes !== undefined && sizeOfWrite(moved) > maxBytes) end("refused", { code: "too_large" });
         else taken.push(caller ? { ...moved, caller } : moved);
       }
-      list = [...taken, ...known.filter((write) => given.has(write.id))];
+      list = withOthers(taken, [...given.values()]);
     }
     let ended: LateOutcome[] = [];
     // Read before the commit too: a read that failed after it would say that nothing changed.

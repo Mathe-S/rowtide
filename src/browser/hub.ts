@@ -276,7 +276,8 @@ export class SyncHub<Caller> {
     this.#tabs.add(tab);
     port.onmessage = (event) => {
       const message = event.data as TabMessage;
-      // A closing tab's lock may be granted before the last it posted is here: only its writes still matter.
+      // A closing tab's lock may be granted before the last it posted is here: only its writes still matter, and which version they were made for.
+      if (!tab.alive && message.t === "open") return void this.#noteOpened(tab, message.object);
       if (!tab.alive && !(message.t === "resend" || (message.t === "call" && message.op === "write"))) return;
       this.#onTab(tab, message, event);
     };
@@ -476,9 +477,7 @@ export class SyncHub<Caller> {
     const key = objectKeyOf(spec);
     if (!tab.objects.has(key)) {
       tab.objects.set(key, spec);
-      // One copy of a kind's migrations: a tab may open many of its objects.
-      const { migrations } = [...tab.opened.values()].find((other) => other.kind === spec.kind && other.schemaVersion === spec.schemaVersion) ?? spec;
-      tab.opened.set(key, { ...spec, migrations });
+      this.#noteOpened(tab, spec);
       if (!tab.code.has(spec.kind)) this.#learnCode(tab, spec.kind, spec.schemaVersion);
       const running = this.#links.get(key);
       // The object is there to say so: after a rollback nothing is known until it has been asked again.
@@ -491,6 +490,12 @@ export class SyncHub<Caller> {
     if (link && (link.pending.size || link.lost)) this.#post(tab, { t: "writes", object: key, pending: link.pending.size, lost: link.lost });
     if (link?.scopes) this.#post(tab, link.scopes);
     if (link?.late.length) this.#post(tab, { t: "late", object: key, outcomes: [...link.late] });
+  }
+
+  #noteOpened(tab: Tab, spec: DeviceObjectSpec) {
+    // One copy of a kind's migrations: a tab may open many of its objects.
+    const { migrations } = [...tab.opened.values()].find((other) => other.kind === spec.kind && other.schemaVersion === spec.schemaVersion) ?? spec;
+    tab.opened.set(objectKeyOf(spec), { ...spec, migrations });
   }
 
   #close(tab: Tab, object: ReplicaObject) {
@@ -944,6 +949,11 @@ export class SyncHub<Caller> {
       session: () => this.#session,
       holder,
       lacksCode: () => this.#lacks(spec),
+      writesSaved: async () => {
+        const session = this.#session;
+        if (!session || session !== made || !this.#holder) throw new Error("No holder reads the file");
+        return this.#holder.call<string[]>("writesSaved", { person: session.person, object: { kind: spec.kind, name: spec.name }, mode: session.mode });
+      },
       token: (options) => this.#tokens.get(options),
       wire: this.#app.wire,
       channels: () => this.#app.channels(tell),
@@ -1019,8 +1029,11 @@ export class SyncHub<Caller> {
     for (const [key, link] of this.#links) {
       const theirs = tabs.filter((tab) => this.#hasCode(tab, link.spec));
       if (!theirs.length) continue;
-      if (!stays(link)) link.stop("reload");
-      else
+      if (!stays(link)) {
+        link.stop("reload");
+        // The object named their version, and no tab is left to hear when it leaves that: the others' asks it again, though it was refused.
+        if (this.#schemas.get(key)?.at === link.spec.schemaVersion) this.#schemas.delete(key);
+      } else
         for (const tab of theirs) {
           this.#closeLive(tab, key);
           link.useScopes(tab.id!, []);

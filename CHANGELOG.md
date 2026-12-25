@@ -24,13 +24,30 @@ such change is listed here with what to do about it.
   another schema version before it had recorded the refusal. The person now hears of it.
 - **A write could run after its person was told that it was refused,** when they lost
   access to the object, the browser closed before the replica was deleted, and they got
-  access again. They are now told once the replica is gone, and that the write may have
-  been saved (`unknown`) when no tab could delete it.
+  access again. A later visit now tells them once the replica is gone, and that the write
+  may have been saved (`unknown`) when no tab could delete it. A tab that is still open
+  hears at once, so there [it can still happen](docs/limitations.md).
 - **A write that had run could be taken back in the list of waiting writes,** when it was
-  sent while no replica was open and every tab then closed the object: the next replica
-  took it for one that was never sent.
+  sent while no replica was open and every tab then closed the object, or when the shared
+  worker had restarted before it went out: the next replica took it for one that was never
+  sent.
 - **A write that a frozen tab ran late stayed in the replica** when the page that made it
   had closed the object meanwhile, though that page had sent it another way.
+- **A write could go out ahead of an older one** that waited in the same replica, such as an
+  edit ahead of the write that made its row, which the server then refused: when the shared
+  worker restarted and the tabs sent their writes again out of order, or when the replicas
+  were with a tab of another schema version. The replica's own order now holds.
+- **The last write of a tab that closed could reach the server as an earlier version made
+  it,** when a tab of a newer version had the object open and the shared worker heard that
+  the first was gone before it read what that had open.
+- **A write that was refused could run after all** when the shared worker restarted before
+  its tab had heard, and the tab sent it again. The refusal that the replica recorded now
+  stands, and the tab hears of it.
+- **An object could stay on `waiting` in every tab** when an older tab was told to reload
+  with writes that waited: as its replica was still opening, or of an object that had refused
+  the newer version before it was deployed. The newer tabs now take them over.
+- **A write sent again before its tab had a token wasn't shown** until the server confirmed
+  it: the replica ran it as no one, and now as the person it was made by.
 
 ## 0.3.0-beta.1
 
