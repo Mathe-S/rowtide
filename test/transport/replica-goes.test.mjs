@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { runner, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
+import { FAKE_COLUMNS } from "../support/transport/fake-object.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
 import { boardSpec, PERSON, QueuedLocks, tabSync, testHub, until } from "../support/transport/test-hub.mjs";
 
@@ -133,6 +134,49 @@ describe("a hand-over while the device is offline", () => {
     await pause(1_000);
     void sync.stop();
     expect(JSON.stringify(seen)).toContain("written offline");
+  });
+});
+
+describe("a holder that goes before it says that a snapshot in pages came", () => {
+  /** The snapshot lacks card b, deleted since: the next holder's catch-up has nothing left to change. */
+  async function scene() {
+    const { holder, holding, sync, replica, answers } = await watching();
+    const fed = [];
+    replica.feedRows((rows) => fed.push(rows)).want("cards");
+    await until(() => expect(fed).toHaveLength(1));
+    const { snapshot } = holder;
+    const came = new Promise((resolve) => {
+      holder.snapshot = async (args) => {
+        await snapshot.call(holder, args);
+        resolve();
+        return new Promise(() => undefined);
+      };
+    });
+    f.board.role = "reader";
+    const lines = [
+      { t: "start", schema: f.board.label, version: 1, life: "first" },
+      { t: "rows", table: "cards", columns: FAKE_COLUMNS, ids: ["a"], rows: [["a", PERSON, "house", 0]] },
+      { t: "end", version: 2 },
+    ];
+    f.server.snapshotAnswers.push(new Response(`[${lines.map((line) => `${JSON.stringify(line)}\n`).join(",")}]`, { headers: { "content-type": "application/json" } }));
+    f.server.openSockets(f.board)[0].connection.send({ t: "snapshot", path: f.board.snapshotPath, schema: f.board.label, n: f.syncs().at(-1).n });
+    await came;
+    f.board.commit({ remove: ["b"] });
+    holding.send({ t: "bye" });
+    await until(() => expect(sync.state.status).toBe("waiting"));
+    await holder.close();
+    f.hold(f.tab());
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: 2 }));
+    await pause(300);
+    const last = { answer: answers.at(-1), fed: fed.at(-1) };
+    await sync.stop();
+    return last;
+  }
+
+  it("leaves no watched query and no feed behind the replica", async () => {
+    const { answer, fed } = await scene();
+    expect(bodies(answer)).toEqual(["house"]);
+    expect(fed.tables.cards.rows.map(([id]) => id)).toEqual(["a"]);
   });
 });
 

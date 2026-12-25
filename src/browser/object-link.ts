@@ -345,6 +345,8 @@ export class ObjectLink<Caller> {
    * was, so the catch-up's delta shows nothing of it.
    */
   #missedNotices = false;
+  /** Tables whose rows a holder may have got without a word of it before it went, in a replica that shows none yet. */
+  #untold: readonly string[] = [];
   /** The replica asked for rows, and answers no query until they are here or the next `sync` makes it forget them. */
   #waitsForRows = false;
   /**
@@ -1425,6 +1427,8 @@ export class ObjectLink<Caller> {
       // reads would otherwise run in the holder ahead of it (about 20 ms on a returning visit).
       let said = opened.version === this.#status.version;
       let toldOfRows = false;
+      // A snapshot in pages, say: they are told with the first version that shows rows.
+      this.#untold = opened.version === null && opened.savedVersion !== null ? (opened.tables ?? []) : [];
       this.#status = { ...this.#status, version: opened.version };
       const sayVersion = () => {
         if (this.#replica?.id !== opened.id) return;
@@ -2058,6 +2062,11 @@ export class ObjectLink<Caller> {
   #changed(tables: string[], version: number | null, phase: ReplicaPhase, notice: string[] | undefined, heldAtVersion = true, changedRows?: ChangedRows, readable = false) {
     const before = this.#status;
     const wasHandedOff = this.#handedOff;
+    if (version !== null && this.#untold.length) {
+      tables = [...new Set([...tables, ...this.#untold])];
+      changedRows = undefined;
+      this.#untold = [];
+    }
     this.#timeCatchUp(phase);
     this.#status = { phase, version };
     this.#watchBehind();
