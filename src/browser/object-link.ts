@@ -549,6 +549,11 @@ export class ObjectLink<Caller> {
     return holder ? holder.saved === true : this.#saves;
   }
 
+  /** What waits as the link ends is for the next replica: this one's saves it, or none has opened here, and the next to may. */
+  get #keeps(): boolean {
+    return this.#saves || !this.#opened;
+  }
+
   /** A tab opened the object. A link stopped for `forbidden` tries again when a tab opens it anew, and one for `reload` when a page loaded since then does. */
   want(tab: string) {
     this.#wanted.add(tab);
@@ -646,7 +651,7 @@ export class ObjectLink<Caller> {
 
   /** No replica has heard how these writes went, and the next to open would send them again, or say that one never went out. */
   get owes(): boolean {
-    return this.#leaveOut.size + this.#ran.size + this.#clearLater.size + this.#heldRefusals.length + this.#unsaved.length + this.#writes.unmarked.length > 0;
+    return this.#handed.length + this.#leaveOut.size + this.#ran.size + this.#clearLater.size + this.#heldRefusals.length + this.#unsaved.length + this.#writes.unmarked.length > 0;
   }
 
   /** A write waits for the object or may still run in the replica, or the replica may hold one that only this link knows to leave out. */
@@ -698,7 +703,7 @@ export class ObjectLink<Caller> {
     const forbidden = reason === "forbidden";
     // No replica takes them up any more: how they end is told with the others.
     if (forbidden) for (const write of this.#handed.splice(0)) this.pending.add({ ...write, tab: null });
-    const { forget, untold, kept } = this.#writes.drop({ code: forbidden ? "forbidden" : "unavailable" }, this.#saves && !forbidden, this.#replicaOpen);
+    const { forget, untold, kept } = this.#writes.drop({ code: forbidden ? "forbidden" : "unavailable" }, this.#keeps && !forbidden, this.#replicaOpen);
     this.#forget(forget);
     this.#handOn(kept);
     if (forbidden) {
@@ -731,7 +736,7 @@ export class ObjectLink<Caller> {
     this.#idleWithWrites = false;
     this.#stalled = this.#behind = this.#broken = false;
     this.#holdRefusals(this.#inbox.map(({ item }) => item));
-    const { forget, kept } = this.#writes.drop({ code: ended ?? "unavailable" }, this.#saves && ended === undefined, this.#replicaOpen);
+    const { forget, kept } = this.#writes.drop({ code: ended ?? "unavailable" }, this.#keeps && ended === undefined, this.#replicaOpen);
     this.#forget(forget);
     this.#handOn(kept);
     this.#closeSocket(1000, "closed");

@@ -186,6 +186,36 @@ describe("a write of the older build whose tab closed as the versions changed", 
     await vi.advanceTimersByTimeAsync(11_000);
     await until(() => expect(f.server.openSockets(f.board)).toEqual([]));
   });
+
+  for (const answer of ["hasn't answered it", "refused it"])
+    it(`isn't lost when its link never had a replica, and the object ${answer} before it was deployed`, async () => {
+      const { older, newer, letGo } = await scene();
+      // The holder has the next build's code: the older version's link starts anew, and only sends.
+      newer.close(nextSpec);
+      await letGo();
+      f.restart();
+      const holding = f.tab();
+      holding.open(boardSpec("unrelated", OTHER_SCHEMA));
+      f.hold(holding, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
+      const asked = f.syncs().length;
+      const closing = f.tab();
+      closing.open();
+      await until(() => expect(f.syncs().length).toBeGreaterThan(asked));
+      if (answer === "refused it") f.board.refuse.add("cards.setBody");
+      else f.board.holdMutations = true;
+      await f.locks.letGo(`${TAB_LOCK_PREFIX}${closing.id}`);
+      post(closing, "last");
+      await until(() => expect(f.muts()).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      f.board.holdMutations = false;
+      deploy(OTHER_SCHEMA);
+      holding.open(nextSpec);
+      await until(() => expect(holding.status(nextSpec)?.phase).toBe("current"), 8_000);
+      if (answer === "refused it") await until(() => expect(holding.late(nextSpec)).toMatchObject([{ id: "w1", outcome: "refused", error: { code: "forbidden" } }]));
+      else await until(() => expect(f.board.ran).toEqual(["w1"]));
+      expect(f.muts().map(({ args }) => args.body)).toEqual(answer === "refused it" ? ["last"] : ["last", "last (moved)"]);
+      await settled(holding);
+    });
 });
 
 describe("a write that waits as the versions change", () => {
