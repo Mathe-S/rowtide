@@ -1925,6 +1925,7 @@ export class ObjectLink<Caller> {
   async #whichRan(): Promise<Map<string, boolean>> {
     const ran = new Map<string, boolean>();
     if (this.#speaks !== SYNC_PROTOCOL) return ran;
+    this.#writes.stopSending();
     const asked = [...this.pending.ids().filter((id) => !this.pending.word(id)), ...this.#handed.map(({ id }) => id)];
     await Promise.all(asked.map(async (id) => {
       const answer = await this.#askRan(id, LAST_WORD_MS);
