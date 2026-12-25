@@ -360,6 +360,14 @@ export const MUTANTS = [
     seed: 8649301154,
   },
   {
+    name: "a link that no tab uses doesn't make way for a tab of another version that opens the object",
+    file: "src/browser/hub.ts",
+    from: "!this.#makeWay(key) && !this.#chooseVersion(key)",
+    to: "!this.#chooseVersion(key)",
+    caught: ["stuck"],
+    seed: 384559217612,
+  },
+  {
     name: "a write is left to the tab that closed on it",
     file: "src/browser/object-link.ts",
     from: "if (answer.local || tab === null || this.#host.hasTab(tab)) return answer;",
@@ -1144,14 +1152,6 @@ export const MUTANTS = [
     to: "writes.map(",
     caught: ["told"],
     seed: 719858869037,
-  },
-  {
-    name: "what an object refused still counts once every tab of the version it named was told to reload",
-    file: "src/browser/hub.ts",
-    from: "if (this.#schemas.get(key)?.at === link.spec.schemaVersion) this.#schemas.delete(key);",
-    to: "",
-    caught: ["stuck"],
-    seed: 192163933436,
   },
   {
     name: "a write taken up after its tab closed the object doesn't open the socket again",

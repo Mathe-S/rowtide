@@ -17,6 +17,9 @@ such change is listed here with what to do about it.
 - **A write that had run could be taken back, or called refused,** when it went out just as
   another tab took over the replicas and the browser closed before the server's answer. It
   now goes out once the replica has saved that it does, or after five seconds.
+- **An object could stay on `waiting` for good** in a tab of another schema version than the
+  tabs before it, when a write of theirs had ended and no one had heard how. Such a tab also
+  no longer waits ten seconds for the link that they left.
 
 ## 0.3.0-beta.2
 
