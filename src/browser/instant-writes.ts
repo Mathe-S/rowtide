@@ -176,7 +176,10 @@ export class ReplicaWrites<Caller> {
       // A tab that sends its write again doesn't say how its clock was corrected or what it was made for, nor, before a token came, as whom; the saved one does.
       // One it recorded as refused is over, though a tab that hadn't heard sent it to a hub that restarted.
       const refused = new Set(replica.savedWrites.ended().filter(({ outcome }) => outcome === "refused").map(({ id }) => id));
-      const known = writes.filter(({ id }) => !refused.has(id)).map((write) => ({ ...listed.get(write.id), ...write, caller: write.caller ?? listed.get(write.id)?.caller ?? null }));
+      // One it saved as sent may have run: the given list can be from before that.
+      const known = writes
+        .filter(({ id }) => !refused.has(id))
+        .map((write) => ({ ...listed.get(write.id), ...write, ...(listed.get(write.id)?.sent ? { sent: true } : {}), caller: write.caller ?? listed.get(write.id)?.caller ?? null }));
       const others = new Map(known.filter((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion).map((write) => [write.id, write]));
       const given = new Map(known.filter((write) => !others.has(write.id)).map((write) => [write.id, write]));
       for (const { id } of saved) others.delete(id);

@@ -1172,8 +1172,8 @@ export const MUTANTS = [
   {
     name: "a replica takes up again a write that it recorded as refused",
     file: "src/browser/instant-writes.ts",
-    from: "writes.filter(({ id }) => !refused.has(id)).map(",
-    to: "writes.map(",
+    from: ".filter(({ id }) => !refused.has(id))",
+    to: "",
     caught: ["told"],
     seed: 719858869037,
   },
@@ -1184,5 +1184,13 @@ export const MUTANTS = [
     to: "return { local: true, value: result.value",
     caught: ["stuck"],
     seed: 1010009619551,
+  },
+  {
+    name: "a list from before a write went out says that it never did",
+    file: "src/browser/instant-writes.ts",
+    from: "...(listed.get(write.id)?.sent ? { sent: true } : {}), ",
+    to: "",
+    caught: ["told"],
+    seed: 715893102740,
   },
 ];
