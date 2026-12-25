@@ -1201,4 +1201,12 @@ export const MUTANTS = [
     caught: ["told"],
     seed: 715892902144,
   },
+  {
+    name: "rows that came without a word of them aren't told once they show",
+    file: "src/browser/object-link.ts",
+    from: "if (version !== null && this.#untold.length) {",
+    to: "if (false) {",
+    caught: ["shown"],
+    seed: 715893137100,
+  },
 ];
