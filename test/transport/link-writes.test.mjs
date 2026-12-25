@@ -156,13 +156,13 @@ describe("link writes", () => {
       const error = { code: "unavailable" };
       expect(told.map(([, { id, outcome, error: why }]) => [id, outcome, why])).toEqual([
         ["ran", "confirmed", undefined],
-        ["refused", "refused", { code: "conflict" }],
+        ["refused", kept ? "kept" : "refused", kept ? undefined : { code: "conflict" }],
         ["sent", kept ? "kept" : "unknown", kept ? undefined : error],
         ["never", kept ? "kept" : "refused", kept ? undefined : error],
       ]);
-      expect(forget).toEqual(kept ? ["ran", "refused"] : ["ran", "refused", "sent", "never"]);
+      expect(forget).toEqual(kept ? ["ran"] : ["ran", "refused", "sent", "never"]);
       expect(untold.map(({ id, outcome }) => [id, outcome])).toEqual(kept ? [] : [["closed", "refused"]]);
-      expect(again.map(({ id }) => id)).toEqual(kept ? ["sent", "never", "closed"] : []);
+      expect(again.map(({ id }) => id)).toEqual(kept ? ["refused", "sent", "never", "closed"] : []);
     }
   });
 

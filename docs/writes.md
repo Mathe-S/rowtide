@@ -224,7 +224,7 @@ A device learns that a write was committed in one of two ways:
 | `confirmed` | The server ran it: a delta's `applied` listed it, or the server answered it and the replica reached that version, or stopped first. | Its rows stay. |
 | `refused`, with `error` | The server refused it, or it was never sent. It didn't run, and nothing sends it again ([one exception](./limitations.md#waiting-writes)). The server's error, or one of Rowtide's: `forbidden`, `unauthenticated` or `unavailable` for a write that was never sent, `cancelled`, `too_old_schema`, `too_large`. | Undone. |
 | `expired` | It didn't run and won't: it was too old to send. | Undone. |
-| `kept` | Not over yet: this page stops, the write stays on the device, and a later page sends it. | Saved in the file. |
+| `kept` | Not over yet: this page stops, the write stays on the device, and a later page sends it, or says that the server had refused it. | Saved in the file. |
 | `unknown`, sometimes with `error` | It was sent, no answer came, and none can any more. It ran once or not at all. Or the person's access ended, and the replica that may still send it couldn't be deleted. | Gone with the replica. |
 
 A refusal leaves no receipt. When a write went out on a socket that dropped, and
