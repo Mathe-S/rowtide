@@ -44,8 +44,9 @@ not kept:
 - when they don't fit a new schema and `migrateWrite` says so: they are
   refused with `too_old_schema`;
 - when the replica is deleted: sign-out, another person signing in, access
-  lost, the browser evicting its files, or a file that is damaged or that the
-  disk failed to read three times in a row;
+  lost, [`unusedMs`](#local-retention) without use, the browser evicting its
+  files, or a file that is damaged or that the disk failed to read three times
+  in a row;
 - when a page of 0.2.0-beta.6 or earlier opens a replica of 0.3, after a
   rollback or in a tab left open: it rebuilds it without them;
 - when the object was wiped while they waited: they are refused with
@@ -125,7 +126,10 @@ says how each works there.
 ## Local retention
 
 - A replica unused for longer than `unusedMs` is deleted the next time a
-  saved store opens. You choose the period; the kit's is 30 days.
+  saved store opens. You choose the period; the kit's is 30 days. It counts as
+  used when it is opened and when rows arrive, so one that was open offline all
+  that time goes too. Writes that still wait in it go with it, and no one hears
+  how they ended.
 - `DeviceSync.signOut()` deletes the person's replicas. A sign-out that
   can't finish at once is finished by the next hub with a holder. Another
   person signing in on the device deletes them too.
