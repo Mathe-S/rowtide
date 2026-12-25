@@ -330,8 +330,8 @@ export const MUTANTS = [
   {
     name: "a write is taken back before the replica forgot it",
     file: "src/browser/link-writes.ts",
-    from: "if (!(await forget())) {",
-    to: "void forget();\n    if (false) {",
+    from: "const forgotten = await forget();",
+    to: "const forgotten = true;\n    void forget();",
     caught: ["told"],
     seed: 4247,
   },
@@ -382,6 +382,14 @@ export const MUTANTS = [
     to: "if (word)",
     caught: ["told"],
     seed: 610816623507,
+  },
+  {
+    name: "writes go out ahead of an older one that is being taken back",
+    file: "src/browser/link-writes.ts",
+    from: "if (this.pending.holding) return void (this.#waitsForHeld = true);",
+    to: "",
+    caught: ["order"],
+    seed: 1052126030002,
   },
   {
     name: "a write is left to the tab that closed on it",

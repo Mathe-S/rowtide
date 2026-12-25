@@ -83,9 +83,16 @@ export class PendingWrites<Caller> {
     if (write && write.sent !== true) this.#writes.set(id, { ...write, sent: true });
   }
 
-  /** Those a new socket gets again, in order. */
+  /** Those a new socket gets again, in order. None made after one that is held: it may go out after all, and they may build on it. */
   toSend(): PendingWrite<Caller>[] {
-    return this.all().filter((write) => !this.#refused.has(write.id) && !this.#held.has(write.id));
+    const all = this.all();
+    const held = all.findIndex((write) => this.#held.has(write.id));
+    return (held < 0 ? all : all.slice(0, held)).filter((write) => !this.#refused.has(write.id));
+  }
+
+  /** One is held, and those made after it wait. */
+  get holding(): boolean {
+    return this.#held.size > 0;
   }
 
   /** Removes the writes a delta confirmed or the object refused; returns the ones that were waiting. */

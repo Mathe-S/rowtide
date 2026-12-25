@@ -269,7 +269,8 @@ this visit and of earlier ones: `id`, `method`, `args`, `madeAt` (on the
 server's clock) and `sent`. `cancelWrite(id)` takes back one that was never
 sent: it is undone here, taken out of the file, and its tab hears `refused`
 with `cancelled`. It answers false when the write isn't waiting, may have been
-sent, or can't be taken out of the file now, and then nothing has changed.
+sent, or can't be taken out of the file now, and then nothing has changed. Writes
+made after it wait for that answer, since they may build on it.
 
 <!-- excerpt: examples/excerpts/browser/writes.tsx#writes-pending -->
 ```ts
