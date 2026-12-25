@@ -1,11 +1,11 @@
-import { CATCH_UP_WINDOW_MS, MAX_SCOPE_SIZE, MAX_SCOPES, migrationsIn, scopeKey, scopeOf, SYNC_PROTOCOL, type Json, type NotLocalReason, type SyncErrorCode, type WriteOutcome } from "../core/index.js";
+import { CATCH_UP_WINDOW_MS, MAX_SCOPE_SIZE, MAX_SCOPES, migrationsIn, scopeKey, scopeOf, SYNC_PROTOCOL, type Json, type NotLocalReason, type SyncErrorCode, type WireError, type WriteOutcome } from "../core/index.js";
 import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
 import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./replica.js";
 import type { ChangedRows } from "./row-changes.js";
 import type { ReplicaState, DrainArgs, ForgetArgs, HolderDrainResult, HolderWriteResult, OpenArgs, OpenedReplica, OtherCode, RememberArgs, RowsArgs, SnapshotOutcome, UseScopesArgs, WriteArgs } from "./holder.js";
 import type { ReplicaInboxItem, DrainResult, ReplicaWrite, WriteSettled } from "./instant-writes.js";
-import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
+import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, type EndedWrite, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
 import type {
   CaughtUp,
@@ -140,8 +140,10 @@ const BEHIND_LOOK_MS = 30_000;
 /** The phases in which the replica hears nothing from the object. */
 const BEHIND_PHASES: ReadonlySet<ReplicaPhase> = new Set(["connecting", "retrying"]);
 
-/** How long a refused link waits for the object's word on the writes it sent just before. */
+/** How long a refused link waits for the object's word on the writes it sent, and on whether the others ran on an earlier visit. */
 const LAST_WORD_MS = 2_000;
+/** How a write ends that was never sent, as the person's access does. */
+const NO_ACCESS: WireError = { code: "forbidden" };
 /** How long the object may take to say whether a mutation ran. */
 export const OUTCOME_WAIT_MS = 10_000;
 /** How often it is asked in vain about a write of an earlier visit before the person hears that it may have run. */
@@ -365,6 +367,8 @@ export class ObjectLink<Caller> {
   #unsaved: LateOutcome[] = [];
   /** Writes the replica gave up that may have run: told as such only once the object has been asked. */
   #unsure: LateOutcome[] = [];
+  /** Writes that ended with the person's access, while the replica is being deleted: told after it. */
+  #ends: EndedWrite<Caller>[] | null = null;
   /** How often the object was asked about those and said nothing. */
   #vainAsks = 0;
   #askingUnsure = false;
@@ -713,7 +717,7 @@ export class ObjectLink<Caller> {
     this.#stalled = this.#behind = this.#broken = false;
     this.#idleWithWrites = false;
     this.#holdRefusals(this.#inbox.map(({ item }) => item));
-    this.#letGo(reason);
+    this.#letGo();
     this.#closeSocket(1000, reason);
     this.#clearTimers();
     this.#setPhase(reason);
@@ -1006,6 +1010,10 @@ export class ObjectLink<Caller> {
     const word = this.pending.word(id);
     if (word) return Promise.resolve({ ran: word.ok });
     if (!this.#numbered || this.#speaks !== SYNC_PROTOCOL) return Promise.resolve(null);
+    return this.#askRan(id, OUTCOME_WAIT_MS);
+  }
+
+  #askRan(id: string, ms: number): Promise<{ ran: boolean } | null> {
     return new Promise((resolve) => {
       const done = (answer: { ran: boolean } | null) => {
         clearTimeout(timer);
@@ -1014,7 +1022,7 @@ export class ObjectLink<Caller> {
         if (waiting?.size === 0) this.#asks.delete(id);
         resolve(answer);
       };
-      const timer = setTimeout(() => done(null), OUTCOME_WAIT_MS);
+      const timer = setTimeout(() => done(null), ms);
       const waiting = this.#asks.get(id);
       if (waiting) return void waiting.add(done);
       this.#asks.set(id, new Set([done]));
@@ -1047,8 +1055,7 @@ export class ObjectLink<Caller> {
       asked.forEach((outcome, index) => {
         const answer = answers[index];
         if (answer?.ran) return;
-        // Receipts are kept this long: without one, a write made since hasn't run.
-        const sure = answer && this.#writes.objectNow() - outcome.madeAt < CATCH_UP_WINDOW_MS;
+        const sure = answer && this.#hasReceipt(outcome.madeAt);
         told.push(sure ? { ...outcome, outcome: outcome.error ? "refused" : "expired" } : outcome);
       });
       this.#unsure = this.#unsure.filter((outcome) => !asked.includes(outcome));
@@ -1057,6 +1064,11 @@ export class ObjectLink<Caller> {
     } finally {
       this.#askingUnsure = false;
     }
+  }
+
+  /** Receipts are kept this long: with none, a write made since hasn't run. */
+  #hasReceipt(madeAt: number): boolean {
+    return this.#writes.objectNow() - madeAt < CATCH_UP_WINDOW_MS;
   }
 
   /** Before writes go out for the first time: the replica saves that they may have run. */
@@ -1303,18 +1315,12 @@ export class ObjectLink<Caller> {
     return true;
   }
 
-  /** A link that stopped sends nothing: its writes wait in the replica, or end with it. */
-  #letGo(reason: StopReason) {
-    const forbidden = reason === "forbidden";
-    // No replica takes them up any more: how they end is told with the others.
-    if (forbidden) for (const write of this.#handed.splice(0)) this.pending.add({ ...write, tab: null });
-    const { forget, untold, kept } = this.#writes.drop({ code: forbidden ? "forbidden" : "unavailable" }, this.#keeps && !forbidden, this.#replicaOpen);
+  /** A link that stopped sends nothing: its writes wait in the replica, or end with the person's access. */
+  #letGo() {
+    if (this.#stopped === "forbidden") return this.#endAll();
+    const { forget, kept } = this.#writes.drop({ code: "unavailable" }, this.#keeps, this.#replicaOpen);
     this.#forget(forget);
     this.#handOn(kept);
-    if (!forbidden) return;
-    // The replica goes, and its list with it: the tabs hear from here, once it has gone (`#forbidden`).
-    const told = new Set(this.#late.map(({ id }) => id));
-    this.#unsaved = [...this.#late, ...this.#unsaved.filter(({ id }) => !told.has(id)), ...this.#unsure.splice(0), ...untold];
   }
 
   /** Has the open replica list a write this link already sends, and run it if it can. One without rows yet runs it over the snapshot. */
@@ -1408,7 +1414,7 @@ export class ObjectLink<Caller> {
       this.#handed.splice(0, this.#handed.length, ...this.#handed.filter((write) => !handed.includes(write)));
       this.#takeUp(opened);
       // Stopped while it opened: its writes wait in the replica, as they would had it stopped now. Held here, they would keep the link from ever making way for another version.
-      if (this.#stopped && !this.#closed) this.#letGo(this.#stopped);
+      if (this.#stopped && !this.#closed) this.#letGo();
       this.#step("replica-opened");
       // A tab reads a replica only once it knows the replica has rows, and while the socket can't open the phase doesn't
       // change again. So say the version here, once: after the catch-up request has left, since the tabs' first
@@ -1881,20 +1887,74 @@ export class ObjectLink<Caller> {
     this.#resyncLater();
   }
 
+  /** The person has no access any more: the replica goes, and its waiting writes with it. */
   async #forbidden() {
     this.#replica = null;
     this.#status = { ...this.#status, version: null };
     // Its refusals of the writes sent after `sync` are right behind: without them, those might have run.
-    await this.#lastWord();
+    const [ran] = await Promise.all([this.#whichRan(), this.#lastWord()]);
     if (this.#stopped || this.#closed) return;
+    // No replica takes these up any more: how they end is told with the others.
+    for (const write of this.#handed.splice(0)) this.pending.add({ ...write, tab: null });
+    for (const { id, now } of this.pending.all()) {
+      if (this.pending.word(id)) continue;
+      if (ran.get(id)) this.pending.answered(id, 0);
+      else if (ran.has(id) && this.#hasReceipt(now)) this.pending.refused(id, NO_ACCESS);
+    }
     this.#holds([]);
+    this.#ends = [];
     this.stop("forbidden");
-    const gone = await this.#host.wipeReplica(this.spec);
-    if (this.#closed) return;
+    const gone = await this.#wiped();
     // Not before: in a browser that closes first the replica is still there, and sends the writes should the person get access again.
-    // So it may where there was no holder to delete it, and no one can say then that they are refused.
-    if (gone === false) this.#unsaved = this.#unsaved.map((end) => (end.outcome === "refused" && end.error?.code === "forbidden" ? { ...end, outcome: "unknown" } : end));
-    this.#setLate(this.#unsaved);
+    const ends = this.#ends;
+    this.#ends = null;
+    this.#tellEnds(ends, gone);
+  }
+
+  /**
+   * Which of the waiting writes ran, as far as the object says: a person's receipts stay theirs without access.
+   * What an earlier visit saved isn't enough. It has a write as never sent that went out while no tab could note it.
+   */
+  async #whichRan(): Promise<Map<string, boolean>> {
+    const ran = new Map<string, boolean>();
+    if (this.#speaks !== SYNC_PROTOCOL) return ran;
+    const asked = [...this.pending.ids().filter((id) => !this.pending.word(id)), ...this.#handed.map(({ id }) => id)];
+    await Promise.all(asked.map(async (id) => {
+      const answer = await this.#askRan(id, LAST_WORD_MS);
+      if (answer) ran.set(id, answer.ran);
+    }));
+    return ran;
+  }
+
+  /** The waiting writes end with the person's access: a replica that opens after all doesn't send them. */
+  #endAll() {
+    const ends = this.#writes.end(NO_ACCESS);
+    this.#forget(ends.map(({ write }) => write.id));
+    // The replica's own list goes with it.
+    const told = new Set(this.#late.map(({ id }) => id));
+    this.#unsaved = [...this.#late, ...this.#unsaved.filter(({ id }) => !told.has(id)), ...this.#unsure.splice(0)];
+    if (this.#ends) this.#ends.push(...ends);
+    // One that opened too late for that: these are its own.
+    else this.#tellEnds(ends, false);
+  }
+
+  /** `gone`: the replica is deleted. Else a later visit may send them, and no one can say that they are refused, whatever the object said. */
+  #tellEnds(ends: readonly EndedWrite<Caller>[], gone: boolean) {
+    const { untold } = this.#writes.tell(gone ? ends : ends.map(({ write, end }) => ({ write, end: end.outcome === "refused" ? { ...end, outcome: "unknown" } : end })));
+    const link = this.#current;
+    // A tab may have opened it anew meanwhile, or another link have its place.
+    if (link !== this || this.#stopped !== "forbidden") return link.#unrecorded(untold);
+    this.#unsaved = [...this.#unsaved, ...untold];
+    if (!this.#closed) this.#setLate(this.#unsaved);
+  }
+
+  /** Whether the replica is deleted. A frozen holder deletes it once it wakes, and the tabs don't wait for that. */
+  async #wiped(): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), this.#host.stallMs ?? HOLDER_STALL_MS)));
+    const gone = await Promise.race([this.#host.wipeReplica(this.spec), late]);
+    clearTimeout(timer);
+    return gone === true;
   }
 
   async #sendSync(holder: Holder, id: number) {

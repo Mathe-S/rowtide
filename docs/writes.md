@@ -88,8 +88,10 @@ what they may do:
   with the writes in it. The tabs that made them hear `refused` with
   `unauthenticated`, or `unknown` for one that was sent. None is ever sent as
   the other person.
-- **Their access ended meanwhile.** The server refuses `sync` and each write.
-  The writes end as `refused` with `forbidden` and the replica is deleted.
+- **Their access ended meanwhile.** The server refuses `sync`, and says which
+  of the writes had run on an earlier visit. The replica is deleted, and then the
+  tabs hear that the others are `refused` with `forbidden`. They hear `unknown`
+  when no tab could delete it within five seconds: a later visit may still send them.
 - **They are gone for longer.** Queries and writes answer `not-ready` until
   there is a token. What waits stays, for as long as
   [`savedWrites.maxAgeMs`](#writes-that-outlive-the-browser).
@@ -223,7 +225,7 @@ A device learns that a write was committed in one of two ways:
 | `refused`, with `error` | The server refused it, or it was never sent. It didn't run, and nothing sends it again ([one exception](./limitations.md#waiting-writes)). The server's error, or one of Rowtide's: `forbidden`, `unauthenticated` or `unavailable` for a write that was never sent, `cancelled`, `too_old_schema`, `too_large`. | Undone. |
 | `expired` | It didn't run and won't: it was too old to send. | Undone. |
 | `kept` | Not over yet: this page stops, the write stays on the device, and a later page sends it. | Saved in the file. |
-| `unknown`, sometimes with `error` | It was sent, no answer came, and none can any more. It ran once or not at all. | Gone with the replica. |
+| `unknown`, sometimes with `error` | It was sent, no answer came, and none can any more. It ran once or not at all. Or the person's access ended, and the replica that may still send it couldn't be deleted. | Gone with the replica. |
 
 A refusal leaves no receipt. When a write went out on a socket that dropped, and
 again on the next one, the first copy can arrive after the second was refused. It
@@ -242,9 +244,9 @@ write ends later, and then shows among the
 
 `unknown` is rare. It takes a write that was sent, a socket that dropped
 before the answer, and an end that comes before the next socket: the person
-signed out or lost access, or the replica was in memory and its last tab
-closed. Say that it may not have been saved, not that it wasn't. Where a
-later page can still ask, Rowtide asks by itself before it says anything.
+signed out, or the replica was in memory and its last tab closed. Say that it
+may not have been saved, not that it wasn't. Where Rowtide can still ask the
+server, as when access ends or on a later page, it does so before it says anything.
 
 **Asking by ID.** `ReplicaHandle.outcome(id)` asks the server whether a write
 ran, and answers from its receipt: `{ ran: true }`, `{ ran: false }`, or null

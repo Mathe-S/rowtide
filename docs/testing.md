@@ -122,4 +122,7 @@ assert.equal((await remove(idOf("tea"))).status, 200); // Bo's own.
 - **Start the server on storage of its own** (`wrangler dev --persist-to <new folder>`), or
   the last run's rows are in this one.
 - **Rebuild the page first.** `wrangler dev` serves what `vite build` made.
+- **Two people in Playwright's WebKit on macOS share one private file system,** also
+  in contexts or profiles of their own, for pages of one origin. Two people there delete
+  each other's replicas, and writes that waited seem lost. Give the second another engine.
 - **A method alone** needs no browser: call it with a token as above.

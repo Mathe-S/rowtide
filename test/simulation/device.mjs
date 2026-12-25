@@ -885,12 +885,12 @@ export class SimDevice {
 
   /**
    * The hub ends, and with it what it alone knew (docs/limitations.md): that a write went out while no tab had the
-   * replica open, or was refused then, and that access ended, which a tab heard of for its writes before the replica was deleted.
+   * replica open, or was refused then.
    */
   #hubForgets() {
     for (const { object, replica, path } of this.places) {
       if (this.disk.files.list().includes(path))
-        for (const write of this.writes.values()) if (write.object === object && write.heard?.outcome === "refused" && (write.alone || (write.heard.error?.code === "forbidden" && !this.#refusals.has(write.id)))) write.unrecorded = true;
+        for (const write of this.writes.values()) if (write.object === object && write.heard?.outcome === "refused" && write.alone) write.unrecorded = true;
       const recorded = replica && !replica.closed ? this.#look(() => replica.savedWrites.all()).filter(({ sent }) => sent !== false).map(({ id }) => id) : [];
       for (const write of this.writes.values()) if (write.object === object && write.alone && !recorded.includes(write.id)) write.unmarked = true;
     }
