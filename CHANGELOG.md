@@ -4,10 +4,10 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
-## Unreleased
+## 0.3.0-beta.3
 
-Fixes rare faults in how a waiting write ends as a tab or the browser closes, and one with
-tabs of two schema versions.
+Under the npm tag `next`. Fixes rare faults in how a waiting write ends as a tab or the
+browser closes, in what a watched query shows then, and with code of two schema versions.
 
 - **A person who lost access could hear that a write was refused though it had run.** The
   device now asks the server which of its waiting writes ran before it says how they ended.
@@ -16,12 +16,28 @@ tabs of two schema versions.
   delete it in five seconds. After a deploy that came with the refusal it hears `kept`, and
   the next page that the write was refused.
 - **A write that had run could be taken back, or called refused,** when it went out just as
-  another tab took over the replicas. It now goes out once the replica has saved that it
-  does, or after five seconds.
-- **A refused write could go out again, and run,** when its tab had closed and no replica was
-  open to record the refusal.
+  another tab took over the replicas, or as its replica opened again. It now goes out once
+  the replica has saved that it does, or after five seconds.
+- **A refused write could go out again, and run,** when no replica recorded the refusal: none
+  was open, or the tab with the replicas closed first.
 - **Writes could go out ahead of an older one** that they may build on, when `cancelWrite`
-  couldn't take that one back. They now wait until it is known.
+  couldn't take that one back, or when their tab closed as the replica opened, also after the
+  shared worker started again. They now wait for it.
+- **A watched query could keep an old answer** when the tab with the replicas closed, or the
+  shared worker started again, as a snapshot came.
+- **A page could stay without an answer from the replica** when the shared worker started
+  again while the replica waited for rows, and the device had no connection.
+- **A part of the rows that a page opened could stay out** until the socket dropped, when the
+  replica had failed at a message, say with a full disk, as a snapshot came.
+- **A write could stay unsent until its object was opened again,** and its `settled` open, when
+  its tab closed the object and the shared worker started again. It now goes out. The tab
+  hears `kept`.
+- **A write made offline could be lost** when the browser closed, if its replica had been open
+  for more than `unusedMs` over an object that never changed. A write now counts as use.
+- **A write could run twice** when the shared worker ended before it answered the tab, and the
+  tab closed that object before the next worker came.
+- **A write made before a deploy could stay on top of later changes** until the next reconnect,
+  when it ran while its replica couldn't be opened.
 - **An object could stay on `waiting` for good** in a tab of another schema version than the
   tabs before it.
 
