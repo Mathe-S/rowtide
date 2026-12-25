@@ -22,6 +22,15 @@ such change is listed here with what to do about it.
   to open takes the first up, and the second goes out once the network is back.
 - **A write the server had refused could be sent again** when the replica stopped for
   another schema version before it had recorded the refusal. The person now hears of it.
+- **A write could run after its person was told that it was refused,** when they lost
+  access to the object, the browser closed before the replica was deleted, and they got
+  access again. They are now told once the replica is gone, and that the write may have
+  been saved (`unknown`) when no tab could delete it.
+- **A write that had run could be taken back in the list of waiting writes,** when it was
+  sent while no replica was open and every tab then closed the object: the next replica
+  took it for one that was never sent.
+- **A write that a frozen tab ran late stayed in the replica** when the page that made it
+  had closed the object meanwhile, though that page had sent it another way.
 
 ## 0.3.0-beta.1
 

@@ -245,10 +245,17 @@ schema version, and **the server says which**: the version it last named.
   tabs of the other read `waiting` until they are reloaded.
 
 Two objects may name different versions for a while, as a deploy reaches them
-one after the other. The replicas then go to the newer code and stay there: the
-older tabs use the server for the objects that aren't there yet. They go to
-older code only when no object has the version of the newer one, as after a
-rollback.
+one after the other, and the replicas of all objects are with one tab. That is
+the tab whose code does the most for the replicas in use:
+
+1. The one with the newest code that some object already names. The older tabs
+   use the server for the objects that aren't there yet.
+2. Where that is the same, as after a rollback or a deploy of rules alone, the
+   one whose code opens the most of them.
+
+A replica that has stopped, for a person without access or because it is too
+large, isn't in use. The replicas only ever go to a tab that does more by this
+rule than the one that holds them, so they don't go to and fro.
 
 ### A holder tab that stops answering
 

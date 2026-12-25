@@ -4,7 +4,7 @@ import { runner } from "../support/transport/app.mjs";
 import { FakeObject } from "../support/transport/fake-object.mjs";
 import { fakeClock, hubFixture } from "../support/transport/fixture.mjs";
 import { tabsScene } from "../support/transport/tabs.mjs";
-import { PERSON, until } from "../support/transport/test-hub.mjs";
+import { boardSpec, PERSON, until } from "../support/transport/test-hub.mjs";
 import { deployTo, next, nextSpec } from "../support/transport/two-schemas.mjs";
 
 // A deploy that only adds a migration leaves the shared worker's file, and so
@@ -33,6 +33,9 @@ const toldToReload = (...tabs) =>
   }, 8_000);
 const setBody = ({ replica }, id, body) => replica.write("cards.setBody", { id, body });
 const bodyOf = async ({ replica }, id) => (await replica.query("cards.get", { id })).value?.body;
+/** A kind that both builds have the same, and its object. */
+const list = { ...boardSpec("l"), kind: "list" };
+const withList = () => f.server.add(new FakeObject("list", "l", []));
 const syncsAs = (schema) => f.syncs().filter((message) => message.schema.startsWith(schema));
 
 describe("a tab of the next build on the hub of the one before", () => {
@@ -222,6 +225,48 @@ describe("a tab of the next build on the hub of the one before", () => {
     expect([starts, newer.sync.state.holding, newer.replica.status.phase]).toEqual([["older", "newer"], true, "current"]);
     await close();
   });
+
+  for (const [how, phase, refuse] of [
+    ["the person has no access to it", "forbidden", () => f.board.forbidden.add(PERSON)],
+    ["it is too large for them", "too-large", () => (f.board.answerNextSync = { t: "error", error: { code: "too_large" } })],
+  ])
+    it(`gives the replicas back once when its object stops, as ${how}`, async () => {
+      const { build, open, close, sqliteWorker } = tabsScene(f);
+      const other = f.server.add(new FakeObject(f.board.kind, "other", [["x", PERSON, "of the other", 0]]));
+      const hub = build();
+      const starts = [];
+      const older = open(hub, 1_000, { boards: ["other"], worker: noted(starts, "older", sqliteWorker, runner) });
+      await ready(older);
+      deploy(OTHER_SCHEMA);
+      const newer = open(hub, 2_000, { code: next, worker: noted(starts, "newer", sqliteWorker, next) });
+      await ready(newer);
+      await until(() => expect(older.replica.status.phase).toBe("waiting"));
+      refuse();
+      deploy(OTHER_SCHEMA);
+      await until(() => expect(newer.replica.status.phase).toBe(phase), 8_000);
+      await ready(older);
+      deploy(SCHEMA, other);
+      await ready(older);
+      await settle();
+      expect(starts).toEqual(["older", "newer", "older"]);
+      await close();
+    });
+
+  it("isn't told to reload by an object that stopped as the older tabs were", async () => {
+    // Both builds have the list the same: its link stops with the older tab, and starts again for the newer one.
+    withList();
+    const older = f.tab();
+    f.hold(older);
+    older.open();
+    older.open(list);
+    await f.current(older);
+    deploy(OTHER_SCHEMA);
+    await until(() => expect(older.status(list)?.phase).toBe("reload"), 8_000);
+    const newer = f.tab();
+    newer.open(list);
+    await until(() => expect(newer.status(list)?.phase).toBe("current"));
+    expect(newer.messages.filter((message) => message.t === "status").map(({ status }) => status.phase)).not.toContain("reload");
+  });
 });
 
 describe("a tab of the build before on the hub of the next", () => {
@@ -257,6 +302,24 @@ describe("a tab of the build before on the hub of the next", () => {
     await ready(newer);
     await toldToReload(older);
     expect(newer.reloads).toEqual([]);
+    await close();
+  });
+
+  it("gets it too while the newer tab's replica of another kind, which both builds have the same, is in use", async () => {
+    const { build, open, close } = tabsScene(f);
+    withList();
+    const hub = build();
+    f.board.schema = OTHER_SCHEMA;
+    const newer = open(hub, 1_000, { code: next });
+    const newerList = newer.sync.open(list);
+    await ready(newer);
+    deploy(SCHEMA);
+    await until(() => expect(newer.replica.status.phase).toBe("schema-mismatch"));
+    const older = open(hub, 2_000);
+    older.sync.open(list);
+    await ready(older);
+    await until(() => expect(newerList.status.phase).toBe("current"));
+    expect([older.sync.state.holding, newer.sync.state.holding]).toEqual([true, false]);
     await close();
   });
 });
@@ -303,6 +366,22 @@ describe("a tab whose version has as many migrations and other rules", () => {
     expect((await second.replica.query("cards.mine", {})).value).toHaveLength(2);
     // Neither is known to be the newer one.
     expect([...first.reloads, ...second.reloads]).toEqual([]);
+    await close();
+  });
+
+  it("gets it too while the holder's replica of another kind, which both builds have the same, is in use", async () => {
+    const { build, open, close } = tabsScene(f);
+    withList();
+    const hub = build();
+    const first = open(hub, 1_000);
+    const firstList = first.sync.open(list);
+    await ready(first);
+    const second = open(hub, 2_000, { code: otherRules });
+    second.sync.open(list);
+    deploy(OTHER_RULES);
+    await ready(second);
+    await until(() => expect(firstList.status.phase).toBe("current"));
+    expect([first.sync.state.holding, second.sync.state.holding]).toEqual([false, true]);
     await close();
   });
 });

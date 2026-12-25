@@ -169,6 +169,23 @@ describe("a write of the older build whose tab closed as the versions changed", 
     await until(() => expect(newer.late(nextSpec)).toMatchObject([{ id: "w1", outcome: "unknown", error: { code: "forbidden" } }]));
     expect(f.muts()).toEqual([]);
   });
+
+  it("goes out as it is to an object that is still of its version, though no replica will open for it", async () => {
+    fakeClock();
+    const { older, newer, letGo } = await scene();
+    newer.close(nextSpec);
+    await letGo();
+    // The holder has the next build's code by now, and no tab the older one's.
+    newer.open(boardSpec("unrelated", OTHER_SCHEMA));
+    f.hold(newer, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
+    await vi.advanceTimersByTimeAsync(11_000);
+    await until(() => expect(f.server.openSockets(f.board)).toEqual([]));
+    post(older, "last");
+    await until(() => expect(f.board.ran).toEqual(["w1"]));
+    expect(f.muts().map(({ args }) => args.body)).toEqual(["last"]);
+    await vi.advanceTimersByTimeAsync(11_000);
+    await until(() => expect(f.server.openSockets(f.board)).toEqual([]));
+  });
 });
 
 describe("a write that waits as the versions change", () => {
@@ -212,6 +229,21 @@ describe("a write that waits as the versions change", () => {
     f.hold(newer, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
     await until(() => expect(f.board.ran).toEqual(["w1"]));
     expect(f.muts().map(({ args }) => args.body)).toEqual(["waits (moved)"]);
+  });
+
+  it("has one end when its tab sends it again and the person may no longer open the object", async () => {
+    f.board.schema = OTHER_SCHEMA;
+    f.board.forbidden.add(PERSON);
+    const newer = f.tab();
+    f.hold(newer, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
+    newer.open(nextSpec);
+    await until(() => expect(newer.status(nextSpec)?.phase).toBe("forbidden"));
+    const older = f.tab();
+    older.open();
+    older.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "waits" }, now: Date.now() } });
+    await until(() => expect(older.settled("w1")).toMatchObject({ outcome: "unknown", error: { code: "forbidden" } }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect([older.messages.filter((message) => message.t === "settled").length, newer.late(nextSpec) ?? []]).toEqual([1, []]);
   });
 
   it("goes out as the newer build made it before an older tab's link takes over", async () => {
