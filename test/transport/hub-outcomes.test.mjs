@@ -551,6 +551,60 @@ describe("the list of waiting writes", () => {
     expect(await on.cancel("w1")).toBe(false);
   });
 
+  describe("while a replica opens in another tab", () => {
+    /** With no tab to hold the replicas the hub asked the object for its schema, and heard it once the next tab's replica was opening, which lasts until `lets()`. */
+    async function opening(deps) {
+      f.restart(deps);
+      const holding = await f.ready();
+      const on = f.tab();
+      on.open();
+      await f.current(on);
+      const back = await offline(on);
+      await setBody(on, "w1", "a", "waits");
+      await f.locks.letGo(`${TAB_LOCK_PREFIX}${holding.id}`);
+      f.disk.files.release();
+      const answers = [];
+      const receive = f.board.receive.bind(f.board);
+      f.board.receive = (connection, message) => (message.t === "sync" ? void answers.push(() => receive(connection, message)) : receive(connection, message));
+      f.board.holdMutations = true;
+      back();
+      await until(() => expect(answers).toHaveLength(1), 8_000);
+      const holder = f.holder();
+      const open = holder.open.bind(holder);
+      let lets;
+      const gate = new Promise((resolve) => (lets = resolve));
+      const opens = new Promise((resolve) => {
+        holder.open = async (args) => {
+          resolve();
+          await gate;
+          return open(args);
+        };
+      });
+      f.hold(on, holder);
+      await opens;
+      f.board.receive = receive;
+      answers[0]();
+      return { lets };
+    }
+
+    it("sends a write only once the replica has it as sent", async () => {
+      const { lets } = await opening();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(f.muts()).toEqual([]);
+      lets();
+      await until(() => expect(f.board.held).toHaveLength(1));
+      f.server.objects.delete(f.board.path);
+      const on = await nextVisit();
+      await until(async () => expect(await on.waiting()).toMatchObject([{ id: "w1", sent: true }]));
+      expect(await on.cancel("w1")).toBe(false);
+    });
+
+    it("sends it all the same when the replica takes too long to open", async () => {
+      await opening({ stallMs: 100 });
+      await until(() => expect(f.board.held).toHaveLength(1));
+    });
+  });
+
   it("says a write may have run once it has gone out on a later socket", async () => {
     const before = await f.ready();
     const back = await offline(before);
