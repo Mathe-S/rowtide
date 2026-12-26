@@ -436,6 +436,39 @@ describe("a write that waits as the versions change", () => {
     expect([older.messages.filter((message) => message.t === "settled").length, newer.late(nextSpec) ?? []]).toEqual([1, []]);
   });
 
+  it("goes out after one of the newer build that its person failed to take back as the replica opened again", async () => {
+    f.board.schema = OTHER_SCHEMA;
+    const newer = f.tab();
+    const holder = testHolder(f.sqlite3, f.disk, f.server, undefined, next);
+    f.hold(newer, holder);
+    newer.open(nextSpec);
+    const older = f.tab();
+    older.open();
+    await until(() => expect(newer.status(nextSpec)?.phase).toBe("current"));
+    const back = f.drop();
+    await until(() => expect(newer.status(nextSpec)?.phase).toBe("retrying"));
+    await newer.write("cards.setBody", { id: "a", body: "first" }, "w0");
+    const forget = holder.forget.bind(holder);
+    let lets;
+    const forgotten = new Promise((resolve) => {
+      holder.forget = async (args) => {
+        const tables = await forget(args);
+        resolve();
+        await new Promise((go) => (lets = go));
+        return tables;
+      };
+    });
+    const cancelled = newer.cancel("w0", nextSpec);
+    await forgotten;
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${older.id}`);
+    post(older, "second");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    lets();
+    expect(await cancelled).toBe(false);
+    back();
+    await until(() => expect(f.board.ran).toEqual(["w0", "w1"]), 8_000);
+  });
+
   it("goes out as the newer build made it before an older tab's link takes over", async () => {
     const { build, open, close } = tabsScene(f);
     f.board.schema = OTHER_SCHEMA;
