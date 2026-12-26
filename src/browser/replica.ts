@@ -504,12 +504,8 @@ export class Replica {
     return this.#storage;
   }
 
-  /**
-   * The `sync` to send on a new socket or after `out-of-step`: the label and
-   * saved version, or no version before the first snapshot. Forgets rows
-   * asked for on an earlier socket; the catch-up asks again.
-   */
-  syncMessage(): SyncMessage {
+  /** Goes back to the saved version, and forgets the rows asked for on an earlier socket: the next catch-up asks again. */
+  toSaved() {
     this.#assertOpen();
     this.#pending.clear();
     this.#jump = null;
@@ -517,6 +513,14 @@ export class Replica {
     this.#moving = null;
     this.#stream = this.#saved;
     this.#proven = this.#saved;
+  }
+
+  /**
+   * The `sync` to send on a new socket or after `out-of-step`: the label and
+   * saved version (`toSaved`), or no version before the first snapshot.
+   */
+  syncMessage(): SyncMessage {
+    this.toSaved();
     const scopes = [...this.scopes].map(scopeOf);
     return {
       t: "sync",

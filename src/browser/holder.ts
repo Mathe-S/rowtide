@@ -183,6 +183,8 @@ export class ReplicaHolder<Caller> {
       throw (failed as { error: unknown }).error;
     // Leftover undo entries first, then the hub's writes, all before anything can read the replica.
     const listed = this.#writesOf(replica).replace(runner, writes, { adopt, oldest, maxBytes, sent, caller });
+    // A hub that went may have left it waiting for rows that come no more: nothing would tell the pages when it can be read again.
+    replica.toSaved();
     // Each opening has an ID of its own: a download that a hub has left behind ends with the one before, and the hub that opened it now is told of every row.
     for (const [before, open] of this.#replicas) if (open === replica) this.#replicas.delete(before);
     const id = this.#next++;

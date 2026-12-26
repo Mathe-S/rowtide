@@ -1265,4 +1265,12 @@ export const MUTANTS = [
     caught: ["stuck"],
     seed: 1093334706754,
   },
+  {
+    name: "a replica goes on waiting for the rows that a hub which died had asked for",
+    file: "src/browser/holder.ts",
+    from: "replica.toSaved();",
+    to: "",
+    caught: ["shown"],
+    seed: 1093334615182,
+  },
 ];

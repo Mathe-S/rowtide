@@ -219,6 +219,39 @@ describe("a hub that dies while a snapshot is on its way", () => {
   });
 });
 
+describe("a hub that dies while the replica waits for rows", () => {
+  it("leaves a replica that the next hub can read before it has reached the object", async () => {
+    const real = new QueuedLocks();
+    const living = () => {
+      const id = crypto.randomUUID();
+      void real.request(`${TAB_LOCK_PREFIX}${id}`, () => new Promise(() => undefined));
+      return f.tab(PERSON, { id });
+    };
+    f.restart({ locks: real });
+    const holder = f.holder();
+    const before = living();
+    f.hold(before, holder);
+    before.open();
+    await f.current(before);
+    // The object lists a card that the replica lacks, and its row stays out.
+    const receive = f.board.receive.bind(f.board);
+    f.board.receive = (connection, message) => message.t === "rows" || receive(connection, message);
+    f.board.cards.set("c", ["c", PERSON, "cat", 0]);
+    f.board.version = 2;
+    f.board.sendVisible();
+    await until(async () => expect(await before.query("cards.mine")).toEqual({ local: false, reason: "not-ready" }));
+    // The tab that holds the replicas goes on, and the next hub gets no socket.
+    f.server.objects.delete(f.board.path);
+    for (const port of f.ports.splice(0)) port.close();
+    f.restart({ locks: real, app: { catchUpUrl: () => null } });
+    const next = living();
+    f.hold(next, holder);
+    next.open();
+    await until(async () => expect(bodies(await next.query("cards.mine"))).toEqual(["house", "car"]));
+    expect(next.status()).toMatchObject({ version: 1 });
+  });
+});
+
 describe("a hub that dies between a commit and its notice", () => {
   /** The shared worker dies once the replica has saved the next commit, before a tab hears of it. */
   async function scene(use) {
