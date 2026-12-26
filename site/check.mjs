@@ -19,7 +19,7 @@ const decoded = (text) => text.replace(/<[^>]+>/g, "").replace(/&gt;/g, ">").rep
 const command = decoded(/<code id="command"[^>]*>(.*?)<\/code>/s.exec(html)[1]);
 assert.ok(read("docs/quickstart.md").includes(command), "The install command isn't the quickstart's: " + command);
 const minor = JSON.parse(read("package.json")).version.split(".").slice(0, 2).join(".");
-assert.ok(html.includes(`Install the ${minor} beta`), `The page doesn't name version ${minor}`);
+assert.ok(html.includes(`Start with the ${minor} beta`), `The page doesn't name version ${minor}`);
 
 for (const [, file] of html.matchAll(/github\.com\/Mathe-S\/rowtide\/(?:blob|tree)\/main\/([^"#]+)/g)) {
   assert.ok(existsSync(path.join(repository, file)), "The page links to a file that isn't here: " + file);

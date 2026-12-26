@@ -81,9 +81,8 @@ A fix comes with a test that fails without it. Test what a caller sees.
 - Don't edit an entry in `docs/decisions/`, or the changelog of a version that is tagged.
 - Made-up data only. No real person, token, address or company in a test, a guide or a commit.
 - Don't publish, tag, move an npm tag or deploy: a maintainer does ([RELEASING.md](RELEASING.md)).
-- Pull requests go to `next` while 0.3 is in beta. A commit's subject has at most 72
-  characters and says what changed ("Refuse a token without an end"); the body says why, and
-  what was checked.
+- A commit's subject has at most 72 characters and says what changed ("Refuse a token without
+  an end"); the body says why, and what was checked.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the long form: the simulation, the benchmarks and how
 the code in the guides is marked.
