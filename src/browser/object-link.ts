@@ -394,9 +394,9 @@ export class ObjectLink<Caller> {
   readonly #leaveOut: Set<string> = new Set();
   /** Writes confirmed while no replica was open: the saved list still has them, and may give them up as too old. */
   readonly #ran: Set<string> = new Set();
-  /** Writes this link sends that no replica is known to list. */
-  readonly #unlisted = new Set<string>();
-  /** Those of them that were let go when the link stopped or closed: the next replica to open is given them. */
+  /** Writes that no replica is known to list, in the order they came here: those this link sends, and those handed on. */
+  readonly #unlisted: Set<string> = new Set();
+  /** Those that this link doesn't send, or no longer since it stopped or closed: the next replica to open is given them. */
   readonly #handed: ReplicaWrite<Caller>[] = [];
   /** The link that took over from this one. */
   #next: ObjectLink<Caller> | null = null;
@@ -461,6 +461,7 @@ export class ObjectLink<Caller> {
       this.#clearLater = before.#clearLater;
       this.#unsaved = before.#unsaved;
       this.#handed = before.#handed;
+      this.#unlisted = before.#unlisted;
       // Refusals no replica has recorded: these writes mustn't go out again.
       this.#heldRefusals = before.#heldRefusals;
       this.#writes.follow(before.#writes);
@@ -756,7 +757,14 @@ export class ObjectLink<Caller> {
 
   /** These writes wait in the replica from now on; those it may not list are kept for the next one that opens. */
   #handOn(kept: readonly PendingWrite<Caller>[]) {
-    this.#handed.push(...kept.filter((write) => this.#unlisted.delete(write.id)).map(replicaWrite));
+    this.#handed.push(...kept.filter((write) => this.#unlisted.has(write.id)).map(replicaWrite));
+    this.#handed.splice(0, this.#handed.length, ...this.#asTheyCame(this.#handed));
+  }
+
+  /** Writes that no replica is known to list, in the order they came. */
+  #asTheyCame<Write extends { id: string }>(writes: readonly Write[]): Write[] {
+    const came = new Map([...this.#unlisted].map((id, at) => [id, at]));
+    return [...writes].sort((a, b) => (came.get(a.id) ?? -1) - (came.get(b.id) ?? -1));
   }
 
   /**
@@ -780,6 +788,7 @@ export class ObjectLink<Caller> {
       return;
     }
     link.#handed.push(replicaWrite({ ...made, schemaVersion }));
+    link.#unlisted.add(made.id);
     tell({ outcome: "kept" });
     link.#takeHanded();
     // One of a newer build waits for the object's word, and the socket may have dropped with nothing left that needed it.
@@ -801,11 +810,11 @@ export class ObjectLink<Caller> {
     return this.#handed.filter(({ schemaVersion }) => this.agreed || schemaVersion === undefined || !isNewer(schemaVersion, this.spec.schemaVersion));
   }
 
-  /** What waits here and these, in the order they were made: after what a replica has listed, and ahead of what tabs have sent again since. */
+  /** What waits here and these, in the order they were made: after what a replica has listed, as they came. */
   #withHanded(handed: readonly ReplicaWrite<Caller>[]): ReplicaWrite<Caller>[] {
     const waiting = this.pending.forReplica();
     const at = waiting.map(({ id }) => !this.#unlisted.has(id)).lastIndexOf(true) + 1;
-    return [...waiting.slice(0, at), ...handed.filter((write) => !this.pending.has(write.id)), ...waiting.slice(at)];
+    return [...waiting.slice(0, at), ...this.#asTheyCame([...handed.filter((write) => !this.pending.has(write.id)), ...waiting.slice(at)])];
   }
 
   /** Takes up the writes handed on. A replica that is open opens again for them. */
@@ -848,6 +857,8 @@ export class ObjectLink<Caller> {
     if (!own.length) return;
     this.#handed.splice(0, this.#handed.length, ...this.#handed.filter((write) => !own.includes(write)));
     for (const write of own) if (!this.pending.has(write.id)) void this.resend(write, write.caller, null);
+    // Ahead of what has come since.
+    this.pending.arrange(this.#withHanded([]).map(({ id }) => id));
   }
 
   /**
@@ -1425,6 +1436,8 @@ export class ObjectLink<Caller> {
       this.#opened = true;
       this.#writes.limitsChanged();
       this.#handed.splice(0, this.#handed.length, ...this.#handed.filter((write) => !handed.includes(write)));
+      // It lists them, or has given them up.
+      for (const { id } of handed) if (!this.pending.has(id)) this.#unlisted.delete(id);
       this.#takeUp(opened);
       // Stopped while it opened: its writes wait in the replica, as they would had it stopped now. Held here, they would keep the link from ever making way for another version.
       if (this.#stopped && !this.#closed) this.#letGo();

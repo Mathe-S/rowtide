@@ -1212,8 +1212,8 @@ export const MUTANTS = [
   {
     name: "a write handed on goes ahead of those the replica had listed",
     file: "src/browser/object-link.ts",
-    from: "waiting.map(({ id }) => !this.#unlisted.has(id)).lastIndexOf(true) + 1",
-    to: "0",
+    from: "return [...waiting.slice(0, at), ...this.#asTheyCame([...handed.filter((write) => !this.pending.has(write.id)), ...waiting.slice(at)])];",
+    to: "return [...handed.filter((write) => !this.pending.has(write.id)), ...waiting];",
     caught: ["order"],
     seed: 927715115098,
   },
@@ -1280,5 +1280,13 @@ export const MUTANTS = [
     to: "if (false) {",
     caught: ["replica"],
     seed: 172254471280,
+  },
+  {
+    name: "a write handed on goes ahead of what came before it",
+    file: "src/browser/object-link.ts",
+    from: "return [...writes].sort((a, b) => (came.get(a.id) ?? -1) - (came.get(b.id) ?? -1));",
+    to: "return [...writes];",
+    caught: ["order"],
+    seed: 642528932421,
   },
 ];
