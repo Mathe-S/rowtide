@@ -91,7 +91,10 @@ export class ReplicaStore {
     this.#assertOpen();
     const path = await replicaPath(this.#config.location, input.person, input.object);
     const open = this.#open.get(path);
-    if (open && open.schemaVersion === input.schemaVersion) return open;
+    if (open && open.schemaVersion === input.schemaVersion) {
+      open.touch();
+      return open;
+    }
     open?.close();
     let opening = this.#opening.get(path);
     if (!opening) {
@@ -301,7 +304,6 @@ export class ReplicaStore {
     const opened = db!;
     let replica: Replica;
     try {
-      if (!created) opened.exec({ sql: "UPDATE _replica SET used_at = ? WHERE id = 1", bind: [now] });
       // Drizzle's table rebuilds switch foreign keys back on; a replica keeps them off.
       opened.exec(foreignKeysOff);
       // A row an instant write replaces (`INSERT OR REPLACE`) fires its delete trigger too, so undo can put it back (undo-log.ts).
@@ -316,6 +318,7 @@ export class ReplicaStore {
           this.#files.close(path, opened);
         },
       });
+      if (!created) replica.touch();
     } catch (error) {
       // Left open, the file couldn't be opened again until its tab goes.
       this.#closeQuietly(path, opened);

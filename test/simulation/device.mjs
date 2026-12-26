@@ -154,7 +154,7 @@ export class SimDevice {
   start(tabs = 1) {
     this.locks = new Map();
     // A replica not opened for that long is deleted, with what waits in it (docs/limitations.md).
-    if (this.#started !== null && this.world.now - this.#started > UNUSED_MS) this.#undo();
+    if (this.build === "before" && this.#started !== null && this.world.now - this.#started > UNUSED_MS) this.#undo();
     this.#started = this.world.now;
     if (this.release !== this.site) {
       this.counts.releases++;
@@ -535,6 +535,12 @@ export class SimDevice {
         marks(args);
         for (const id of args.ids) for (const each of [this.#unsaid, this.#unsaved]) each.delete(id);
       };
+    const write = holder.write.bind(holder);
+    holder.write = async (args) => {
+      const result = await write(args);
+      if (!gone && result.local && "value" in result) opens.places.get(args.id).usedAt = world.now;
+      return result;
+    };
     tab.generation = `${tab.id}-holder-${++this.#holds}`;
     let channel = null;
     tab.holder = {

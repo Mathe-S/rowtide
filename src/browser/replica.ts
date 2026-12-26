@@ -391,6 +391,12 @@ export class Replica {
     return this.#scopes;
   }
 
+  /** It is in use now: from here on it is kept for as long as one that no one uses. */
+  touch() {
+    this.#assertOpen();
+    this.db.exec({ sql: "UPDATE _replica SET used_at = ? WHERE id = 1", bind: [this.#now()] });
+  }
+
   /** These parts are in use now. */
   touchScopes(keys: Iterable<string>, at: number = this.#now()) {
     this.#assertOpen();

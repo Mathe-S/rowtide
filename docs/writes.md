@@ -402,7 +402,8 @@ A confirmed write leaves no record: the person sees its rows.
 - **A file the browser evicted, that is damaged, or that the disk failed to
   read three times in a row.** The replica is built again from a snapshot,
   without them. A full disk or a write that fails deletes nothing.
-- **`unusedMs` without use** deletes the replica (30 days in the kit).
+- **`unusedMs` without use** deletes the replica (30 days in the kit). Opening
+  it, a write in it and a change from the server are uses.
 - **An older build.** A page running 0.1 treats a 0.2 replica as unreadable
   and rebuilds it, without its saved writes. This happens while pages of
   both versions are open after a deploy, and after rolling back.
