@@ -157,7 +157,11 @@ export class ReplicaWrites<Caller> {
       this.#replica.inTransaction(() => {
         const ran = this.#run(runner, write);
         listed = keep || (ran.local && "value" in ran);
-        if (listed) this.#replica.savedWrites.add(write);
+        if (listed) {
+          this.#replica.savedWrites.add(write);
+          // It may have been open for long over an object that never changes, and goes with its writes once unused.
+          this.#replica.touch();
+        }
         return ran;
       }),
     );

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ReplicaClosedError, ReplicaMigrationError, ReplicaStore, replicaPath, personFolder } from "../../src/browser/index.ts";
+import { ReplicaClosedError, ReplicaMigrationError, ReplicaStore, ReplicaWrites, replicaPath, personFolder } from "../../src/browser/index.ts";
 import { readHeader } from "../../src/browser/replica.ts";
 import { diskFiles, label, migrations, OTHER_SCHEMA, READER_CARD_COLUMNS, rowsOf, SCHEMA } from "../support/replicas.mjs";
 import { LOCATION, loadSqlite, storeConfig, UNUSED_MS } from "../support/replica/cards.mjs";
@@ -282,6 +282,21 @@ describe("wiping", () => {
     clock += UNUSED_MS * 2;
     expect(await store.wipeUnused()).toBe(0);
     expect(recent.closed).toBe(false);
+  });
+
+  it("counts a write, and opening it again, as use of a replica that has been open for long", async () => {
+    let store = await storeOn();
+    const written = await openAs(store, "writer");
+    await openAs(store, "reader");
+    await openAs(store, "neither");
+    clock += UNUSED_MS;
+    new ReplicaWrites(written).write(null, { id: "w1", method: "cards.create", args: {}, now: clock, caller: null }, { keep: true });
+    await openAs(store, "reader");
+    store.close();
+    clock += DAY;
+    store = await storeOn();
+    expect(disk.files.list().sort()).toEqual([await pathOf("writer"), await pathOf("reader")].sort());
+    expect(await store.writesSaved("writer", DECK)).toEqual(["w1"]);
   });
 
   it("refuses work once the store is closed, which closes its replicas and releases the files", async () => {
