@@ -181,8 +181,8 @@ export type TabMessage =
   | { t: "call"; id: number; op: "cancel"; object: ReplicaObject; write: string }
   /** Asks the object whether a mutation ran; answered with `{ ran }`, or null when it can't be asked now. */
   | { t: "call"; id: number; op: "outcome"; object: ReplicaObject; write: string }
-  /** A write this tab made that a restarted hub doesn't know: kept and sent under its first ID and `now`. */
-  | { t: "resend"; object: ReplicaObject; write: MadeWrite }
+  /** A write this tab made that a restarted hub doesn't know: kept and sent under its first ID and `now`. With the object's spec when the tab has closed it. */
+  | { t: "resend"; object: ReplicaObject | DeviceObjectSpec; write: MadeWrite }
   /** Writes this tab asked for and got no answer to (the hub went): the tab sends them another way, so a replica that saved one drops it. */
   | { t: "forget"; object: ReplicaObject; ids: string[] }
   /** The person has seen these ended writes (`late`): the replica forgets them. */

@@ -212,14 +212,21 @@ export class SimDevice {
     this.#startHub();
     for (const tab of this.tabs) {
       // Asked, and no answer read: the tab sends it another way, and no hub may.
-      const unanswered = [...this.writes.values()].filter((write) => write.tab === tab && !write.accepted && !write.refused);
-      for (const write of unanswered) write.refused = true;
+      for (const write of this.writes.values()) {
+        if (write.tab !== tab || write.accepted || write.refused) continue;
+        write.refused = true;
+        tab.unanswered.push(write);
+      }
       tab.asked.clear();
       tab.answers.clear();
       this.#introduce(tab);
-      for (const write of unanswered) tab.port.postMessage({ t: "forget", object: write.at, ids: [write.id] });
-      for (const write of this.writes.values())
-        if (write.tab === tab && write.accepted && !write.heard) tab.port.postMessage({ t: "resend", object: write.at, write: { id: write.id, method: write.method, args: write.args, now: write.now, life: write.life } });
+      this.#forget(tab);
+      for (const write of this.writes.values()) {
+        if (write.tab !== tab || !write.accepted || write.heard) continue;
+        const place = this.places.findIndex(({ at }) => at === write.at);
+        const object = tab.opens.has(place) ? write.at : { ...write.at, ...this.places[place].code[tab.release].spec };
+        tab.port.postMessage({ t: "resend", object, write: { id: write.id, method: write.method, args: write.args, now: write.now, life: write.life } });
+      }
       tab.holder?.attach();
     }
     return true;
@@ -311,7 +318,7 @@ export class SimDevice {
     const id = `${this.name}-tab-${++this.#tabs}`;
     const statuses = new Map();
     const first = this.places[0].key;
-    const tab = { id, release, opens: new Set(opens), statuses, get status() { return statuses.get(first) ?? null; }, turn: ++this.#turns, port: null, holder: null, answers: new Map(), asked: new Map(), attached: false, leaveHub: null, end: null, watches: [] };
+    const tab = { id, release, opens: new Set(opens), statuses, get status() { return statuses.get(first) ?? null; }, turn: ++this.#turns, port: null, holder: null, answers: new Map(), asked: new Map(), unanswered: [], attached: false, leaveHub: null, end: null, watches: [] };
     tab.end = () => {
       this.#unwatch(tab);
       tab.leaveHub();
@@ -356,13 +363,20 @@ export class SimDevice {
     tab.port.postMessage({ t: "open", object: { ...object, ...code[tab.release].spec } });
   }
 
+  /** The tab names the writes it got no answer to (`DeviceSync.#forgetUnanswered`). */
+  #forget(tab) {
+    for (const { at, id } of tab.unanswered) tab.port.postMessage({ t: "forget", object: at, ids: [id] });
+  }
+
   /** A tab opens one more of the objects, or closes one it has open. False when it does already, or has no other. */
   look(at, object, opens) {
     const tab = this.tabs[at % this.tabs.length];
     if (!tab || !this.places[object] || tab.opens.has(object) === opens || (!opens && tab.opens.size === 1)) return false;
     this.changes++;
-    if (opens) this.#open(tab, object);
-    else {
+    if (opens) {
+      this.#open(tab, object);
+      this.#forget(tab);
+    } else {
       const { key, at: closed } = this.places[object];
       tab.opens.delete(object);
       tab.statuses.delete(key);

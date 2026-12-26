@@ -307,7 +307,7 @@ type Entry = {
 /** A live client's channel on the hub (`liveSocket`): `resolve` until it opens or is refused. */
 type LiveChannel = { handlers: SocketHandlers; open: boolean; resolve: ((socket: LinkSocket | null) => void) | null };
 /** A write this tab made, kept until it settles so a restarted hub gets it again. */
-type Made = { key: string; write: MadeWrite; resolve(outcome: WriteOutcome): void };
+type Made = { spec: DeviceObjectSpec; write: MadeWrite; resolve(outcome: WriteOutcome): void };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type Asked = DistributiveOmit<Extract<TabMessage, { t: "call" }>, "t" | "id">;
@@ -342,8 +342,8 @@ class TabSync implements DeviceSync {
   readonly #entries = new Map<string, Entry>();
   readonly #stateListeners = new Set<(state: DeviceSyncState) => void>();
   readonly #calls = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
-  /** Writes asked of a hub that went before answering, by ID, with their object's key. */
-  readonly #unanswered = new Map<string, string>();
+  /** Writes asked of a hub that went before answering, by ID, with their object. */
+  readonly #unanswered = new Map<string, ReplicaObject>();
   readonly #released = new Map<string, () => void>();
   readonly #made = new Map<string, Made>();
   readonly #channels = new Map<number, LiveChannel>();
@@ -418,6 +418,7 @@ class TabSync implements DeviceSync {
       };
       this.#entries.set(key, entry);
       this.#send({ t: "open", object: spec });
+      if (this.#unanswered.size) this.#forgetUnanswered();
     }
     entry.refs++;
     const held = entry;
@@ -863,14 +864,18 @@ class TabSync implements DeviceSync {
     this.#closeChannels(1006, "hub restarted");
   }
 
-  /** Tells the hub which writes this tab got no answer to. Told again to each new hub, since the one that hears may not be the one that opens the replica. */
+  /**
+   * Tells the hub which writes this tab got no answer to. Told again to each new hub, and as an object
+   * opens again, since the one that hears may not be the one that opens the replica.
+   */
   #forgetUnanswered() {
-    const byObject = new Map<string, string[]>();
-    for (const [id, key] of this.#unanswered) byObject.set(key, [...(byObject.get(key) ?? []), id]);
-    for (const [key, ids] of byObject) {
-      const entry = this.#entries.get(key);
-      if (entry) this.#send({ t: "forget", object: { kind: entry.spec.kind, name: entry.spec.name }, ids });
+    const byObject = new Map<string, { object: ReplicaObject; ids: string[] }>();
+    for (const [id, object] of this.#unanswered) {
+      const told = byObject.get(objectKeyOf(object));
+      if (told) told.ids.push(id);
+      else byObject.set(objectKeyOf(object), { object, ids: [id] });
     }
+    for (const told of byObject.values()) this.#send({ t: "forget", ...told });
     // Kept short: a hub that restarts again is told the latest ones.
     for (const id of [...this.#unanswered.keys()].slice(0, Math.max(0, this.#unanswered.size - MAX_UNANSWERED))) this.#unanswered.delete(id);
   }
@@ -878,9 +883,10 @@ class TabSync implements DeviceSync {
   /** A new hub doesn't know this tab's waiting writes: they go again under their first IDs and `now`, and the replicas if this tab holds them. */
   #handBack() {
     this.#forgetUnanswered();
-    for (const made of this.#made.values()) {
-      const entry = this.#entries.get(made.key);
-      if (entry) this.#send({ t: "resend", object: { kind: entry.spec.kind, name: entry.spec.name }, write: made.write });
+    for (const { spec, write } of this.#made.values()) {
+      // Only the tab still knows what code a write is for once it has closed the object.
+      const object = this.#entries.has(objectKeyOf(spec)) ? { kind: spec.kind, name: spec.name } : spec;
+      this.#send({ t: "resend", object, write });
     }
     if (this.#holding) this.#hold?.reattach();
   }
@@ -1127,13 +1133,13 @@ class TabSync implements DeviceSync {
       answer = await this.#call<WriteAnswer>({ op: "write", object: { kind: entry.spec.kind, name: entry.spec.name }, write });
     } catch {
       // The hub went before it answered. The replica may have saved the write: the caller sends it another way, so no hub may send it too.
-      this.#unanswered.set(write.id, key);
+      this.#unanswered.set(write.id, { kind: entry.spec.kind, name: entry.spec.name });
       this.#forgetUnanswered();
       return { local: false, reason: "unavailable" };
     }
     if (!answer.local || !("value" in answer)) return answer;
     // The hub answers before it can settle (the object hasn't seen the write yet), so the record is in place in time.
-    const settled = new Promise<WriteOutcome>((resolve) => this.#made.set(write.id, { key, write: { ...write, now: answer.now, life: answer.life }, resolve }));
+    const settled = new Promise<WriteOutcome>((resolve) => this.#made.set(write.id, { spec: entry.spec, write: { ...write, now: answer.now, life: answer.life }, resolve }));
     if (this.#stopped) this.#made.get(write.id)?.resolve(this.#leftBehind);
     return { local: true, id: write.id, value: answer.value, settled };
   }

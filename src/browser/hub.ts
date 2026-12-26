@@ -393,6 +393,11 @@ export class SyncHub<Caller> {
       }
       case "resend": {
         const key = objectKeyOf(message.object);
+        // The tab closed it before this hub came, which made no link for it: the write says what code it is for.
+        if ("schemaVersion" in message.object) {
+          this.#noteOpened(tab, message.object);
+          if (!tab.code.has(message.object.kind)) this.#learnCode(tab, message.object.kind, message.object.schemaVersion);
+        }
         const send = (caller: Caller | null) => {
           const link = this.#linkOf(tab, key);
           if (link) return link.resend(message.write, caller, tab.id);
