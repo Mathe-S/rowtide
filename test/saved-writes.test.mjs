@@ -147,14 +147,17 @@ describe("a browser that closed with writes waiting", () => {
     expect(saved()).toEqual([old.id, resent.id]);
   });
 
-  it("keeps the saved order whatever that of the writes sent again, with one it lacks where its tab made it", () => {
+  it("keeps the saved order whatever that of the writes sent again, with one it lacks after every one given before it", () => {
     const [first, second, third] = [rename("a", "oat milk"), add("tea"), add("coffee")];
     for (const made of [first, second, third]) writes.write(runner, made);
-    const [between, last] = [add("cocoa"), add("juice")];
+    const [between, late, last] = [add("cocoa"), add("juice"), add("water")];
     const ids = (list) => list.map((entry) => entry.id);
-    expect(ids(new ReplicaWrites(replica).replace(runner, [third, first, between], { adopt: true }).writes)).toEqual(ids([first, between, second, third]));
-    expect(saved()).toEqual(ids([first, between, second, third]));
-    expect(ids(new ReplicaWrites(replica).replace(runner, [last, third], { adopt: true }).writes)).toEqual(ids([first, between, second, last, third]));
+    const listed = (given) => ids(new ReplicaWrites(replica).replace(runner, given, { adopt: true }).writes);
+    // The tab that made the third may have made the last too, on top of it.
+    expect(listed([third, first, last])).toEqual(ids([first, second, third, last]));
+    expect(saved()).toEqual(ids([first, second, third, last]));
+    expect(listed([first, between, second])).toEqual(ids([first, between, second, third, last]));
+    expect(listed([late, last])).toEqual(ids([first, between, second, third, late, last]));
   });
 
   it("runs a write sent again before its tab had a token as the person it was made by", () => {

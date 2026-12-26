@@ -1249,4 +1249,12 @@ export const MUTANTS = [
     caught: ["stuck"],
     seed: 236690083129,
   },
+  {
+    name: "a write that the replica lacks goes ahead of those that came before it",
+    file: "src/browser/instant-writes.ts",
+    from: "let next = saved.length;",
+    to: "let next = 0;",
+    caught: ["order"],
+    seed: 1093334819566,
+  },
 ];

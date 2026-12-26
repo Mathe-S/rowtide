@@ -100,17 +100,26 @@ export type ReplaceResult<Caller> = {
 
 type RowState = { removed: true } | { removed: false; columns: string[]; row: Json[] };
 
-/** The writes a replica saved, with the given ones that it lacks: each after the one given before it, or else before the next that was saved, or last. */
+/**
+ * The writes a replica saved, with the given ones that it lacks. Each of those goes after every one given before it,
+ * which it may build on, and no further ahead of the others than the ones given after it ask for.
+ */
 function withOthers<Write extends { id: string }>(saved: readonly Write[], given: readonly Write[]): Write[] {
-  const list = [...saved];
-  const at = (id: string | undefined) => list.findIndex((write) => write.id === id);
+  const places = new Map(saved.map(({ id }, place) => [id, place]));
+  /** What goes right ahead of each saved write, and at the end. */
+  const ahead: Write[][] = Array.from({ length: saved.length + 1 }, () => []);
+  let after = 0;
   given.forEach((write, index) => {
-    if (at(write.id) >= 0) return;
-    const before = at(given[index - 1]?.id);
-    const next = given.slice(index + 1).find(({ id }) => at(id) >= 0);
-    list.splice(before >= 0 ? before + 1 : next ? at(next.id) : list.length, 0, write);
+    const place = places.get(write.id);
+    if (place !== undefined) return void (after = Math.max(after, place + 1));
+    let next = saved.length;
+    for (const { id } of given.slice(index + 1)) {
+      const later = places.get(id) ?? -1;
+      if (later >= after && later < next) next = later;
+    }
+    ahead[next]!.push(write);
   });
-  return list;
+  return ahead.flatMap((writes, place) => [...writes, ...saved.slice(place, place + 1)]);
 }
 
 /** A held value and a delta's: SQLite's integers past 2^53 come back as BigInt. */
