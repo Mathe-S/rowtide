@@ -136,7 +136,6 @@ export class ReplicaHolder<Caller> {
   readonly #deps: HolderDeps<Caller>;
   readonly #stores = new Map<ReplicaMode, Promise<ReplicaStore>>();
   readonly #replicas = new Map<number, Replica>();
-  readonly #ids = new WeakMap<Replica, number>();
   readonly #writes = new WeakMap<Replica, ReplicaWrites<Caller>>();
   readonly #runners = new Map<string, Promise<ReplicaRunner<Caller> | null>>();
   #next = 1;
@@ -184,12 +183,10 @@ export class ReplicaHolder<Caller> {
       throw (failed as { error: unknown }).error;
     // Leftover undo entries first, then the hub's writes, all before anything can read the replica.
     const listed = this.#writesOf(replica).replace(runner, writes, { adopt, oldest, maxBytes, sent, caller });
-    let id = this.#ids.get(replica);
-    if (id === undefined || replica.closed) {
-      id = this.#next++;
-      this.#ids.set(replica, id);
-      this.#replicas.set(id, replica);
-    }
+    // Each opening has an ID of its own: a download that a hub has left behind ends with the one before, and the hub that opened it now is told of every row.
+    for (const [before, open] of this.#replicas) if (open === replica) this.#replicas.delete(before);
+    const id = this.#next++;
+    this.#replicas.set(id, replica);
     return { id, created, saved: mode === "saved" && store.saved, ...stateOf(replica), writes: listed.writes, ended: listed.ended, lastCaller: replica.lastCaller<Caller>(), tables: userTables(replica.db), ...(runner?.schemaVersion ? { code: runner.schemaVersion } : {}) };
   }
 
