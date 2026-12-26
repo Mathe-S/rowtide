@@ -182,8 +182,13 @@ export class ReplicaWrites<Caller> {
         .map((write) => ({ ...listed.get(write.id), ...write, ...(listed.get(write.id)?.sent ? { sent: true } : {}), caller: write.caller ?? listed.get(write.id)?.caller ?? null }));
       const others = new Map(known.filter((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion).map((write) => [write.id, write]));
       const given = new Map(known.filter((write) => !others.has(write.id)).map((write) => [write.id, write]));
-      for (const { id } of saved) others.delete(id);
-      for (const write of [...saved, ...others.values()]) {
+      // One of those that it saved is taken as saved, but it may have gone out since, or been answered.
+      const taking = saved.map((write) => {
+        const now = others.get(write.id);
+        others.delete(write.id);
+        return now ? { ...write, sent: now.sent, ...(now.answeredAt === undefined ? {} : { answeredAt: now.answeredAt }) } : write;
+      });
+      for (const write of [...taking, ...others.values()]) {
         const again = given.get(write.id);
         if (again) {
           taken.push(again);
