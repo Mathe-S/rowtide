@@ -578,6 +578,38 @@ describe("the list of waiting writes", () => {
       expect([f.muts().length - sent, f.board.ran]).toEqual([0, []]);
     });
 
+  it("doesn't send one again whose refusal the replica was given as its page was told to reload, and went before it recorded", async () => {
+    const holder = f.holder();
+    const on = f.tab();
+    f.hold(on, holder);
+    on.open();
+    const made = f.tab();
+    made.open();
+    await f.current(made);
+    // The write doesn't run there, and then its tab freezes.
+    holder.drain = () => new Promise(() => undefined);
+    holder.write = ({ keep }) => (keep ? holder.drain() : { local: false, reason: "unavailable" });
+    f.board.refuse.add("cards.setBody");
+    // Its last write: the hub reads it once it has heard that the tab went.
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${made.id}`);
+    made.send({ t: "call", id: 900, op: "write", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "refused" } } });
+    await until(() => expect(f.muts()).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    f.board.broadcast({ t: "reload" });
+    await until(() => expect(on.status()?.phase).toBe("reload"));
+    // What was refused then would be allowed now.
+    f.board.refuse.clear();
+    const again = f.tab();
+    again.open();
+    await until(() => expect(again.status()).toBeTruthy());
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${on.id}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    f.disk.files.release();
+    f.hold(again);
+    await until(() => expect(again.late()).toMatchObject([{ id: "w1", outcome: "refused", error: { code: "forbidden" } }]));
+    expect([f.muts().length, f.board.ran]).toEqual([1, []]);
+  });
+
   it("doesn't take back one that its tab sent again to a hub that restarted, once that has sent it", async () => {
     const before = await f.ready();
     await offline(before);

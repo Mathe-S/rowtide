@@ -469,6 +469,45 @@ describe("a write that waits as the versions change", () => {
     await until(() => expect(f.board.ran).toEqual(["w0", "w1"]), 8_000);
   });
 
+  it("isn't sent by the older version's link when the object refused it, though its replica opened before the object had said that it went back", async () => {
+    f.board.schema = OTHER_SCHEMA;
+    const holder = testHolder(f.sqlite3, f.disk, f.server, undefined, next);
+    const newer = f.tab();
+    f.hold(newer, holder);
+    newer.open(nextSpec);
+    const gone = f.tab();
+    gone.open(nextSpec);
+    await until(() => expect(gone.status(nextSpec)?.phase).toBe("current"));
+    // The write doesn't run there, and then its tab freezes.
+    holder.drain = () => new Promise(() => undefined);
+    holder.write = ({ keep }) => (keep ? holder.drain() : { local: false, reason: "unavailable" });
+    f.board.refuse.add("cards.setBody");
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${gone.id}`);
+    post(gone, "refused");
+    await until(() => expect(f.muts()).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The object goes back a version, and would allow the write. The hub hears so once a tab without the newer code holds the replicas.
+    f.board.refuse.clear();
+    const asked = f.syncs().length;
+    deploy(SCHEMA);
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${newer.id}`);
+    f.disk.files.release();
+    const older = f.tab();
+    f.hold(older);
+    await until(() => expect(f.syncs().length).toBeGreaterThan(asked));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const receive = f.board.receive.bind(f.board);
+    const syncs = [];
+    f.board.receive = (connection, message) => (message.t === "sync" ? void syncs.push(() => receive(connection, message)) : receive(connection, message));
+    older.open();
+    await until(() => expect(syncs).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    f.board.receive = receive;
+    syncs[0]();
+    await until(() => expect(older.late()).toMatchObject([{ id: "w1", outcome: "refused", error: { code: "forbidden" } }]));
+    expect([f.muts().length, f.board.ran]).toEqual([1, []]);
+  });
+
   it("goes out as the newer build made it before an older tab's link takes over", async () => {
     const { build, open, close } = tabsScene(f);
     f.board.schema = OTHER_SCHEMA;
