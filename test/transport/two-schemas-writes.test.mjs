@@ -421,6 +421,24 @@ describe("a write that waits as the versions change", () => {
     expect(f.muts().map(({ args }) => args.body)).toEqual(["waits (moved)"]);
   });
 
+  it("goes out ahead of one that a tab of the newer build made later, as it closed", async () => {
+    const [older, closing, newer] = [f.tab(), f.tab(), f.tab()];
+    older.open();
+    await until(() => expect(older.status()?.phase).toBe("waiting"));
+    closing.open(nextSpec);
+    newer.open(nextSpec);
+    const [object, id] = [{ kind: "board", name: "home" }, crypto.randomUUID()];
+    older.send({ t: "resend", object, write: { id: "w1", method: "cards.create", args: { id, body: "new card" }, now: Date.now() } });
+    // The hub hears of its lock before it reads what the tab posted last.
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${closing.id}`);
+    closing.send({ t: "call", id: 900, op: "write", object, write: { id: "w2", method: "cards.setBody", args: { id, body: "edited" } } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    deploy(OTHER_SCHEMA);
+    f.hold(newer, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
+    await until(() => expect(f.board.ran).toEqual(["w1", "w2"]), 4_000);
+    expect(f.board.cards.get(id)[2]).toBe("edited");
+  });
+
   it("has one end when its tab sends it again and the person may no longer open the object", async () => {
     f.board.schema = OTHER_SCHEMA;
     f.board.forbidden.add(PERSON);
