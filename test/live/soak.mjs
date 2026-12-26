@@ -10,9 +10,15 @@ import { LiveDevice } from "./device.mjs";
  *   was saved, and not at all when it was refused.
  *
  * A deploy during the run is another process's: `--deploy` in run.mjs.
+ *
+ * Only the devices are on trial. When this machine loses its network, the
+ * script's own questions are asked again and the devices' three minutes start
+ * once the server answers; `askedAgain` counts how often that was needed.
  */
 
 const PEOPLE = ["editor-1", "editor-2", "reader-1", "reader-2"];
+/** The longest the server may be out of reach before the run fails. */
+const OUTAGE_MS = 60 * 60_000;
 
 export async function soak({ client, object, say, minutes, everyMs, restMs, random = Math.random, left }) {
   const devices = PEOPLE.map((user) => new LiveDevice(client, object, user));
@@ -20,11 +26,31 @@ export async function soak({ client, object, say, minutes, everyMs, restMs, rand
   const problems = [];
   const builds = new Set();
   const instances = new Set();
-  const counts = { writes: 0, saved: 0, refused: 0, notRun: 0, cuts: 0, rests: 0 };
+  const counts = { writes: 0, saved: 0, refused: 0, notRun: 0, cuts: 0, rests: 0, askedAgain: 0 };
   let made = 0;
+
+  /** The answer, or an error after an hour without one. */
+  const ask = async (question) => {
+    for (const since = Date.now(); ; ) {
+      try {
+        return await question();
+      } catch (error) {
+        if (Date.now() - since > OUTAGE_MS) throw error;
+        counts.askedAgain++;
+        say(`${new Date().toISOString()} Asking again: ${error.message}`);
+        await pause(5_000);
+      }
+    }
+  };
+  const stats = () => client.control(object, "stats");
 
   const settle = async (what) => {
     for (let waited = 0; !devices.every((device) => device.quiet); waited += 200) {
+      if (waited % 10_000 === 9_800) {
+        const before = counts.askedAgain;
+        await ask(stats);
+        if (counts.askedAgain > before) waited = 0;
+      }
       if (waited > 180_000) {
         for (const device of devices) if (!device.quiet) problems.push(`${what}: ${device.user} isn't current after three minutes (${device.status?.phase}, ${device.waiting} waiting)`);
         return false;
@@ -39,7 +65,11 @@ export async function soak({ client, object, say, minutes, everyMs, restMs, rand
   const compare = async () => {
     const all = new Map();
     for (const device of devices) {
-      const snapshot = await (await client.snapshot(object, await client.signIn(device.user))).json();
+      const snapshot = await ask(async () => {
+        const response = await client.snapshot(object, await client.signIn(device.user));
+        if (!response.ok) throw new Error(`the snapshot answered ${response.status}`);
+        return response.json();
+      });
       const table = snapshot.tables.find(({ table }) => table === "rows");
       const at = ["id", "owner", "body"].map((name) => table.columns.indexOf(name));
       const want = table.rows.map((row) => at.map((index) => row[index]));
@@ -82,11 +112,12 @@ export async function soak({ client, object, say, minutes, everyMs, restMs, rand
       if (!(await settle(`rest ${counts.rests + 1}`))) break;
       await compare();
       counts.rests++;
-      const stats = await client.control(object, "stats");
-      builds.add(stats.build);
-      instances.add(stats.instance);
-      say(`${new Date().toISOString()} ${JSON.stringify({ ...counts, written: stats.written, starts: instances.size, builds: builds.size, problems: problems.length })}`);
-      if (left(stats) <= 0) {
+      const now = await ask(stats);
+      const rowsLeft = left(now);
+      builds.add(now.build);
+      instances.add(now.instance);
+      say(`${new Date().toISOString()} ${JSON.stringify({ ...counts, written: now.written, starts: instances.size, builds: builds.size, problems: problems.length })}`);
+      if (rowsLeft <= 0) {
         say("The run's own cap on rows is used up: stopping.");
         break;
       }
