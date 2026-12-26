@@ -802,6 +802,13 @@ export class ObjectLink<Caller> {
     return this.#handed.filter(({ schemaVersion }) => this.agreed || schemaVersion === undefined || !isNewer(schemaVersion, this.spec.schemaVersion));
   }
 
+  /** What waits here and these, in the order they were made: after what a replica has listed, and ahead of what tabs have sent again since. */
+  #withHanded(handed: readonly ReplicaWrite<Caller>[]): ReplicaWrite<Caller>[] {
+    const waiting = this.pending.forReplica();
+    const at = waiting.map(({ id }) => !this.#unlisted.has(id)).lastIndexOf(true) + 1;
+    return [...waiting.slice(0, at), ...handed.filter((write) => !this.pending.has(write.id)), ...waiting.slice(at)];
+  }
+
   /** Takes up the writes handed on. A replica that is open opens again for them. */
   #takeHanded() {
     if (this.#stopped || this.#closed || !this.#takeable.length) return;
@@ -1396,7 +1403,7 @@ export class ObjectLink<Caller> {
         person: session.person,
         object: this.spec,
         mode: session.mode,
-        writes: [...handed.filter((write) => !this.pending.has(write.id)), ...this.pending.forReplica()],
+        writes: this.#withHanded(handed),
         adopt: true,
         maxBytes: this.#maxWriteBytes,
         oldest: Date.now() - (this.#host.savedWrites?.maxAgeMs ?? CATCH_UP_WINDOW_MS),

@@ -1135,7 +1135,7 @@ export const MUTANTS = [
     from: "taken.push(again);\n          continue;",
     to: "continue;",
     caught: ["order"],
-    seed: 8006239,
+    seed: 8010007,
   },
   {
     name: "a write sent again before its tab had a token runs as no one",
@@ -1208,5 +1208,21 @@ export const MUTANTS = [
     to: "if (false) {",
     caught: ["shown"],
     seed: 715893137100,
+  },
+  {
+    name: "a write handed on goes ahead of those the replica had listed",
+    file: "src/browser/object-link.ts",
+    from: "waiting.map(({ id }) => !this.#unlisted.has(id)).lastIndexOf(true) + 1",
+    to: "0",
+    caught: ["order"],
+    seed: 927715115098,
+  },
+  {
+    name: "a write of another version goes ahead of an older one that the replica lacks",
+    file: "src/browser/instant-writes.ts",
+    from: "known.filter(({ id }) => !over.some((end) => end.id === id))",
+    to: "[...given.values()]",
+    caught: ["order"],
+    seed: 1045599383673,
   },
 ];

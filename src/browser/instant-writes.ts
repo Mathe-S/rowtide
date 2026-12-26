@@ -209,7 +209,8 @@ export class ReplicaWrites<Caller> {
         else if (maxBytes !== undefined && sizeOfWrite(moved) > maxBytes) end("refused", { code: "too_large" });
         else taken.push(caller ? { ...moved, caller } : moved);
       }
-      list = withOthers(taken, [...given.values()]);
+      // Those of another version have their place among the given ones too.
+      list = withOthers(taken, known.filter(({ id }) => !over.some((end) => end.id === id)));
     }
     let ended: LateOutcome[] = [];
     // Read before the commit too: a read that failed after it would say that nothing changed.
