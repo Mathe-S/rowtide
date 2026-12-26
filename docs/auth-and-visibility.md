@@ -6,7 +6,7 @@ Rowtide then filters the rows and columns it sends by that role. The filter
 is as good as the caller you give it.
 
 The examples below come from the
-[workspace example](../examples/workspace/definition.ts): an owner, members,
+[workspace example](../examples/workspace/workspace.ts): an owner, members,
 a private column, tasks a member sees only while assigned, and a member who
 is removed.
 
@@ -61,11 +61,17 @@ sent is filtered for the verified role.
 
 ## Who does what
 
+With [the kit](./kit.md) you do five things of this list, and its object, Worker
+and hub do the others: give it a `verify` that checks the token
+([how](./kit.md#tokens)), derive the role in `roleOf`, authorize each write
+in its method, authorize and filter each query in its method, and call `signOut`.
+Keep row data out of the messages of your refusals too: the caller gets them.
+
 What you must do:
 
 - Verify the token on the socket upgrade, on every `auth` message with a
-  fresh token, and on the snapshot, catch-up and call routes. The examples do
-  this in [sync-object.ts](../examples/shared/sync-object.ts).
+  fresh token, and on the snapshot, catch-up and call routes. The kit does
+  this in [sync-object.ts](../src/drizzle/cloudflare/sync-object.ts).
 - Put only a verified caller in the socket's attachment (`caller`).
   `SocketSync` reads it from there and trusts it.
 - Close a socket whose fresh token names another person.
@@ -90,6 +96,10 @@ What you must do:
   Visibility rules filter only replicas, not your own routes.
 - Pass the verified identity as `caller` to `readReceipt` and
   `recordReceipt`.
+- Limit how many sockets one person opens, and how many requests an address
+  sends. Rowtide limits only what one socket may ask for: `sync` gets 20
+  answers in a row, then one every two seconds. A new socket starts over, and
+  the snapshot, catch-up and call routes have no limit. The kit has none either.
 - Return null from `HubApp.snapshotUrl` for any path a token must not go to.
   Use `sameOriginUrl`.
 - Carry the token in WebSocket subprotocols (`LinkWire.protocols`), never in
@@ -144,14 +154,17 @@ and, for the whole table:
 - `scope`: the column that says whose a row is, and which caller ID it holds
   (`"userId"` or `"identity"`).
 - `dependsOn`: tables whose writes change which rows of this table a caller
-  sees, or what a mask makes of them. Wrap one in `own()` when its writes
-  change visibility only for the people its written rows belong to; that table needs a rule with a `scope`.
+  sees, or what a mask makes of them. Wrap one in `own()` when its writes change visibility only for the
+  people its written rows belong to; that table needs a rule with a `scope`.
+  Wrap one in `on()` when each row depends on [one row](#dependencies-on-one-row)
+  of it.
 - `history`: a condition for rows kept out of every role's replicas.
 
 A role a rule doesn't name holds nothing of the table.
 
-The workspace rules, written with the examples' `visibility()` helper
-([define.ts](../examples/shared/define.ts)):
+The workspace rules, written with the kit's `visibility()`
+([rules.ts](../src/drizzle/rules.ts)). In `defineObject` a rule that only names rows and
+columns has [a shorter form](./kit.md#who-sees-what):
 
 <!-- excerpt: examples/excerpts/worker/auth-and-visibility.ts#rules -->
 ```ts
@@ -185,6 +198,41 @@ three replicas as three sets of rows: the owner gets all three, the assignee
 gets all three, and another member gets only the document. No member gets the
 owner's note ([the check](../examples/verify/workspace.mjs)).
 
+### Rules and parts
+
+An object may send some tables [in parts](scopes.md). That only narrows what
+a rule gives: a row reaches a device when the rule lets it *and* one of the
+device's scopes has it. The arguments of a scope come from the device, so
+check them; they never prove anything about the person.
+
+### Dependencies on one row
+
+A write to a table in `dependsOn` sends each device the IDs of all the rows
+it may hold of the dependent table. That is 280 KB for 5,000 rows. When a
+row depends on one row of the other table, say which column names it:
+
+<!-- excerpt: examples/excerpts/worker/auth-and-visibility.ts#on -->
+```ts
+// A step is seen by whoever sees its task.
+steps: visibility(steps, {
+  roles: { owner: { rows: all }, member: { rows: (_caller, db) => inArray(steps.taskId, db.select({ id: tasks.id }).from(tasks)) } },
+  // A task written lists the steps with its ID in `taskId`, not every step.
+  dependsOn: [on(tasks, "taskId")],
+}),
+```
+
+The list is then only of the rows under the parents that were written. The
+other table needs a rule, and a key of one column. `on(own(tasks), "taskId")`
+is both.
+
+The list names those parents, so it goes only to someone who heard of each
+in the same commit: they got its row, or were told that it left. For anyone
+else the whole list goes. The same holds when the role isn't sent the column
+or gets it masked, and when over 500 parents were written. So a dependency can
+always be written with `on()`; it saves the most where people hold the parents,
+or with `own()`
+([why](decisions/0004-lists-among-parents.md)).
+
 ### Masks that read another table
 
 The change log knows which rows were written, not which values a mask now
@@ -193,6 +241,10 @@ fetches again all the rows it may hold of the masked table: a commit there
 costs about what opening the table does. SQLite tells Rowtide which tables a mask
 reads, and a mask over the row's own columns costs nothing more.
 
+- **Name one row with [`on()`](#dependencies-on-one-row)** when the mask reads
+  one: then only the rows under what was written are fetched. That goes by the
+  same conditions as the short list, so for a role that can't hold the other
+  table's rows all are fetched.
 - **`own()` holds for masks too.** Use it only when a write to someone else's
   row can't change what the mask gives.
 - **Give the other table a rule.** For one with `notSent` nothing says
@@ -231,18 +283,66 @@ Rules keep rows and column values from a role. These still reach it:
   socket. A write to a column a role isn't sent sends that role the row
   again, without the column.
 - **Some IDs of rows a role can't hold.** A row ID is the primary key, all
-  parts of it. When a row changes, a role with `rows: all` can be told the
+  parts of it. In a table sent [in parts](scopes.md#what-it-costs-and-the-limits),
+  a device hears the IDs of written rows its role may see in parts it doesn't
+  hold. When a row changes, a role with `rows: all` can be told the
   ID of a `history` row, and a scoped role the ID of a row in the caller's
   scope that its `rows` condition leaves out. One whose ID differs from
-  theirs only in case or trailing spaces counts as the caller there, since a
-  scope column may compare without them. Keep private data out of primary keys.
+  theirs only in case or trailing spaces counts as the caller there, since a scope column may
+  compare without them. Keep private data out of primary keys.
+
+## Why does this person see this row?
+
+`explainRow` asks the server that question, or why they don't. It puts the row to
+each part of its table's rule, with the conditions that rows are sent by, and names
+the first that keeps it back. With the kit, call it in a method of the object:
+
+<!-- excerpt: examples/excerpts/worker/kit.ts#explain -->
+```ts
+export class ExplainedPlanner extends syncObject(planner, { verify }) {
+  /** For the Worker, over RPC. It checks that a person of support asks: the object can't know. */
+  why(person: string, table: string, id: string): string {
+    return this.explainRow({ userId: person, identity: person }, table, id).text;
+  }
+}
+```
+
+`text` says it in words. For a member and a hidden task:
+
+> member doesn't see tasks task-0001. Their role is member. The rule for tasks has
+> an entry for member. The row is there. The condition for member doesn't admit it.
+
+The rest of the answer is for code:
+
+| Field | What it says |
+| --- | --- |
+| `sees`, `role`, `version` | Whether they are sent the row, as whom, and at which version of the object |
+| `stoppedBy` | The check that kept it back, or null |
+| `checks` | Each check made, in order: `sent`, `role`, `entry`, `exists`, `scoped`, `rows`, `history`, `part` |
+| `columns` | How each column is sent to the role: `value`, `masked` or `no` |
+| `scopes` | For a table sent [in parts](./scopes.md), the scopes that may hold the row. Pass `{ scopes: [scope("project", id)] }` to ask whether one of them does |
+
+**Decide who may ask.** It answers about anyone, and says whether a row exists that
+the asker may not see. It names columns and never gives their values. A method of the
+object can be called by any Worker with the binding, so check there that support
+or an administrator is asking.
+
+The ID is the row's key as text, or for a key of several columns their JSON array.
+It speaks of the rules as they are now. A device may still hold what an
+[older rule](#when-a-rule-is-applied-again) sent it.
+
+Without the kit, `explainRow(source, caller, table, id)` is in
+`@rowtide/sync/cloudflare`. `source` is what you give `SocketSync`, and `caller`
+comes from `syncCallerOf`.
 
 ## How rows reach a replica
 
-- **Snapshot.** `readSnapshot` reads the caller's visible rows of every ruled
-  table in one synchronous turn and reports the version it read at. It
-  throws `forbidden` for a caller with no role. A table the role holds
-  nothing of comes back empty, so the device clears it.
+- **Snapshot.** `snapshotStream` reads the caller's visible rows of every
+  ruled table in pages, for a device that asks for them (`acceptsPages`). It
+  asks for the caller's role again before each page and ends the answer when
+  it changed. `readSnapshot` reads them all in one synchronous turn, for any
+  other device. Both throw `forbidden` for a caller with no role. A table the
+  role holds nothing of comes back empty, so the device clears it.
 - **Deltas.** `SocketSync.afterCommit` sends each synced socket the written
   rows its role may hold. A changed row the caller may not hold is named for
   removal only when the role's `rows` is `all` or, for a scoped role, when
@@ -254,12 +354,13 @@ Rules keep rows and column values from a role. These still reach it:
   not hold and an ID that doesn't exist get the same answer. A table without
   a rule is refused with `invalid_args`.
 - **Dependencies.** A write to a table in `dependsOn` sends `visible` for the
-  dependent table. Reassigning a task in the workspace moves the task from
+  dependent table, whole or, with [`on()`](#dependencies-on-one-row), only
+  the rows under what was written. Reassigning a task in the workspace moves the task from
   one member's replica to another's though no task row was written.
 - **History.** Sync never sends a row that `history` matches. A query that
   reads such a table can't be sure the replica has every row, so the device
   code's `verdict` returns `history`, the query answers `local: false`, and
-  the host asks the server ([device.ts](../examples/shared/device.ts)). A
+  the host asks the server ([device.ts](../src/drizzle/device.ts)). A
   method that can tell its value is whole says so with `complete`. Instant
   writes may still touch these tables, since the server runs them again.
 
@@ -270,11 +371,12 @@ commit wrote.
 
 - **A new role** replaces the replica with a snapshot. Roles hold different
   columns, so a kept row could keep the old role's columns. The old rows stay
-  until the snapshot is applied.
-- **No role** answers `forbidden`. The link stops in phase `forbidden`, its
-  waiting writes end refused with `forbidden`, and the replica is deleted
-  with the writes saved in it. The link tries again once every tab has closed
-  the object and one opens it anew.
+  until the snapshot begins to arrive.
+- **No role** answers `forbidden`. With writes waiting, the link first asks
+  which of them ran, for two seconds at most. It stops in phase `forbidden`, and
+  the replica is deleted with the writes saved in it. Those that hadn't run then
+  end [`refused` with `forbidden`](./writes.md#how-a-write-ends). The link tries
+  again once every tab has closed the object and one opens it anew.
 - **Rows leaving.** When the owner makes a document private, the `visible`
   list sent after that commit removes it from the members' replicas.
 
@@ -293,8 +395,8 @@ The workspace's `removeMember` deletes the member's assignments and
 membership in one transaction. The removed member's page shows no access,
 their replica holds no rows, and the server answers their calls with 403
 ([the check](../examples/verify/workspace.mjs)). A replica stopped for
-`forbidden` stays stopped, so the example opens it again, with a new
-`attempt`, after the person creates the workspace.
+`forbidden` stays stopped, so the example opens it again, with the kit's
+[`reopen`](./kit.md#after-access-changed), after the person creates the workspace.
 
 ## Paths, tokens and the wire
 
@@ -347,8 +449,8 @@ socket's token goes to that host.
 - The close codes are yours, in `LinkWire.close`. `tokenExpired` reconnects
   at once with a forced fresh token. `otherPerson` ends the session and
   deletes that person's replicas. `noKeepalive` is a dropped socket. The
-  examples use 4001, 4002 and 4000
-  ([protocol.ts](../examples/shared/protocol.ts)).
+  kit uses 4001, 4002 and 4000
+  ([caller.ts](../src/drizzle/caller.ts)).
 - A `token_expired` error on the socket reconnects the same way, at most once
   every 10 seconds. A second one sooner is handled as any other error, so
   nothing loops.
@@ -389,7 +491,7 @@ on how it began:
 - **A view from the start** saved nothing. A null token or another person
   deletes its replicas in memory. Files the same person saved in an earlier,
   ordinary session stay until `signOut()` runs for them, or until they have
-  been unused for `CopyStoreConfig.unusedMs`. A sign-out already recorded for
+  been unused for `ReplicaStoreConfig.unusedMs`. A sign-out already recorded for
   that person is still carried out, during the view too.
 - **An ordinary session that became a view**, because another tab or a new
   token said so, had saved replicas. They stay on the device during the view

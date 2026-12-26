@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { TOKEN_PROTOCOL_PREFIX, SOCKET_PROTOCOL } from "../../examples/shared/protocol";
+import { TOKEN_PROTOCOL_PREFIX, SOCKET_PROTOCOL } from "../../src/drizzle/index.ts";
 import worker from "../live/worker.mjs";
 
 /** The deployed test Worker (test/live): who gets in, and that its cap holds. */
@@ -9,15 +9,15 @@ const KEY = "live-key";
 const bindings = (more = {}) => ({ LIVE: env.LIVE, LIVE_KEY: KEY, TOKEN_SECRET: env.TOKEN_SECRET, ...more });
 const ask = (path, init = {}, more) => worker.fetch(new Request(`https://live.test${path}`, init), bindings(more));
 const control = async (name, op, body = {}) => (await ask(`/control/${name}/${op}`, { method: "POST", headers: { "x-live-key": KEY }, body: JSON.stringify(body) })).json();
-const signIn = async (user) => (await (await ask("/api/login", { method: "POST", headers: { "x-live-key": KEY }, body: JSON.stringify({ user }) })).json()).token;
+const signIn = async (user) => (await (await ask("/login", { method: "POST", headers: { "x-live-key": KEY }, body: JSON.stringify({ user }) })).json()).token;
 const call = async (name, token, method, args) =>
-  (await ask(`/api/live/${name}/call`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ method, args }) })).json();
+  (await ask(`/live/live/${name}/call`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ method, args }) })).json();
 
 describe("the deployed test Worker", () => {
   it("answers nothing without its secrets, and signs nobody in without the key", async () => {
-    expect((await ask("/api/login", { method: "POST" }, { LIVE_KEY: undefined })).status).toBe(503);
-    expect((await ask("/api/login", { method: "POST" }, { TOKEN_SECRET: "" })).status).toBe(503);
-    expect((await ask("/api/login", { method: "POST", headers: { "x-live-key": "guess" }, body: '{"user":"editor-1"}' })).status).toBe(403);
+    expect((await ask("/login", { method: "POST" }, { LIVE_KEY: undefined })).status).toBe(503);
+    expect((await ask("/login", { method: "POST" }, { TOKEN_SECRET: "" })).status).toBe(503);
+    expect((await ask("/login", { method: "POST", headers: { "x-live-key": "guess" }, body: '{"user":"editor-1"}' })).status).toBe(403);
     expect((await ask("/control/one/stats", { method: "POST" })).status).toBe(403);
   });
 
@@ -27,7 +27,7 @@ describe("the deployed test Worker", () => {
     for (const headers of [{}, { authorization: "Bearer made.up" }, { upgrade: "websocket", "sec-websocket-protocol": `${SOCKET_PROTOCOL}, ${TOKEN_PROTOCOL_PREFIX}made.up` }])
       for (const path of ["/live/live/one", "/live/live/one/snapshot"]) expect((await ask(path, { headers }, { LIVE })).status).toBe(401);
     const authorization = `Bearer ${await signIn("editor-1")}`;
-    expect((await ask("/live/live/three/snapshot", { headers: { authorization } }, { LIVE })).status).toBe(404);
+    expect((await ask("/live/live/three/snapshot", { headers: { authorization } }, { LIVE })).status).toBe(403);
     expect(reached).toEqual([]);
   });
 

@@ -193,14 +193,14 @@ async function runEngine(engine, server, work) {
       assert.equal(written.local, true, JSON.stringify(written));
       assert.equal(written.value.body, "pear!");
       assert.equal(await cardBody(first, "b"), "pear!", "the other tab reads the write from the shared replica");
-      assert.deepEqual(await settledAt(second, written.index), { ok: true });
+      assert.deepEqual(await settledAt(second, written.index), { outcome: "confirmed" });
       await noWrites(second);
       assert.equal(site().cards.get("b")[2], "pear!");
       site().refuse.add("cards.setBody");
       try {
         const refused = await write(second, "cards.setBody", { id: "b", body: "pear?" });
         assert.equal(refused.value.body, "pear?");
-        assert.deepEqual(await settledAt(second, refused.index), { ok: false, error: { code: "forbidden" } });
+        assert.deepEqual(await settledAt(second, refused.index), { outcome: "refused", error: { code: "forbidden" } });
         assert.equal(await cardBody(second, "b"), "pear!", "the refused write was undone");
       } finally {
         site().refuse.clear();
@@ -230,7 +230,7 @@ async function runEngine(engine, server, work) {
       }
       assert.equal((await inspect(second)).writes.length, 2);
       site().release();
-      assert.deepEqual([await settledAt(second, renamed.index), await settledAt(second, created.index)], [{ ok: true }, { ok: true }]);
+      assert.deepEqual([await settledAt(second, renamed.index), await settledAt(second, created.index)], [{ outcome: "confirmed" }, { outcome: "confirmed" }]);
       await noWrites(second);
       const mine = await query(second, "cards.mine");
       const objectRows = [...site().cards.values()]
@@ -266,7 +266,7 @@ async function runEngine(engine, server, work) {
       const handOver = Date.now() - closed;
       assert.equal(await cardBody(second, "a"), "plum*", "the waiting write ran again in the new holder's replica");
       site().release();
-      assert.deepEqual(await settledAt(second, waiting.index), { ok: true });
+      assert.deepEqual(await settledAt(second, waiting.index), { outcome: "confirmed" });
       assert.equal(site().cards.get("a")[2], "plum*");
       site().commit({ remove: ["a"] });
       await current(second);
@@ -338,6 +338,32 @@ async function runEngine(engine, server, work) {
       assert.equal(site().snapshots, snapshots + 1, "built again from one snapshot");
       assert.equal((await inspect(page)).tables.cards, 3);
       assert.equal((await state(page)).saved, true);
+      await page.close();
+    });
+
+    await check(engine, "a snapshot in pages, with writes between them, is shown once it is whole", async () => {
+      await context.close();
+      context = await launchPersistent(engine, profile);
+      const evictor = await context.newPage();
+      await evictor.goto(server.origin);
+      await evictor.waitForFunction(() => Boolean(window.harness));
+      await evictor.evaluate(() => window.harness.evict());
+      await evictor.close();
+      const [from, paged] = [site().version, site().paged];
+      // Of rows already sent, and of ones to come: a page alone would show a mix.
+      site().betweenPages = (page) => {
+        if (page === 1) site().commit({ upsert: [["b", IRIS, "between 1", 0]] });
+        if (page === 2) site().commit({ upsert: [["bb", IRIS, "between 2", 0]] });
+        if (page === 3) site().commit({ remove: ["bb"] });
+      };
+      const page = await tab(context, { as: IRIS });
+      await until(() => site().version === from + 3, "the pages were read").finally(() => (site().betweenPages = null));
+      await current(page);
+      assert.equal(site().paged, paged + 1, "in pages");
+      assert.equal(await cardBody(page, "b"), "between 1");
+      assert.equal((await inspect(page)).tables.cards, 3);
+      const seen = await page.evaluate((name) => window.harness.statuses(name).map(({ version }) => version), BOARD);
+      assert.deepEqual([...new Set(seen)], [null, from + 3], "a version before the last page's was shown");
       await page.close();
     });
 

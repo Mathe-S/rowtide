@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { hubFixture } from "../support/transport/fixture.mjs";
 import { PERSON, until } from "../support/transport/test-hub.mjs";
 
-// A copy saved by an earlier visit catches up over HTTP while its socket
-// opens: the hub's `fetch` asks the object's `/catch-up` with the copy's
+// A replica saved by an earlier visit catches up over HTTP while its socket
+// opens: the hub's `fetch` asks the object's `/catch-up` with the replica's
 // `sync`, and the socket's own sync goes from where that got to.
 
 const f = hubFixture();
@@ -17,7 +17,7 @@ function leaveOut(delta, id) {
 }
 
 /**
- * A copy saved by an earlier visit, two commits since, then a new hub (a
+ * A replica saved by an earlier visit, two commits since, then a new hub (a
  * new page load) whose sockets wait for `openSockets()`: the catch-up
  * request runs while they do.
  */
@@ -45,9 +45,9 @@ async function returning(fetch = f.server.fetch, app) {
   return { before, on, openSockets };
 }
 
-describe("a returning copy's catch-up over HTTP", () => {
-  it("isn't asked for by a first visit, whose copy has no version to catch up from", async () => {
-    // The socket opens after the copy, as over a network: that is when a returning copy asks.
+describe("a returning replica's catch-up over HTTP", () => {
+  it("isn't asked for by a first visit, whose replica has no version to catch up from", async () => {
+    // The socket opens after the replica, as over a network: that is when a returning replica asks.
     let openSockets = () => {};
     const gate = new Promise((resolve) => (openSockets = resolve));
     const openSocket = async (...args) => {
@@ -58,7 +58,7 @@ describe("a returning copy's catch-up over HTTP", () => {
     const on = f.tab();
     f.hold(on);
     on.open();
-    await until(() => expect(stepsOf(on)).toContain("copy-opened"));
+    await until(() => expect(stepsOf(on)).toContain("replica-opened"));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(f.server.catchUpRequests).toEqual([]);
     openSockets();
@@ -87,7 +87,7 @@ describe("a returning copy's catch-up over HTTP", () => {
 
   it("is current before its socket opens, the socket's sync goes from where it got to, and no snapshot step is shown", async () => {
     const { before: earlier, on, openSockets } = await returning();
-    // A whole snapshot's download is a step a loading screen shows; a returning copy never takes it.
+    // A whole snapshot's download is a step a loading screen shows; a returning replica never takes it.
     expect(stepsOf(earlier)).toContain("snapshot");
     await f.current(on);
     expect(f.board.catchUps).toBe(1);
@@ -96,7 +96,7 @@ describe("a returning copy's catch-up over HTTP", () => {
     const before = f.syncs().length;
     openSockets();
     await until(() => expect(f.syncs()).toHaveLength(before + 1));
-    // From the copy's saved version, which trails the shown one by a delta.
+    // From the replica's saved version, which trails the shown one by a delta.
     expect(f.syncs().at(-1)).toMatchObject({ t: "sync", schema: f.board.label, version: 1 });
     // Still current: the socket brought nothing new.
     expect(on.status()).toEqual({ phase: "current", version: f.board.version });
@@ -161,12 +161,12 @@ describe("a returning copy's catch-up over HTTP", () => {
       if (!String(input).endsWith("/catch-up")) return answer;
       requested = true;
       await late;
-      // A row the saved copy never had, which the delta leaves out (as after a dependency changed).
+      // A row the saved replica never had, which the delta leaves out (as after a dependency changed).
       f.board.cards.set("z", ["z", PERSON, "zebra", 0]);
       const messages = await answer.json();
       const to = messages[0].to;
       leaveOut(messages[0], "z");
-      // A visible list naming a row the copy lacks, so the copy asks for rows.
+      // A visible list naming a row the replica lacks, so the replica asks for rows.
       return Response.json([...messages, { t: "visible", version: to, table: "cards", rows: [...f.board.cards.keys()].map((id) => [id, to]) }]);
     };
     const { on, openSockets } = await returning(fetch);

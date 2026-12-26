@@ -1,6 +1,6 @@
 /**
  * An object that speaks Rowtide's sync protocol over the `cards` table of
- * the cards fixture (test/support/copies.mjs), for the transport tests.
+ * the cards fixture (test/support/replicas.mjs), for the transport tests.
  *
  * As the real object does, a catch-up carries only what changed after the
  * device's version, and what it sends carries the number of the socket's
@@ -18,17 +18,23 @@
  * and after every commit) or `once`; any other method is refused with
  * `unknown_method`.
  *
+ * With `parts` on, its cards come by owner (`{ scope: "owner", args: person }`)
+ * and a device gets those of the owners it follows alone, as from a real
+ * object whose table is sent in parts. It takes `maxParts` a socket.
+ *
  * Change notices: a commit's delta names what it wrote (`changed:
  * ["cards"]`, unless `namesChanges` is off, as for an object of an older
  * build), and a `sync`'s catch-up names nothing.
  */
 
-import { checksumOf } from "../../../src/core/index.ts";
+import { checksumOf, scopeKey } from "../../../src/core/index.ts";
 
 export const FAKE_COLUMNS = ["id", "owner", "body", "archived"];
 const FAKE_SCHEMA = "2.00000000000000aa";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MESSAGE_ID = /^[\w-]{1,64}$/;
+
+const ownerKey = (owner) => scopeKey({ scope: "owner", args: owner ?? null });
 
 export class FakeObject {
   version = 1;
@@ -65,11 +71,19 @@ export class FakeObject {
   clockAhead = 0;
   /** Deltas name what their commits wrote (`changed`); off for an object of an older build. */
   namesChanges = true;
+  /** The newest protocol it speaks; 1 for an object of 0.2. */
+  speaks = 2;
+  /** Which life of the object its snapshots are of, once it has one: a write made in another is refused. */
+  life = undefined;
   /** What it sends carries the number of the `sync` it answers; off for an object of an older build. */
   numbersSyncs = true;
   /** Offers each `sync` a check of its rows and answers it from `cards`; `misread` answers as if the table held another row: always, or that many times. */
   checks = false;
   misread = false;
+  /** Its cards come in parts, by owner; `holdParts` leaves a `follow` unanswered while true. */
+  parts = false;
+  maxParts = 100;
+  holdParts = false;
 
   constructor(kind, name, cards = []) {
     this.kind = kind;
@@ -131,6 +145,9 @@ export class FakeObject {
         applied: [],
       });
     }
+    // `silent`: it says nothing to that many of these.
+    if (message.t === "outcome" && this.silent > 0) return void this.silent--;
+    if (message.t === "outcome") return this.#sync(connection, { t: "outcome", id: message.id, ran: this.mutations.has(message.id) });
     if (message.t === "check") {
       const rows = [...this.cards.values(), ...(this.misread ? [["other", null, "", 0]] : [])];
       if (typeof this.misread === "number" && this.misread > 0) this.misread--;
@@ -140,6 +157,8 @@ export class FakeObject {
         tables: [{ table: "cards", columns: FAKE_COLUMNS, ...checksumOf(rows.map((row) => String(row[0])), rows) }],
       });
     }
+    if (message.t === "follow") return this.holdParts ? undefined : this.#follow(connection, message);
+    if (message.t === "unfollow") return this.#unfollow(connection, message);
     if (message.t !== "sync") return;
     connection.synced = null;
     connection.n = message.n;
@@ -152,6 +171,30 @@ export class FakeObject {
     if (this.checks && connection.synced !== null) this.#sync(connection, { t: "checks" });
   }
 
+  /** The rows of these IDs in the connection's parts, and the IDs of the others. */
+  #given(connection, ids) {
+    const inPart = (id) => !this.parts || connection.scopes?.has(ownerKey(this.cards.get(id)?.[1]));
+    const found = ids.filter((id) => this.cards.has(id) && inPart(id));
+    return { table: "cards", upsert: { columns: FAKE_COLUMNS, ids: found, rows: found.map((id) => this.cards.get(id)) }, remove: ids.filter((id) => !found.includes(id)) };
+  }
+
+  #owned(owner) {
+    return [...this.cards.keys()].filter((id) => this.cards.get(id)[1] === owner);
+  }
+
+  #follow(connection, { scope, args }) {
+    const answer = (more) => this.#sync(connection, { t: "followed", scope, args, ...more });
+    if (!this.parts || scope !== "owner" || typeof args !== "string") return answer({ refused: "invalid_args" });
+    if (connection.scopes.size >= this.maxParts && !connection.scopes.has(ownerKey(args))) return answer({ refused: "too_large" });
+    connection.scopes.add(ownerKey(args));
+    answer({ version: this.version, tables: [this.#given(connection, this.#owned(args))] });
+  }
+
+  #unfollow(connection, { scopes }) {
+    for (const ref of scopes) connection.scopes.delete(scopeKey(ref));
+    this.#sync(connection, { t: "unfollowed", scopes, version: this.version, tables: [this.#given(connection, scopes.flatMap(({ args }) => this.#owned(args)))] });
+  }
+
   /** What a catch-up request gets: the messages a socket's `sync` would, keeping nothing. */
   catchUp(person, message) {
     this.catchUps++;
@@ -161,21 +204,23 @@ export class FakeObject {
   }
 
   #answerSync(connection, message) {
+    if (message.protocol > this.speaks) return connection.send({ t: "error", error: { code: "unavailable" } });
     if (this.forbidden.has(connection.person)) return connection.send({ t: "error", error: { code: "forbidden" } });
-    if (message.version === null || message.schema !== this.label || message.version > this.version) {
+    if (message.version === null || message.schema !== this.label || message.version > this.version || (this.life && message.life && message.life !== this.life)) {
       return this.#sync(connection, { t: "snapshot", path: this.snapshotPath, schema: this.label });
     }
     const from = message.version;
+    connection.scopes = new Set((message.scopes ?? []).map(scopeKey));
     const ids = [...this.cards.keys()].filter((id) => !(this.writtenAt.get(id) <= from));
+    const given = this.#given(connection, ids);
     this.#sync(connection, {
       t: "delta",
       from,
       to: this.version,
       tables: [
         {
-          table: "cards",
-          upsert: { columns: FAKE_COLUMNS, ids, rows: ids.map((id) => this.cards.get(id)) },
-          remove: this.removed.filter((entry) => entry.at > from).map((entry) => entry.id),
+          ...given,
+          remove: [...given.remove, ...this.removed.filter((entry) => entry.at > from).map((entry) => entry.id)],
         },
       ],
       applied: [],
@@ -186,6 +231,7 @@ export class FakeObject {
   /** Runs a mutation, answers a repeat from the record, or holds it back. */
   mutate(connection, message) {
     if (this.mutations.has(message.id)) return connection.send({ t: "mutResult", id: message.id, value: this.mutations.get(message.id), version: this.version });
+    if (this.life && message.life && message.life !== this.life) return connection.send({ t: "error", id: message.id, error: { code: "conflict" } });
     if (this.holdMutations) return void this.held.push({ connection, message });
     const outcome = this.run(connection.person, message);
     if ("error" in outcome) return connection.send({ t: "error", id: message.id, error: outcome.error });
@@ -233,8 +279,8 @@ export class FakeObject {
   snapshot(person) {
     if (this.forbidden.has(person)) return null;
     this.snapshots++;
-    const ids = [...this.cards.keys()];
-    return { schema: this.label, version: this.version, tables: [{ table: "cards", columns: FAKE_COLUMNS, ids, rows: ids.map((id) => this.cards.get(id)) }] };
+    const ids = this.parts ? [] : [...this.cards.keys()];
+    return { schema: this.label, version: this.version, ...(this.life ? { life: this.life } : {}), tables: [{ table: "cards", columns: FAKE_COLUMNS, ids, rows: ids.map((id) => this.cards.get(id)) }] };
   }
 
   /**
@@ -257,11 +303,12 @@ export class FakeObject {
     for (const connection of this.connections) {
       if (connection === skip) continue;
       if (connection.synced !== null) {
+        const given = this.#given(connection, ids);
         this.#sync(connection, {
           t: "delta",
           from: connection.synced ?? from,
           to: this.version,
-          tables: [{ table: "cards", upsert: { columns: FAKE_COLUMNS, ids, rows: upsert }, remove }],
+          tables: [{ ...given, remove: [...given.remove, ...remove] }],
           applied: applied?.connection === connection ? [applied.id] : [],
           ...(this.namesChanges ? { changed: ["cards"] } : {}),
         });

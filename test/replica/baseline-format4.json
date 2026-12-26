@@ -1,0 +1,439 @@
+{
+  "format": 4,
+  "path": "/replicas/a6ae07ad556c5f9348cc09c16ed17a43/deck-52367a6622b19f08825e915fad80c542.sqlite3",
+  "messages": {
+    "snapshot": {
+      "schema": "2.00000000000000aa:reader",
+      "version": 1,
+      "tables": [
+        {
+          "table": "cards",
+          "columns": [
+            "id",
+            "owner",
+            "body",
+            "archived"
+          ],
+          "ids": [
+            "a"
+          ],
+          "rows": [
+            [
+              "a",
+              "mia",
+              "house",
+              0
+            ]
+          ]
+        }
+      ]
+    },
+    "first": {
+      "t": "delta",
+      "from": 1,
+      "to": 2,
+      "tables": [
+        {
+          "table": "cards",
+          "upsert": {
+            "columns": [
+              "id",
+              "owner",
+              "body",
+              "archived"
+            ],
+            "ids": [
+              "b"
+            ],
+            "rows": [
+              [
+                "b",
+                "mia",
+                "car",
+                0
+              ]
+            ]
+          },
+          "remove": []
+        }
+      ],
+      "applied": []
+    },
+    "tail": {
+      "t": "delta",
+      "from": 2,
+      "to": 2,
+      "tables": [
+        {
+          "table": "cards",
+          "upsert": {
+            "columns": [
+              "id",
+              "owner",
+              "body",
+              "archived"
+            ],
+            "ids": [
+              "c"
+            ],
+            "rows": [
+              [
+                "c",
+                "mia",
+                "cat",
+                0
+              ]
+            ]
+          },
+          "remove": []
+        }
+      ],
+      "applied": []
+    },
+    "visible": {
+      "t": "visible",
+      "table": "cards",
+      "version": 2,
+      "rows": [
+        [
+          "a",
+          1
+        ],
+        [
+          "b",
+          2
+        ],
+        [
+          "c",
+          2
+        ],
+        [
+          "d",
+          2
+        ]
+      ]
+    },
+    "answer": {
+      "t": "delta",
+      "from": 2,
+      "to": 2,
+      "tables": [
+        {
+          "table": "cards",
+          "upsert": {
+            "columns": [
+              "id",
+              "owner",
+              "body",
+              "archived"
+            ],
+            "ids": [
+              "d"
+            ],
+            "rows": [
+              [
+                "d",
+                "mia",
+                "fish",
+                0
+              ]
+            ]
+          },
+          "remove": []
+        }
+      ],
+      "applied": []
+    },
+    "edit": {
+      "id": "edit",
+      "method": "cards.setBody",
+      "args": {
+        "id": "a",
+        "body": "house!"
+      },
+      "now": 1794646800000,
+      "caller": {
+        "user": "mia"
+      }
+    },
+    "remote": {
+      "t": "delta",
+      "from": 2,
+      "to": 3,
+      "tables": [
+        {
+          "table": "cards",
+          "upsert": {
+            "columns": [
+              "id",
+              "owner",
+              "body",
+              "archived"
+            ],
+            "ids": [
+              "b"
+            ],
+            "rows": [
+              [
+                "b",
+                "mia",
+                "car!",
+                0
+              ]
+            ]
+          },
+          "remove": []
+        }
+      ],
+      "applied": []
+    },
+    "confirm": {
+      "t": "delta",
+      "from": 3,
+      "to": 4,
+      "tables": [
+        {
+          "table": "cards",
+          "upsert": {
+            "columns": [
+              "id",
+              "owner",
+              "body",
+              "archived"
+            ],
+            "ids": [
+              "a"
+            ],
+            "rows": [
+              [
+                "a",
+                "mia",
+                "house!",
+                0
+              ]
+            ]
+          },
+          "remove": []
+        }
+      ],
+      "applied": [
+        "edit"
+      ]
+    },
+    "wrong": {
+      "id": "refused",
+      "method": "cards.setBody",
+      "args": {
+        "id": "b",
+        "body": "wrong"
+      },
+      "now": 1794646800000,
+      "caller": {
+        "user": "mia"
+      }
+    },
+    "refused": {
+      "t": "refused",
+      "id": "refused",
+      "error": {
+        "code": "forbidden"
+      }
+    }
+  },
+  "trace": {
+    "local": {
+      "rows": [
+        [
+          "a",
+          "mia",
+          "house!",
+          null,
+          0,
+          ""
+        ],
+        [
+          "b",
+          "mia",
+          "car",
+          null,
+          0,
+          ""
+        ],
+        [
+          "c",
+          "mia",
+          "cat",
+          null,
+          0,
+          ""
+        ],
+        [
+          "d",
+          "mia",
+          "fish",
+          null,
+          0,
+          ""
+        ]
+      ],
+      "version": 2,
+      "saved": 1,
+      "pending": [
+        "edit"
+      ],
+      "undo": [
+        "edit"
+      ]
+    },
+    "remote": {
+      "status": "applied",
+      "version": 3,
+      "tables": [
+        "cards"
+      ],
+      "rows": [],
+      "deltas": true,
+      "settled": [],
+      "inPlace": false,
+      "ended": []
+    },
+    "rebased": {
+      "rows": [
+        [
+          "a",
+          "mia",
+          "house!",
+          null,
+          0,
+          ""
+        ],
+        [
+          "b",
+          "mia",
+          "car!",
+          null,
+          0,
+          ""
+        ],
+        [
+          "c",
+          "mia",
+          "cat",
+          null,
+          0,
+          ""
+        ],
+        [
+          "d",
+          "mia",
+          "fish",
+          null,
+          0,
+          ""
+        ]
+      ],
+      "version": 3,
+      "saved": 2,
+      "pending": [
+        "edit"
+      ],
+      "undo": [
+        "edit"
+      ]
+    },
+    "confirmation": {
+      "status": "applied",
+      "version": 4,
+      "tables": [],
+      "rows": [],
+      "deltas": true,
+      "settled": [
+        {
+          "id": "edit",
+          "ok": true
+        }
+      ],
+      "inPlace": true,
+      "ended": []
+    },
+    "refusal": {
+      "status": "applied",
+      "version": 4,
+      "tables": [
+        "cards"
+      ],
+      "rows": [],
+      "deltas": false,
+      "settled": [
+        {
+          "id": "refused",
+          "ok": false,
+          "error": {
+            "code": "forbidden"
+          }
+        }
+      ],
+      "inPlace": false,
+      "ended": [
+        {
+          "id": "refused",
+          "method": "cards.setBody",
+          "madeAt": 1794646800000,
+          "endedAt": 1794646800000,
+          "outcome": "refused",
+          "error": {
+            "code": "forbidden"
+          }
+        }
+      ]
+    },
+    "final": {
+      "rows": [
+        [
+          "a",
+          "mia",
+          "house!",
+          null,
+          0,
+          ""
+        ],
+        [
+          "b",
+          "mia",
+          "car!",
+          null,
+          0,
+          ""
+        ],
+        [
+          "c",
+          "mia",
+          "cat",
+          null,
+          0,
+          ""
+        ],
+        [
+          "d",
+          "mia",
+          "fish",
+          null,
+          0,
+          ""
+        ]
+      ],
+      "version": 4,
+      "saved": 3,
+      "pending": [],
+      "undo": []
+    },
+    "resume": {
+      "t": "sync",
+      "protocol": 2,
+      "schema": "2.00000000000000aa:reader",
+      "version": 3,
+      "life": null
+    },
+    "format": 4
+  }
+}

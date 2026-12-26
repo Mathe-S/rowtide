@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { deviceStorage } from "../../src/browser/index.ts";
+import { deviceStorage } from "../../src/browser/wasm-storage.ts";
 import { loadSqlite } from "../support/replica/cards.mjs";
 
 // The replica's storage shape (the server's `ctx.storage`), over real SQLite WebAssembly in memory.
@@ -68,7 +68,7 @@ describe("transactionSync", () => {
     expect(count()).toBe(1);
   });
 
-  it("rolls back everything when the closure throws, nested or inside the copy's own transaction", () => {
+  it("rolls back everything when the closure throws, nested or inside the replica's own transaction", () => {
     expect(() =>
       storage.transactionSync(() => {
         storage.sql.exec("DELETE FROM words");

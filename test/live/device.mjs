@@ -1,8 +1,8 @@
 import sqlite3InitModule from "@sqlite.org/sqlite-wasm";
-import { CopyHolder, CopyStore, createSqliteLoader, HOLDER_IMMEDIATE_OPS, serveRpc } from "../../src/browser/index.ts";
-import { createHub } from "../../examples/shared/browser/hub";
-import { appNames, UNUSED_MS } from "../../examples/shared/browser/names";
-import { deviceRunner } from "../../examples/shared/device";
+import { ReplicaHolder, ReplicaStore, createSqliteLoader, HOLDER_IMMEDIATE_OPS, serveRpc, SyncHub } from "../../src/browser/index.ts";
+import { appNames, hubApp } from "../../src/drizzle/browser/index.ts";
+import { UNUSED_MS } from "../../src/drizzle/browser/names.ts";
+import { deviceRunner } from "../../src/drizzle/index.ts";
 import { definition, SCHEMA_VERSION } from "./definition.mjs";
 
 /**
@@ -27,7 +27,8 @@ export class LiveDevice {
     this.client = client;
     this.user = user;
     this.spec = { kind: definition.kind, name: object, schemaVersion: SCHEMA_VERSION, migrations: definition.migrations };
-    const hub = createHub(names, {
+    const hub = new SyncHub({
+      app: hubApp(names),
       origin: client.origin,
       locks: null,
       fetch: (input, init) => fetch(input, init),
@@ -36,11 +37,11 @@ export class LiveDevice {
     });
     const tab = new MessageChannel();
     const files = new MessageChannel();
-    const holder = new CopyHolder({
+    const holder = new ReplicaHolder({
       openStore: async () => {
-        const store = await CopyStore.open({ mode: "memory" }, { location: names.location, loadSqlite, unusedMs: UNUSED_MS });
-        const openCopy = store.openCopy.bind(store);
-        store.openCopy = async (options) => (this.copy = await openCopy(options));
+        const store = await ReplicaStore.open({ mode: "memory" }, { location: names.location, loadSqlite, unusedMs: UNUSED_MS });
+        const openReplica = store.openReplica.bind(store);
+        store.openReplica = async (options) => (this.replica = await openReplica(options));
         return store;
       },
       fetch: (input, init) => fetch(input, init),
@@ -126,10 +127,10 @@ export class LiveDevice {
   }
 
   get quiet() {
-    return this.status?.phase === "current" && this.waiting === 0 && this.copy && !this.copy.closed && this.copy.pending === 0;
+    return this.status?.phase === "current" && this.waiting === 0 && this.replica && !this.replica.closed && this.replica.pending === 0;
   }
 
   rows() {
-    return this.copy.db.selectArrays("SELECT id, owner, body FROM rows ORDER BY id").map((row) => JSON.stringify(row));
+    return this.replica.db.selectArrays("SELECT id, owner, body FROM rows ORDER BY id").map((row) => JSON.stringify(row));
   }
 }

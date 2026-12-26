@@ -3,7 +3,7 @@ import { all, notSent } from "@rowtide/sync/core";
 import { sql as statement } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { beforeEach, expect, it } from "vitest";
-import { defineSync, drizzleSql, visibility } from "../../examples/shared/define";
+import { defineSync, drizzleSql, on, visibility } from "../../src/drizzle/index.ts";
 import { cardComments, cards, cardsSchema, cardTags, notes, roleOf } from "./definitions.mjs";
 import { EDITOR, seedCards, serving, testObject } from "./support.mjs";
 
@@ -21,9 +21,8 @@ beforeEach(async () => {
   await object.mutate("comments.add", { cardId: "c", body: "fine" });
 });
 
-const rulesOf = (tables, rulesRevision) =>
+const rulesOf = (tables) =>
   defineSync(cardsSchema, {
-    rulesRevision,
     roles: ["editor", "reader"],
     roleOf,
     tables: { members: notSent("test"), notes: notSent("test"), cards: visibility(cards, { roles: { editor: { rows: all }, reader: { rows: all } } }), cardTags: visibility(cardTags, { roles: { editor: { rows: all }, reader: { rows: all } } }), cardComments: visibility(cardComments, { roles: { editor: { rows: all } } }), ...tables },
@@ -49,9 +48,9 @@ const askedAgain = async (rules, table, run, options) => {
 };
 const tag = ({ commit }) => commit("card_tags", "INSERT INTO card_tags (card_id, tag) VALUES ('a', 'secret')");
 
-it("a mask that reads a table the rule depends on has its rows asked for again", async () => {
+it.each([2, 1])("a mask that reads a table the rule depends on has its rows asked for again, by protocol %s", async (protocol) => {
   const rules = rulesOf({ cards: masked(hidden, [cardTags]) });
-  expect(await askedAgain(rules, "cards", tag)).toEqual(["a", "c"]);
+  expect(await askedAgain(rules, "cards", tag, { protocol })).toEqual(["a", "c"]);
   await object.inObject((state) => {
     const source = { db: drizzle(state.storage, { schema: cardsSchema }), sql: state.storage.sql, rules, build: drizzleSql };
     expect(visibleRows(source, { userId: EDITOR, identity: EDITOR, role: "editor" }, "cards", { ids: ["a"] }).rows[0]).toContain("hidden");
@@ -68,17 +67,18 @@ it("a mask that reads other rows of its own table counts as reading it", async (
   expect(await askedAgain(rulesOf({ cards: masked(first, [cards]) }), "cards", ({ commit }) => commit("cards", "UPDATE cards SET body = 'ant' WHERE id = 'c'"))).toEqual(["a", "c"]);
 });
 
+it("with on(), only the rows under what was written are asked for", async () => {
+  const body = statement`CASE WHEN (SELECT ${cards.archived} FROM ${cards} WHERE ${cards.id} = ${cardComments.cardId}) THEN 'closed' ELSE ${cardComments.body} END`;
+  const rules = rulesOf({ cardComments: visibility(cardComments, { roles: { editor: { rows: all, masked: { body } } }, dependsOn: [on(cards, "cardId")] }) });
+  expect(await askedAgain(rules, "card_comments", ({ commit }) => commit("cards", "UPDATE cards SET archived = 1 WHERE id = 'c'"))).toEqual(["2"]);
+});
+
 it("a device that was away hears of it, by the log or by lists alone", async () => {
   const rules = rulesOf({ cards: masked(hidden, [cardTags]) });
   const from = await object.version();
   await object.mutate("cards.retag", { id: "a", tags: ["secret"] });
   expect(await askedAgain(rules, "cards", () => undefined, { from })).toEqual(["a", "c"]);
   expect(await askedAgain(rules, "cards", () => undefined, { from, limits: { catchUpRows: 0 } })).toEqual(["a", "c"]);
-});
-
-it("a new revision has every device ask once more, for the values an earlier release left there", async () => {
-  await askedAgain(rulesOf({ cards: masked(hidden, [cardTags]) }, "1"), "cards", tag);
-  expect(await askedAgain(rulesOf({ cards: masked(hidden, [cardTags]) }, "2"), "cards", () => undefined, { from: await object.version() })).toEqual(["a", "c"]);
 });
 
 it("a table without a rule may have been written at any time, so each sync asks again", async () => {

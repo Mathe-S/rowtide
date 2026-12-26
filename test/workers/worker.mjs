@@ -1,38 +1,40 @@
-import { notesDefinition } from "../../examples/notes/definition";
-import { SyncObject } from "../../examples/shared/sync-object";
-import { route } from "../../examples/shared/worker";
+import { notes } from "../../examples/notes/notes";
+import { SyncObject, signedTokens, syncObject, syncWorker } from "../../src/drizzle/cloudflare/index.ts";
 import { definition as simulatedDefinition } from "../simulation/definition.mjs";
 import { cardsDefinition, plainDefinition } from "./definitions.mjs";
+import { kitDefinition, kitGuard } from "./kit-definition.mjs";
 
+export { Board, Ledger } from "../../examples/demo/worker";
+export { TeamObject } from "../../examples/excerpts/worker/existing-app";
 export { LiveObject } from "../live/worker.mjs";
 
-/** The Worker under test: the examples' routes and object, with the notes example's definition and the test-only ones. */
+/** The Worker under test: the kit's Worker and object, with the notes example's definition and the test-only ones. */
+
+const verify = (token, env) => signedTokens(env.TOKEN_SECRET).verify(token);
 
 export class CardsObject extends SyncObject {
   constructor(ctx, env) {
-    super(ctx, env, cardsDefinition);
+    super(ctx, env, cardsDefinition, { verify });
   }
 }
 
-export class NotesObject extends SyncObject {
-  constructor(ctx, env) {
-    super(ctx, env, notesDefinition);
-  }
-}
-
+export const NotesObject = syncObject(notes, { verify });
 /** What the simulated devices work on (test/simulation), for its traces to be replayed. */
-export class SimulatedObject extends SyncObject {
-  constructor(ctx, env) {
-    super(ctx, env, simulatedDefinition);
+export const SimulatedObject = syncObject({ ...simulatedDefinition, kind: "simulated" }, { verify });
+export const PlainObject = syncObject(plainDefinition, { verify });
+
+/** For the kit's own tests (kit.workers.mjs): a guard, and writes from the server's own code. */
+export class KitObject extends syncObject(kitDefinition, { verify, guard: kitGuard }) {
+  seed(id) {
+    return this.write((db) => void db.insert(kitDefinition.schema.items).values({ id, title: "from the server", secret: "s" }).run());
+  }
+
+  why(who, table, id) {
+    return this.explainRow({ userId: who, identity: who }, table, id);
   }
 }
 
-export class PlainObject extends SyncObject {
-  constructor(ctx, env) {
-    super(ctx, env, plainDefinition);
-  }
-}
-
-export default {
-  fetch: (request, env) => route(request, env, { cards: (bindings) => bindings.CARDS, notes: (bindings) => bindings.NOTES, plain: (bindings) => bindings.PLAIN }),
-};
+export default syncWorker(
+  { cards: "CARDS", notes: "NOTES", plain: "PLAIN", kit: "KIT" },
+  { verify, allow: ({ name }, caller) => name !== "closed" || caller.userId === "owner1", fetch: (request) => new Response(`own ${new URL(request.url).pathname}`) },
+);

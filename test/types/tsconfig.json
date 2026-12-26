@@ -1,0 +1,10 @@
+{
+  "extends": "../../examples/tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable", "WebWorker"],
+    "types": [],
+    "allowImportingTsExtensions": true,
+    "paths": { "@rowtide/sync/*": ["../../src/*/index.ts"] }
+  },
+  "include": ["*.ts"]
+}

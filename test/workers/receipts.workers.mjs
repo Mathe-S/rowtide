@@ -1,4 +1,5 @@
-import { appliedReceipts, raiseVersion, recordReceipt, RECEIPT_KEEP_MS } from "@rowtide/sync/cloudflare";
+import { raiseVersion, recordReceipt, RECEIPT_KEEP_MS } from "@rowtide/sync/cloudflare";
+import { appliedReceipts } from "../../src/cloudflare/receipts.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { drain, EDITOR, label, READER, testObject } from "./support.mjs";
 
@@ -66,6 +67,16 @@ describe("a write that fails", () => {
     expect(await cards()).toHaveLength(1);
   });
 
+  it("refuses an ID longer than a device may ask about, before anything runs", async () => {
+    const reader = await object.synced(READER, "reader");
+    const id = "w-".padEnd(201, "x");
+    reader.send({ t: "mut", id, method: "cards.add", args: { id: "a", body: "x" }, now: Date.now() });
+    expect((await reader.next("error", id)).error).toEqual({ code: "invalid_args" });
+    for (const other of [id, ""]) expect(await object.call(EDITOR, "cards.add", { id: "a", body: "x" }, other)).toEqual({ ok: false, error: { code: "invalid_args" }, ran: false });
+    expect(await cards()).toEqual([]);
+    expect(await receipts()).toEqual([]);
+  });
+
   it("refuses before any write when the caller may not call the method", async () => {
     const before = await object.version();
     expect(await object.call("stranger", "cards.add", { id: "x", body: "dog" }, "w-refused")).toMatchObject({ ok: false, error: { code: "forbidden" } });
@@ -117,6 +128,17 @@ describe("a write whose reply was lost", () => {
       { id: "t", owner: EDITOR },
     ]);
     expect((await receipts()).map((receipt) => receipt.caller).sort()).toEqual([EDITOR, READER].sort());
+  });
+
+  it("says whether a write ran to the person who made it, and to no one else", async () => {
+    await object.call(EDITOR, "cards.add", { id: "t", body: "dog" }, "w-ran");
+    const [mine, theirs] = [await object.synced(EDITOR, "editor"), await object.synced(READER, "reader")];
+    for (const socket of [mine, theirs]) for (const id of ["w-ran", "w-never"]) socket.send({ t: "outcome", id });
+    const answers = async (socket) => (await drain(socket)).filter((message) => message.t === "outcome").map(({ id, ran }) => [id, ran]);
+    expect(await answers(mine)).toEqual([["w-ran", true], ["w-never", false]]);
+    expect(await answers(theirs)).toEqual([["w-ran", false], ["w-never", false]]);
+    for (const id of [undefined, 7, "", "x".repeat(201)]) mine.send({ t: "outcome", id });
+    expect((await drain(mine)).filter((message) => message.t === "outcome")).toEqual([]);
   });
 
   it("still answers from the receipt after deltas stop naming it", async () => {

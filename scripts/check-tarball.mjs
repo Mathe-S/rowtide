@@ -48,7 +48,11 @@ export function checkTarball(tarball) {
     );
     execFileSync("npm", ["install", "--no-audit", "--no-fund", "--loglevel", "error"], { cwd: app, stdio: ["ignore", "ignore", "inherit"] });
     const entries = Object.keys(exports).map((entry) => name + entry.slice(1));
-    writeFileSync(path.join(app, "load.mjs"), `for (const entry of ${JSON.stringify(entries)}) if (!Object.keys(await import(entry)).length) throw new Error(entry + " exports nothing");\n`);
+    // Only a Worker has `cloudflare:workers`: Node gets a stand-in with the one class the package extends.
+    const workers = "data:text/javascript,export class DurableObject {}";
+    const resolve = `export const resolve = (name, context, next) => name === "cloudflare:workers" ? { url: ${JSON.stringify(workers)}, shortCircuit: true } : next(name, context);`;
+    writeFileSync(path.join(app, "resolve.mjs"), resolve);
+    writeFileSync(path.join(app, "load.mjs"), `import { register } from "node:module";\nregister("./resolve.mjs", import.meta.url);\nfor (const entry of ${JSON.stringify(entries)}) if (!Object.keys(await import(entry)).length) throw new Error(entry + " exports nothing");\n`);
     execFileSync(process.execPath, ["load.mjs"], { cwd: app, stdio: "inherit" });
     return { name, version, entries };
   } finally {

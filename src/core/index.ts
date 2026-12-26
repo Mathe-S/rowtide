@@ -1,7 +1,90 @@
-export * from "./protocol.js";
-export * from "./checksum.js";
-export type * from "./copy-runner.js";
+export {
+  acceptsPages,
+  isSyncSnapshot,
+  MAX_MUTATION_ID_LENGTH,
+  MAX_SCOPE_SIZE,
+  MAX_SCOPES,
+  MAX_SYNC_ROW_IDS,
+  parseSyncClientMessage,
+  scopeKey,
+  SNAPSHOT_PAGES,
+  SYNC_PROTOCOL,
+  type CheckMessage,
+  type DeltaMessage,
+  type ErrorMessage,
+  type FollowedMessage,
+  type Json,
+  type MutationResult,
+  type ReplicaCheck,
+  type RowId,
+  type RowsMessage,
+  type ScopeRef,
+  type ScopeRows,
+  type SnapshotLine,
+  type SnapshotTable,
+  type SyncClientMessage,
+  type SyncErrorCode,
+  type SyncMessage,
+  type SyncRows,
+  type SyncServerMessage,
+  type SyncSnapshot,
+  type SyncTableChanges,
+  type UnfollowedMessage,
+  type VisibleMessage,
+  type WireError,
+} from "./protocol.js";
+export { Checksum, checksumOf, type TableChecksum } from "./checksum.js";
+export { isScope, scope, scopeOf, type CompiledScope, type ScopeInput } from "./scopes.js";
+export type {
+  Clock,
+  MigrateWrite,
+  NotLocalReason,
+  ReplicaInboxItem,
+  ReplicaMigrations,
+  ReplicaObject,
+  ReplicaRunInput,
+  ReplicaRunner,
+  ReplicaRunResult,
+  ReplicaStorage,
+  ReplicaWrite,
+  ReplicaWriteInput,
+  ReplicaWriteResult,
+  RowsRead,
+  VerifiedCaller,
+  WriteOrigin,
+  WriteOutcome,
+  WriteSettled,
+} from "./replica-runner.js";
 export { rowIdSql } from "./row-id.js";
-export * from "./copy-methods.js";
-export * from "./visibility.js";
-export * from "./schema-version.js";
+export {
+  createReplicaRunner,
+  type ReplicaMethods,
+  type ReplicaOutcome,
+  type ReplicaQueryAttempt,
+  type ReplicaVerdict,
+  type ReplicaWriteAttempt,
+} from "./replica-methods.js";
+export {
+  all,
+  CATCH_UP_WINDOW_MS,
+  compileVisibility,
+  notSent,
+  on,
+  own,
+  syncCallerOf,
+  SyncRefusal,
+  tablesDependingOn,
+  type CompiledRole,
+  type CompiledTables,
+  type NotSent,
+  type OnDependency,
+  type OwnDependency,
+  type RoleInput,
+  type RuleInput,
+  type SchemaReader,
+  type ScopeOf,
+  type SyncCaller,
+  type SyncIdentity,
+  type TableRule,
+} from "./visibility.js";
+export { migrationsIn, SYNC_REPLICA_FORMAT, syncReplicaSchema, syncSchemaVersion, type VersionedTable } from "./schema-version.js";

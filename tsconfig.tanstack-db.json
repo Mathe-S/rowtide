@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.browser.json",
+  "compilerOptions": { "skipLibCheck": true },
+  "include": ["src/tanstack-db/**/*"]
+}

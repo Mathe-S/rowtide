@@ -25,7 +25,7 @@ describe("a write too large to send", () => {
     expect(await on.write("cards.setBody", { id: "a", body: large }, "w-large")).toEqual({ local: false, reason: "too-large" });
     expect(await body(on, "a")).toBe("house");
     expect(await on.write("cards.setBody", { id: "a", body: "next" }, "w-next")).toMatchObject({ local: true });
-    await until(() => expect(on.settled("w-next")).toMatchObject({ ok: true }));
+    await until(() => expect(on.settled("w-next")).toMatchObject({ outcome: "confirmed" }));
     expect(f.muts().map(({ id }) => id)).toEqual(["w-next"]);
   });
 
@@ -47,7 +47,7 @@ describe("a write too large to send", () => {
     const on = f.tab();
     f.hold(on);
     on.open();
-    await until(() => expect(on.late()).toMatchObject([{ id: "w-saved", method: "cards.setBody", outcome: "too-large" }]));
+    await until(() => expect(on.late()).toMatchObject([{ id: "w-saved", method: "cards.setBody", outcome: "refused", error: { code: "too_large" } }]));
     await until(() => expect(f.board.ran).toEqual(["w-small"]));
     expect(await body(on, "a")).toBe("house");
     expect(await body(on, "b")).toBe("car!");
@@ -77,7 +77,7 @@ describe("the writes of a replica that stopped for one", () => {
     await until(() => expect(on.status()?.phase).toBe("too-large"));
   };
 
-  it("settle as saved where the object had answered", async () => {
+  it("are confirmed where the object had answered, and kept where it hadn't", async () => {
     const on = await f.ready();
     // It ran and was answered, but its delta didn't come.
     const [{ connection }] = f.server.openSockets(f.board);
@@ -87,8 +87,8 @@ describe("the writes of a replica that stopped for one", () => {
     await until(() => expect(f.board.held).toHaveLength(2));
     connection.send({ t: "mutResult", id: "w-ran", value: null, version: 9 });
     await stop(on);
-    expect(on.settled("w-ran")).toMatchObject({ ok: true });
-    expect(on.settled("w-unknown")).toMatchObject({ ok: false, error: { code: "unavailable" } });
+    expect(on.settled("w-ran")).toMatchObject({ outcome: "confirmed" });
+    expect(on.settled("w-unknown")).toEqual({ t: "settled", object: "board/home", id: "w-unknown", outcome: "kept" });
   });
 
   it("go out again after the wait when no tab heard how they ended", async () => {

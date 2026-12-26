@@ -6,9 +6,12 @@ with how to add a table or column and ship it while old pages are open.
 
 ## Declaring the schema
 
-Rowtide imports no schema library. The host hands it four things. The
-examples build them with one module that the Durable Object and the browser
-both import ([`shared/define.ts`](../examples/shared/define.ts)):
+With [the kit](./kit.md#describe-the-object), `defineObject` takes your Drizzle
+tables, their migrations and who sees what, and the Durable Object and the browser
+both import the result. The rest of this section is what it hands to the engine.
+
+The engine imports no schema library. A host without the kit gives it these four
+things itself, best from one module that both sides import:
 
 - **A `SchemaReader`** (core): whether a value is a table, its SQL name, its
   primary key's SQL column names (exactly one key per table) and its
@@ -16,10 +19,11 @@ both import ([`shared/define.ts`](../examples/shared/define.ts)):
 - **A `SqlBuilder`** (cloudflare): `sql`, `raw`, `join` and `and`, which
   build fragments with bound values. The server reads visible rows with it.
   Drizzle's `sql`, `sql.raw`, `sql.join` and `and` fit as they are.
-- **Migrations** (`CopyMigrations`): a journal of `{ idx, tag }` entries and
+- **Migrations** (`ReplicaMigrations`): a journal of `{ idx, tag }` entries and
   the SQL of each, keyed `m0000`, `m0001` and so on. Statements within one
   entry are separated by `--> statement-breakpoint`. This is drizzle-kit's
-  layout; the examples build it with their `migrations([...])` helper. The
+  layout. `defineObject` takes it as drizzle-kit wrote it, or as a list of
+  `{ tag, sql }`. The
   device code carries them too, so put no private data in one.
 - **Visibility rules**, compiled by `compileVisibility(schema, roles,
   entries, reader)`. Every table of the schema needs an entry: a rule, or
@@ -31,7 +35,8 @@ key; all when omitted), whether the role holds only its own rows
 expression (`masked`). It may also name `dependsOn` tables, whose writes
 change which rows are visible, and `history` rows kept out of replicas
 ([visibility rules](./auth-and-visibility.md#visibility-rules)). Two of the
-rules in [the workspace example](../examples/workspace/definition.ts):
+rules in [the workspace example](../examples/workspace/workspace.ts), written out
+with the kit's `visibility`:
 
 <!-- excerpt: examples/excerpts/worker/auth-and-visibility.ts#some-rules -->
 ```ts
@@ -74,7 +79,7 @@ The result is `<number of migrations>.<hash>`. The hash covers:
 - each ruled table's name and key;
 - each role, the SQL names of the columns it is sent, and its masked
   columns when it has any;
-- the replica format Rowtide builds (`SYNC_COPY_FORMAT`).
+- the replica format Rowtide builds (`SYNC_REPLICA_FORMAT`).
 
 Row conditions, `scoped`, `scope`, `dependsOn`, `history`, a masked
 column's expression, `notSent` tables and method code are not part of it.
@@ -86,7 +91,7 @@ changing its tag does not change the version either; add a new entry
 instead. The device code and the server must compute the same string, so
 both use the same definition.
 
-A replica's label is `<schema version>:<role>` (`syncCopySchema`). The
+A replica's label is `<schema version>:<role>` (`syncReplicaSchema`). The
 device sends it with `sync`; the server compares it with the one for the
 caller's role now, and answers a different one with a snapshot.
 
@@ -97,17 +102,17 @@ the store reads its header. If the person, object or schema version
 differs from the one being opened, the replica is built again. The
 same goes for a file that is damaged, that the disk failed to read three times
 in a row, or that has a replica format this build can't upgrade. When only the
-schema version differs, or a later release of Rowtide made the file, the writes
-saved in it are put into the new replica, in the same file and in one
-transaction: until that is whole, the old replica and its writes are there. A
-full disk, or a write to it that fails, deletes nothing: the replica stays as
-it was, and is opened again later.
+schema version differs, the writes saved in it are put into the new replica
+([below](#writes-that-wait-across-a-deploy)), and the change happens in the same
+file and in one transaction: until it is whole, the old replica and its writes are
+there. A full disk, or a write to it that fails, deletes nothing: the replica
+stays as it was, and is opened again later.
 
 1. The device code's migrations run in order on an empty database, in one
    transaction. A statement containing `-- objects only` (`OBJECT_ONLY`) is
    skipped: use it for tables only the server has. Every other statement
    runs, so it must work on an empty database. A failing statement throws
-   `CopyMigrationError` and the file is removed.
+   `ReplicaMigrationError` and the file is removed.
 2. The fresh replica has no label, so its `sync` gets a snapshot.
 3. If the snapshot's schema version matches the device code's, it is
    applied and the replica catches up as usual.
@@ -131,10 +136,10 @@ finished: its triggers and CHECKs have been over them.
   what waiting writes put there.
 - **CHECKs** hold for an instant write too: one that breaks a CHECK isn't
   local and goes to the server, which decides. The server's rows aren't
-  checked again. A NOT NULL column without a default that the role isn't sent
-  holds a filler on a device (an empty text or 0, say), and a CHECK over it is
-  looked at when a write inserts a row or changes a column the CHECK names.
-  Such a write may run on the server only.
+  checked again. A CHECK over a column the role isn't sent sees that column's
+  filler value ([below](#adding-a-table-or-a-column)), and SQLite looks at it
+  when a write inserts a row or changes a column the CHECK names. Such a write
+  may run on the server only.
 - **Generated columns** (`GENERATED ALWAYS AS`) are worked out by the device's
   own SQLite; the value the server sends is left out. When one is made of a
   column that a role isn't sent, it is made of the filler there and differs
@@ -146,11 +151,55 @@ finished: its triggers and CHECKs have been over them.
   the server's rows or takes back what a trigger put in them. Mark their
   statements, and those of their triggers, `-- objects only`.
 
-Writes still waiting for the server when a replica stops this way settle
-with an `unavailable` error in the tab that made them. Saved writes that no
-open tab made stay in the replica and are sent when it syncs again. When the
-server has fewer migrations than the page, none of them was sent, and a saved
-replica keeps them all.
+## Writes that wait across a deploy
+
+Someone writes on a train, you deploy, and they come back online. Their page
+has the old code, the server the new. No write goes out then: the link waits
+for the server to name its schema version, and the page is asked to reload. The
+tab that made the writes hears `kept`, so there is nothing to warn about.
+
+The reloaded page has the new code. Before it runs a waiting write it hands it
+to `migrateWrite`, in the runner you give `createReplicaRunner`:
+
+<!-- excerpt: examples/excerpts/browser/writes.tsx#migrate-write -->
+```ts
+export const migrateWrite: MigrateWrite = ({ method, args }, from) => {
+  // The fourth migration came with `items.rename` taking `name` instead of `title`.
+  if (method === "items.rename" && (from.migrations ?? 0) < 4) {
+    const { id, title } = args as { id: string; title: string };
+    return { method, args: { id, name: title } };
+  }
+  // Pins are gone: there is nothing to do any more.
+  if (method === "items.pin") return null;
+  return { method, args };
+};
+```
+
+- **It gets the write and `from`**: the `schemaVersion` it was made for and how
+  many `migrations` that had (null when the version isn't one Rowtide made). A
+  page may skip releases, so compare with `<`, and handle every release whose
+  writes may still wait.
+- **It returns the method and arguments the server takes now.** The ID and the
+  time stay. So a write that had already run is answered from its receipt, and
+  doesn't run again in its new form.
+- **After a rollback it is the older code that gets the newer code's writes.**
+  `from.migrations` is then more than its own. It can't know what changed since,
+  so a write that goes on as it was may be refused by the server, and the person
+  is told.
+- **It returns null when the write means nothing any more.** The write is undone
+  and the person is told: a late outcome, `refused` with `too_old_schema`. If it
+  may have been sent, the server is asked first whether it ran.
+- **Without it**, every write goes on as it was. That is right as long as your
+  methods still take what they took. When you change a method's arguments
+  without a migration, the schema version stays the same and `migrateWrite`
+  isn't asked: keep taking the old form, or add a migration entry.
+- **It must not throw.** One that does leaves the replica closed and the writes
+  in it, and the page reads from the server until a build comes that can. The
+  same holds while the device code can't be loaded. You hear of both in
+  `onProblem`.
+
+Keep the cases for as long as you accept old writes (`savedWrites.maxAgeMs`,
+seven days), and test them with arguments as the old code made them.
 
 ## On the server
 
@@ -164,7 +213,7 @@ revision):
 | `_sync_version` | One row: the current version `v`, when it was raised, and `pruned`, the version through which the log may be gone |
 | `_changes` | One entry per written row of a ruled table per version: table, row ID, deleted, time, and scope before and after |
 | `_mutations` | Receipts: caller, mutation ID, result, time and version |
-| `_sync_meta` | The rules' revision the object last ran |
+| `_sync_meta` | The object's life, the rules' revision it last ran and, with the kit, the SQL of its rules |
 
 The first version is the time in milliseconds, not 0, and versions rise by
 one from there. An object whose storage is deleted and used again is then
@@ -172,6 +221,9 @@ past every version a device holds from before, as long as it had fewer than
 one commit per millisecond, and that device drops the rows of the first
 life. Don't start `_sync_version` at 0 in migrations of your own, and
 don't read anything but order into a version.
+
+The kit's object makes these tables by itself, and keeps which of your migrations have
+run in a table `_migrations`.
 
 Call `reconcileTriggers(storage, rules)` on every start, after the
 migrations and `createSyncTables`. It creates the three `_log_<table>_*`
@@ -206,7 +258,8 @@ const rules = { ...definition.sync, revision: "members see shared documents only
 export const start = (storage: DurableObjectStorage) => reconcileTriggers(storage, rules);
 ```
 
-(`rulesRevision` in the examples' `defineSync`.) The first time an object
+(`rulesRevision` in the kit, whose object also
+[notices when you forget it](./kit.md#when-you-change-a-rule).) The first time an object
 starts with another revision, `reconcileTriggers` raises the version and has
 every device compare its rows with the ones it may hold at its next `sync`:
 rows no longer allowed leave the replica, and the rest are fetched again,
@@ -214,8 +267,7 @@ with their masks as they are now. That costs each device about as much as a
 snapshot, once. The first revision you set counts as a change too.
 
 After rolling back to a build from before the change, deploy it again with a
-new text. The devices were sent rows under the old rules in between, and a
-build on 0.2.0-beta.0 or older can't leave a note of that.
+new text. The devices were sent rows under the old rules in between.
 
 A device hears of it when it next connects. After a deploy that is at once,
 since a deploy closes every socket.
@@ -247,11 +299,12 @@ Each case, and what happens:
   the server, so the server's methods must accept what the old page sends.
 - **New page, old object.** The snapshot carries the older schema. The
   replica stops and tries again after ten minutes. It asks for no reload,
-  since the server doesn't have more migrations. Writes that waited for the
-  connection aren't sent to it: it may not know their methods. A saved
-  replica keeps them until the server has the new schema. This goes by the
-  number of migrations, so a method that changes without one must work
-  with the server before it.
+  since the server doesn't have more migrations.
+- **Two builds on one hub.** When the deploy leaves the shared worker's URL as
+  it was, as one that only adds a migration may, tabs of both builds share the
+  hub. The replica is of the version the server names. The tabs with that code
+  have it, and [only older ones](./recovery.md#two-schema-versions-on-one-hub)
+  are asked to reload.
 - **Two builds of the hub.** When the new build's shared worker has another
   URL (a hashed file name does that), tabs of the old build keep the old hub.
   The holder lock must be the same in every build, so only the hub whose tab holds it
@@ -260,9 +313,10 @@ Each case, and what happens:
   [gets them for its build](./recovery.md#two-builds-open-at-once). A tab whose `transportVersion` differs
   from its hub's sees `ended: "other-build"`.
 - **Sync protocol.** A device below the server's oldest protocol gets
-  `reload`. A device newer than the server gets `unavailable` and tries
-  again later.
+  `reload`. A device newer than the server asks again in the protocol before
+  its own ([the table](./protocol.md#which-protocol)).
 
 A rules change that changes the version but adds no migration keeps the
 migration count, so old pages stop their replicas without a reload prompt
-and read from the server until they are reloaded.
+and read from the server until they are reloaded. Pages of the new build have
+the replicas meanwhile, on the same hub too.

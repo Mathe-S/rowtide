@@ -6,9 +6,9 @@ import { current, expect, results, signIn, startWorker, until } from "./harness.
  * counts and its documents' columns), not only what the page shows.
  */
 
-const held = (page) => page.evaluate(async () => (await window.rowtide.inspect())?.tables ?? null);
-const version = (page) => page.evaluate(async () => (await window.rowtide.inspect())?.version ?? null);
-const replicaDocuments = (page) => page.evaluate(async () => (await window.rowtide.query("replicaDocuments", {}))?.value ?? null);
+const held = (page) => page.evaluate(async () => (await window.replica?.inspect())?.tables ?? null);
+const version = (page) => page.evaluate(async () => (await window.replica?.inspect())?.version ?? null);
+const replicaDocuments = (page) => page.evaluate(async () => (await window.replica?.query("replicaDocuments", null))?.value ?? null);
 const titles = (page, testId) => page.getByTestId(testId).allTextContents();
 const counts = (page, expected, message) =>
   until(async () => {
@@ -108,7 +108,7 @@ export async function verifyWorkspace(browser, port) {
 
     await check("a member's replica refuses what only the owner may do", async () => {
       await bo.getByTestId("rename").first().click();
-      await until(async () => (await bo.getByTestId("problem").textContent())?.includes("Only the owner"), "no refusal was shown");
+      await until(async () => (await bo.locator("p.problem").textContent())?.includes("Only the owner"), "no refusal was shown");
       expect((await titles(ada, "document-title")).includes("Roadmap"), "the document was renamed");
     });
 
@@ -127,8 +127,8 @@ export async function verifyWorkspace(browser, port) {
         return !tables || Object.values(tables).every((count) => count === 0);
       }, "the removed member's replica still holds rows");
       const answer = await cy.evaluate(async () => {
-        const token = localStorage.getItem("rowtide-workspace:token");
-        const response = await fetch("/api/workspace/team/call", {
+        const token = await (await fetch("/api/login", { method: "POST", body: "cy" })).text();
+        const response = await fetch("/live/workspace/team/call", {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
           body: JSON.stringify({ method: "members", args: {} }),

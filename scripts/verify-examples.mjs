@@ -11,10 +11,13 @@ import { fileURLToPath } from "node:url";
  * 1. Builds and packs the tarball.
  * 2. Copies `examples/` to a new directory outside this repository, with
  *    the tarball as its only source of Rowtide, and installs it there.
- * 3. Type-checks and builds both examples.
+ * 3. Type-checks and builds the examples.
  * 4. Searches the tarball and the built pages, workers and source maps for
  *    anything `ROWTIDE_FORBIDDEN` names.
- * 5. Runs both examples against local Durable Objects in a real browser:
+ * 5. Makes an application with `rowtide init` from the tarball, installs it
+ *    with npm as its reader would, type-checks and builds it, and runs its
+ *    own test, which is for Chromium, when that is one of the engines.
+ * 6. Runs the examples against local Durable Objects in a real browser:
  *    Chromium, or the engines `--browser` names (`webkit`, `firefox`, a
  *    comma-separated list, or `all`; `ROWTIDE_BROWSER` does the same).
  *
@@ -25,7 +28,10 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const keep = process.argv.includes("--keep");
 const browserFlag = process.argv.findIndex((arg) => arg === "--browser" || arg.startsWith("--browser="));
 const browsers = browserFlag === -1 ? null : process.argv[browserFlag].includes("=") ? process.argv[browserFlag].split("=")[1] : process.argv[browserFlag + 1];
+const chromium = /^all$|chromium/.test(browsers || process.env.ROWTIDE_BROWSER || "chromium");
 const out = mkdtempSync(path.join(tmpdir(), "rowtide-examples-"));
+// Apart from the examples, or it would find in their node_modules what its own package.json forgot.
+const made = mkdtempSync(path.join(tmpdir(), "rowtide-init-"));
 const run = (command, args, cwd, quiet = true) =>
   execFileSync(command, args, { cwd, stdio: quiet ? ["ignore", "pipe", "inherit"] : "inherit", env: { ...process.env, CI: "1" } });
 const step = (label) => console.log(`\n${label}`);
@@ -95,21 +101,27 @@ try {
   console.log(`  installed @rowtide/sync ${installed.version}: ${Object.keys(installed.exports).join(", ")}`);
   console.log(`  react is an optional peer: ${installed.peerDependenciesMeta?.react?.optional === true}`);
 
-  step("Type-check and build both examples");
+  step("Type-check and build the examples");
   run("pnpm", ["typecheck"], out);
   run("pnpm", ["build"], out);
-  for (const example of ["notes", "workspace"]) {
+  for (const example of ["notes", "workspace", "shelf", "demo"]) {
     const assets = readdirSync(path.join(out, example, "dist/assets"));
     const has = (pattern) => assets.some((name) => pattern.test(name));
-    const parts = { "SQLite worker": has(/^sqlite-worker-.*\.js$/), "shared worker": has(/^shared-worker-.*\.js$/), wasm: has(/^sqlite3-.*\.wasm$/) };
+    const parts = { worker: has(/^sync-.*\.js$/), wasm: has(/^sqlite3-.*\.wasm$/) };
     for (const [part, present] of Object.entries(parts)) if (!present) throw new Error(`${example}: no ${part} file was built`);
-    console.log(`  ${example}: ${assets.length} files, with its own SQLite worker, shared worker and WASM`);
+    // What the page loads before anyone is signed in: the kit's hooks, and no Drizzle or engine where the definition is loaded later.
+    const html = readFileSync(path.join(out, example, "dist/index.html"), "utf8");
+    const first = [...html.matchAll(/(?:src|href)="\/([^"]+\.js)"/g)].map(([, file]) => readFileSync(path.join(out, example, "dist", file), "utf8"));
+    const later = ["page.tsx", "client.ts"].some((name) => existsSync(path.join(out, example, name)) && /createClient\(\s*\(\) =>/.test(readFileSync(path.join(out, example, name), "utf8")));
+    if (!first.length || (later && first.some((text) => text.includes("drizzle:")))) throw new Error(`${example}: Drizzle is in the page's first load`);
+    if (first.some((text) => text.includes("rowtide-inspector"))) throw new Error(`${example}: the inspector is in the page's first load`);
+    console.log(`  ${example}: ${assets.length} files, with its own sync worker and WASM; the page first loads ${Math.round(first.join("").length / 1024)} KB${later ? ", without Drizzle" : ""}`);
   }
 
   step(`Search for forbidden references (${LEAKS.length} patterns)`);
   const leaks = [
     ...leaksIn(path.join(out, "node_modules/@rowtide/sync"), () => true).map((leak) => `tarball ${leak}`),
-    ...["notes", "workspace"].flatMap((example) =>
+    ...["notes", "workspace", "shelf", "demo"].flatMap((example) =>
       leaksIn(path.join(out, example, "dist"), (file) => /\.(js|map|html|css)$/.test(file)).map((leak) => `${example} ${leak}`),
     ),
   ];
@@ -118,8 +130,17 @@ try {
     for (const leak of leaks.slice(0, 20)) console.log(`  ✗ ${leak}`);
   } else console.log("  ✓ none in the tarball, the built pages, the workers or their source maps");
 
+  step("Make a new application with rowtide init");
+  const app = path.join(made, "board");
+  run("node", [path.join(out, "node_modules/@rowtide/sync/bin/rowtide.mjs"), "init", app, "--package", `file:${path.join(out, tarball)}`], made);
+  run("npm", ["install", "--no-audit", "--no-fund", "--loglevel", "error"], app);
+  run("npm", ["run", "typecheck"], app);
+  run("npm", ["run", "build"], app);
+  console.log(`  ${files(app).filter((file) => !/^(node_modules|dist)\//.test(file)).length} files, installed, type-checked and built`);
+  if (chromium && !process.argv.includes("--no-browser")) run("npm", ["test"], app, false);
+
   if (!process.argv.includes("--no-browser")) {
-    step("Run both examples in a browser against local Durable Objects");
+    step("Run the examples in a browser against local Durable Objects");
     try {
       run("node", ["verify/run.mjs", ...(browsers ? ["--browser", browsers] : [])], out, false);
     } catch {
@@ -130,8 +151,8 @@ try {
   ok = false;
   console.error(error instanceof Error ? error.message : error);
 } finally {
-  if (keep) console.log(`\nKept ${out}`);
-  else rmSync(out, { recursive: true, force: true });
+  if (keep) console.log(`\nKept ${out} and ${made}`);
+  else for (const dir of [out, made]) rmSync(dir, { recursive: true, force: true });
 }
 console.log(ok ? "\nExamples verified." : "\nExamples failed.");
 process.exit(ok ? 0 : 1);

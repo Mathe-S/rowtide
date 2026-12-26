@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { askHubToSignOut, noChannels, objectKeyOf, signOuts } from "../src/browser/index.ts";
+import { noChannels, signOuts } from "../src/browser/index.ts";
+import { askHubToSignOut } from "../src/browser/sign-out.ts";
+import { objectKeyOf } from "../src/browser/endpoints.ts";
 
 function memoryStorage() {
   const items = new Map();
@@ -71,7 +73,7 @@ describe("asking a hub to sign out", () => {
 describe("signing out", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("deletes the copies also when the host's own wipe fails, and then rejects with its error", async () => {
+  it("deletes the replicas also when the host's own wipe fails, and then rejects with its error", async () => {
     const store = memoryStorage();
     vi.stubGlobal("localStorage", store);
     const channel = new MessageChannel();
@@ -82,7 +84,7 @@ describe("signing out", () => {
     };
     channel.port2.start();
     const record = signOuts({ ...config, beforeWipe: () => Promise.reject(new Error("the host's files")) });
-    await expect(record.signOutDeviceCopies("ada", channel.port2)).rejects.toThrow("the host's files");
+    await expect(record.signOutReplicas("ada", channel.port2)).rejects.toThrow("the host's files");
     expect(asked).toEqual(["ada"]);
     expect(record.signOutRecord(store)).toEqual([]);
     channel.port1.close();

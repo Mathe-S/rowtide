@@ -1,21 +1,16 @@
-// #region quickstart-worker
-import { SyncObject, type ObjectEnv } from "../shared/sync-object";
-import { route } from "../shared/worker";
-import { notesDefinition, type schema } from "./definition";
-// #endregion quickstart-worker
+import { Refusal } from "@rowtide/sync/drizzle";
+import { syncObject, syncWorker } from "@rowtide/sync/drizzle/cloudflare";
+import { login, verify, type SignInEnv } from "../sign-in/server";
+import { notes } from "./notes";
 
-/** The notes example's Worker: the routes in ../shared/worker.ts and one Durable Object class per board. */
+type Env = SignInEnv & { NOTES: DurableObjectNamespace };
 
-// #region quickstart-worker
-type Env = ObjectEnv & { NOTES: DurableObjectNamespace };
+export const NotesObject = syncObject(notes, {
+  verify,
+  // Only the server has this rule: the replica shows the note at once, and the refusal undoes it.
+  guard(_ctx, { args }) {
+    if (/\bspam\b/i.test(JSON.stringify(args))) throw new Refusal("invalid_args", "The board doesn't take that word.");
+  },
+});
 
-export class NotesObject extends SyncObject<typeof schema, Env> {
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env, notesDefinition);
-  }
-}
-
-export default {
-  fetch: (request, env) => route(request, env, { notes: (bindings) => bindings.NOTES }),
-} satisfies ExportedHandler<Env>;
-// #endregion quickstart-worker
+export default syncWorker<Env>({ notes: "NOTES" }, { verify, fetch: login });

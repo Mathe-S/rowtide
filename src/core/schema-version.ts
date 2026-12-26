@@ -2,8 +2,8 @@
  * The schema version of a server's replicas. A replica built under another
  * version is replaced by a snapshot, since no migrations run on a device.
  * It changes when the migrations change, when a rule changes which tables,
- * keys or columns a role is sent or which of those columns it masks, or
- * when devices build replicas another way (`SYNC_COPY_FORMAT`).
+ * keys or columns a role is sent, which of those columns it masks or which
+ * scopes send a table in parts, or when devices build replicas another way (`SYNC_REPLICA_FORMAT`).
  *
  * Pure string hashing, so the device code can compute it too.
  */
@@ -16,13 +16,14 @@
  * 2: a withheld NOT NULL column in a UNIQUE index gets the row's ID, not a
  * shared filler.
  */
-export const SYNC_COPY_FORMAT = 2;
+export const SYNC_REPLICA_FORMAT = 2;
 
 /** What of a compiled rule the version covers. */
 export type VersionedTable = {
   readonly name: string;
   readonly key: readonly string[];
   readonly roles: ReadonlyMap<string, { readonly columns: readonly string[]; readonly masked: ReadonlyMap<string, unknown> }>;
+  readonly parts?: ReadonlyMap<string, unknown> | null;
 };
 
 /** `tags`: every migration's tag in the order they run, the platform's own included. */
@@ -35,9 +36,11 @@ export function syncSchemaVersion(tags: readonly string[], rules: Iterable<Versi
       roles: [...rule.roles.entries()]
         .map(([role, { columns, masked }]) => (masked.size ? ([role, columns, [...masked.keys()].sort()] as const) : ([role, columns] as const)))
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      // Likewise: a table no scope names keeps its version.
+      ...(rule.parts?.size ? { parts: [...rule.parts.keys()].sort() } : {}),
     }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return `${tags.length}.${fnv1a(JSON.stringify({ tags, tables, format: SYNC_COPY_FORMAT }))}`;
+  return `${tags.length}.${fnv1a(JSON.stringify({ tags, tables, format: SYNC_REPLICA_FORMAT }))}`;
 }
 
 /** How many migrations a schema version covers, or null when it doesn't say. */
@@ -55,8 +58,8 @@ const ROLE_NAME = /^[\w-]{1,50}$/;
  * from the caller's now gets a fresh snapshot. It only chooses what to
  * send: the role itself always comes from the server's own rows.
  */
-export function syncCopySchema(schemaVersion: string, role: string): string {
-  if (!ROLE_NAME.test(role)) throw new Error(`Role "${role}" can't label a device copy`);
+export function syncReplicaSchema(schemaVersion: string, role: string): string {
+  if (!ROLE_NAME.test(role)) throw new Error(`Role "${role}" can't label a replica`);
   return `${schemaVersion}:${role}`;
 }
 

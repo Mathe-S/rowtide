@@ -27,10 +27,16 @@ on the page with this repository, then opens the page in each browser.
 `--shots <dir>` keeps pictures of it. A new minor version, or a change to an
 example the page shows, fails it until the page says the same.
 
-After changing the first screen or the icon, make the sharing pictures again:
+After changing the first screen or the icon, make the sharing pictures again,
+and the ones in the repository's README, which are in
+[.github/images/](../.github/images/):
 
 ```sh
 node site/share.mjs
+```
+
+```sh
+node site/readme.mjs
 ```
 
 ## Look at it and deploy it

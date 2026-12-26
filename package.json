@@ -1,6 +1,6 @@
 {
   "name": "@rowtide/sync",
-  "version": "0.2.0-beta.8",
+  "version": "0.3.0-beta.3",
   "description": "A sync engine: SQLite replicas in the browser, kept current from Cloudflare Durable Objects, with optimistic writes and per-role visibility.",
   "license": "Apache-2.0",
   "repository": {
@@ -24,8 +24,19 @@
   ],
   "type": "module",
   "packageManager": "pnpm@10.16.1",
+  "bin": {
+    "rowtide": "./bin/rowtide.mjs"
+  },
   "files": [
     "dist",
+    "bin",
+    "docs",
+    "examples",
+    "!examples/demo",
+    "!examples/excerpts",
+    "!examples/verify",
+    "skills",
+    "starter",
     "README.md",
     "LICENSE",
     "NOTICE",
@@ -35,11 +46,18 @@
     "./core": "./src/core/index.ts",
     "./browser": "./src/browser/index.ts",
     "./cloudflare": "./src/cloudflare/index.ts",
-    "./react": "./src/react/index.ts"
+    "./react": "./src/react/index.ts",
+    "./drizzle": "./src/drizzle/index.ts",
+    "./drizzle/browser": "./src/drizzle/browser/index.ts",
+    "./drizzle/cloudflare": "./src/drizzle/cloudflare/index.ts",
+    "./drizzle/react": "./src/drizzle/react/index.ts",
+    "./tanstack-db": "./src/tanstack-db/index.ts",
+    "./inspector": "./src/inspector/index.ts",
+    "./testing": "./src/testing/index.ts"
   },
   "publishConfig": {
     "access": "public",
-    "tag": "beta",
+    "tag": "next",
     "exports": {
       "./core": {
         "types": "./dist/core/index.d.ts",
@@ -56,12 +74,40 @@
       "./react": {
         "types": "./dist/react/index.d.ts",
         "default": "./dist/react/index.js"
+      },
+      "./drizzle": {
+        "types": "./dist/drizzle/index.d.ts",
+        "default": "./dist/drizzle/index.js"
+      },
+      "./drizzle/browser": {
+        "types": "./dist/drizzle/browser/index.d.ts",
+        "default": "./dist/drizzle/browser/index.js"
+      },
+      "./drizzle/cloudflare": {
+        "types": "./dist/drizzle/cloudflare/index.d.ts",
+        "default": "./dist/drizzle/cloudflare/index.js"
+      },
+      "./drizzle/react": {
+        "types": "./dist/drizzle/react/index.d.ts",
+        "default": "./dist/drizzle/react/index.js"
+      },
+      "./tanstack-db": {
+        "types": "./dist/tanstack-db/index.d.ts",
+        "default": "./dist/tanstack-db/index.js"
+      },
+      "./inspector": {
+        "types": "./dist/inspector/index.d.ts",
+        "default": "./dist/inspector/index.js"
+      },
+      "./testing": {
+        "types": "./dist/testing/index.d.ts",
+        "default": "./dist/testing/index.js"
       }
     }
   },
   "scripts": {
     "build": "node scripts/check.mjs --build",
-    "check": "node scripts/check.mjs && node scripts/excerpts.mjs --check && node scripts/excerpts.mjs --types",
+    "check": "node scripts/check.mjs && node scripts/links.mjs && node scripts/excerpts.mjs --check && node scripts/excerpts.mjs --types && echo \"Types, import boundaries, links and excerpts are fine.\"",
     "excerpts": "node scripts/excerpts.mjs",
     "excerpts:types": "node scripts/excerpts.mjs --types",
     "test": "vitest run",
@@ -77,9 +123,17 @@
     "digest": "node scripts/dist-digest.mjs ."
   },
   "peerDependencies": {
+    "@tanstack/db": ">=1.0.0-rc.1.10 <2",
+    "drizzle-orm": ">=0.44.0 <1",
     "react": "^19.0.0"
   },
   "peerDependenciesMeta": {
+    "@tanstack/db": {
+      "optional": true
+    },
+    "drizzle-orm": {
+      "optional": true
+    },
     "react": {
       "optional": true
     }
@@ -87,14 +141,17 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.13.2",
     "@cloudflare/workers-types": "5.20261110.1",
+    "@tanstack/db": "1.0.0-rc.1.10",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
     "@typescript/native": "npm:typescript@7.0.2",
     "drizzle-orm": "0.45.3",
     "jsdom": "26.1.0",
     "playwright": "1.64.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "rowtide-previous": "npm:@rowtide/sync@0.2.0-beta.7",
+    "rowtide-0.2": "npm:@rowtide/sync@0.2.0-beta.2",
     "typescript": "5.9.3",
     "vite": "8.3.7",
     "vitest": "4.1.12"

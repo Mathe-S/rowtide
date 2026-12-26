@@ -18,9 +18,18 @@ importers:
       '@cloudflare/workers-types':
         specifier: 5.20261110.1
         version: 5.20261110.1
+      '@tanstack/db':
+        specifier: 1.0.0-rc.1.10
+        version: 1.0.0-rc.1.10(typescript@5.9.3)
+      '@types/node':
+        specifier: 26.6.12
+        version: 26.6.12
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
+      '@types/react-dom':
+        specifier: 19.3.0
+        version: 19.3.0(@types/react@19.3.0)
       '@typescript/native':
         specifier: npm:typescript@7.0.2
         version: typescript@7.0.2
@@ -39,9 +48,9 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
-      rowtide-previous:
-        specifier: npm:@rowtide/sync@0.2.0-beta.7
-        version: '@rowtide/sync@0.2.0-beta.7(react@19.3.1)'
+      rowtide-0.2:
+        specifier: npm:@rowtide/sync@0.2.0-beta.2
+        version: '@rowtide/sync@0.2.0-beta.2(react@19.3.1)'
       typescript:
         specifier: 5.9.3
         version: 5.9.3
@@ -571,8 +580,8 @@ packages:
   '@rolldown/pluginutils@1.1.2':
     resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
 
-  '@rowtide/sync@0.2.0-beta.7':
-    resolution: {integrity: sha512-JQ0fsQxZa+YLdkNy2Hf/u1Dyy8vIYbzwgZJWEmkmNdK8uHANg/PKzR2UPTVq/kYkbVGE/cF8ex0vpkiIMc3Wrg==}
+  '@rowtide/sync@0.2.0-beta.2':
+    resolution: {integrity: sha512-jWmkmzVfo4lrreHfsEa4N1L4o6iFOXyU/o9nRgDu73Yx5WT/rySkHpXjSaPBvtHqfW00LcpyaCZkdZ57slhZeQ==}
     peerDependencies:
       react: ^19.0.0
     peerDependenciesMeta:
@@ -593,6 +602,26 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
+  '@tanstack/db-ivm@1.0.0-rc.1.7':
+    resolution: {integrity: sha512-zkCAJirgTy+EU/VFtrtxEDb3u0D9iHDiGpIKq1jr3PPRafUlqESzJpTBTvbXuey6gGDUSSxlm4vhrOqfXhbosQ==}
+    peerDependencies:
+      typescript: '>=4.7'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
+  '@tanstack/db@1.0.0-rc.1.10':
+    resolution: {integrity: sha512-rUBQ0PhbZo5DeLLmxq4D3ObDpdaZLBLYXNQw2TYQtMhqZ3vENYZlhvDgRCbSuIoHKtANR06wprUN167LOcRzsQ==}
+    peerDependencies:
+      typescript: '>=4.7'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
+  '@tanstack/pacer-lite@0.3.0':
+    resolution: {integrity: sha512-+YeHKWX5Zd1Irga2smwAolGtzOcf8VVYhM2QI5XEA5TN58iKKufTjhvrbTCEgLLglR1ynHMGVT/l4m5PkwOdaw==}
+    engines: {node: '>=20'}
+
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
 
@@ -607,6 +636,11 @@ packages:
 
   '@types/node@26.6.12':
     resolution: {integrity: sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==}
+
+  '@types/react-dom@19.3.0':
+    resolution: {integrity: sha512-ZI7bU42mZXXKHn/qNLEw2IrbiINU7X5+vfgdixBHkCNpYWXjKgfQ/P+uyGb5CjOLB9UcnTeg3rylQtV2hym44Q==}
+    peerDependencies:
+      '@types/react': ^19.3.0
 
   '@types/react@19.3.0':
     resolution: {integrity: sha512-N0rFCuH9YoxG9/m61l9MfpJKfmLOVU0em7ipIz6TRgSSkvReLB9vL85GB+yr8Bs5leqpvg96JSwF4ZS1s4viQg==}
@@ -1727,7 +1761,7 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.2': {}
 
-  '@rowtide/sync@0.2.0-beta.7(react@19.3.1)':
+  '@rowtide/sync@0.2.0-beta.2(react@19.3.1)':
     dependencies:
       '@sqlite.org/sqlite-wasm': 3.54.1-build1
     optionalDependencies:
@@ -1740,6 +1774,20 @@ snapshots:
   '@sqlite.org/sqlite-wasm@3.54.1-build1': {}
 
   '@standard-schema/spec@1.1.0': {}
+
+  '@tanstack/db-ivm@1.0.0-rc.1.7(typescript@5.9.3)':
+    optionalDependencies:
+      typescript: 5.9.3
+
+  '@tanstack/db@1.0.0-rc.1.10(typescript@5.9.3)':
+    dependencies:
+      '@standard-schema/spec': 1.1.0
+      '@tanstack/db-ivm': 1.0.0-rc.1.7(typescript@5.9.3)
+      '@tanstack/pacer-lite': 0.3.0
+    optionalDependencies:
+      typescript: 5.9.3
+
+  '@tanstack/pacer-lite@0.3.0': {}
 
   '@tybys/wasm-util@0.10.5':
     dependencies:
@@ -1758,6 +1806,10 @@ snapshots:
   '@types/node@26.6.12':
     dependencies:
       undici-types: 8.9.0
+
+  '@types/react-dom@19.3.0(@types/react@19.3.0)':
+    dependencies:
+      '@types/react': 19.3.0
 
   '@types/react@19.3.0':
     dependencies:

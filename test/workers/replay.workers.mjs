@@ -1,7 +1,7 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { pruneChanges } from "@rowtide/sync/cloudflare";
 import { afterEach, expect, inject, it, vi } from "vitest";
-import { call, drain, objectOf, openSocket, tokenFor } from "./support.mjs";
+import { call, drain, lifeOf, objectOf, openSocket, tokenFor } from "./support.mjs";
 
 /**
  * What the simulation's object was asked and what it answered (test/simulation),
@@ -10,8 +10,10 @@ import { call, drain, objectOf, openSocket, tokenFor } from "./support.mjs";
  */
 
 const KIND = "simulated";
+/** Each object names its life anew. */
+const lifeless = (text) => text.replace(/"life":"\w+"/g, '"life":"its own"');
 /** Versions count from the time an object was made: 13 digits, then from 0. */
-const plainer = (text, base) => text.replace(/\b\d{13}\b/g, (at) => `v${Number(at) - base}`);
+const plainer = (text, base) => lifeless(text).replace(/\b\d{13}\b/g, (at) => `v${Number(at) - base}`);
 
 function comparable(text, base, name) {
   const message = JSON.parse(plainer(text, base).replace(/v(-?\d+)(?=[,}\]])/g, '"v$1"').replaceAll(`/live/${KIND}/${name}/`, "/live/cards/home/"));
@@ -30,6 +32,7 @@ async function replay({ seed, steps }) {
   const sockets = new Map();
   // Before anything is asked of it.
   const base = (await runInDurableObject(stub, () => undefined), await versionOf(stub));
+  const life = await lifeOf(name, KIND);
   const simulated = steps.find((step) => step.version)?.version;
   const theirs = (text) => comparable(text, simulated, "home");
   const ours = (text) => comparable(text, base, name);
@@ -55,6 +58,7 @@ async function replay({ seed, steps }) {
         const refused = step.sent.some(([, text]) => JSON.parse(text).error?.code === "unauthenticated");
         if (message.t === "auth") message.token = refused ? "run out" : await tokenFor(person);
         if (message.t === "mut") message.now = Date.now();
+        if (message.life) message.life = life;
         if (message.t === "sync" && message.version !== null) message.version += base - simulated;
         socket.send(message);
         break;
@@ -79,6 +83,7 @@ async function replay({ seed, steps }) {
         break;
       case "catch-up": {
         const body = JSON.parse(step.body);
+        if (body.life) body.life = life;
         if (body.version !== null) body.version += base - simulated;
         expect(ours((await stub.catchUp(await tokenFor(step.person), name, JSON.stringify(body), `/live/${KIND}/${name}`)).body), where).toEqual(theirs(step.answer));
         break;

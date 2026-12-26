@@ -1,4 +1,5 @@
 import { rowIdSql } from "../core/index.js";
+import { LIFE_SQL } from "./sync-tables.js";
 
 /** What the change log reads of a compiled rule. */
 export type LoggedRules = {
@@ -27,14 +28,14 @@ export type LoggedRules = {
  * - `_sync_version.at` is when `v` was last raised; the triggers copy it into
  *   each entry, so pruning by age needs no extra write.
  * - `_sync_version.pruned`: every change after this version is still in the
- *   log. A device whose copy is older reconciles by visible IDs instead.
+ *   log. A device whose replica is older reconciles by visible IDs instead.
  * - On every start, after migrations, `reconcileTriggers` brings the
  *   triggers in line with the rules: Drizzle's table rebuild drops a table's
  *   triggers silently.
  * - It also turns `recursive_triggers` on, for the object's connection:
  *   without it SQLite runs no delete trigger for a row `INSERT OR REPLACE`
  *   takes away, so the log would miss that row, or who held it before.
- * - `_sync_meta` keeps the rules' `revision`. At the first start with another
+ * - `_sync_meta` keeps the object's life (`objectLife`) and the rules' `revision`. At the first start with another
  *   one the version rises by one and the log counts as pruned through it, so
  *   every device reconciles by visible IDs and fetches its rows again.
  *
@@ -192,7 +193,7 @@ export function syncState(sql: SqlStorage): { version: number; pruned: number } 
   return { version: row.v, pruned: row.pruned };
 }
 
-/** Whether the log holds every change after `fromVersion`, so deltas can catch a copy up from there. */
+/** Whether the log holds every change after `fromVersion`, so deltas can catch a replica up from there. */
 export function logReaches(sql: SqlStorage, fromVersion: number): boolean {
   const { version, pruned } = syncState(sql);
   return fromVersion >= pruned && fromVersion <= version;
@@ -290,6 +291,8 @@ export function reconcileTriggers(storage: DurableObjectStorage, rules: LoggedRu
   const { sql } = storage;
   if (rules?.tables.size) sql.exec("PRAGMA recursive_triggers = ON");
   const changed = reconcileTriggerNames(storage, rules);
+  // For a host whose own migrations made the sync tables, from before an object had a life.
+  if (rules?.tables.size) for (const statement of LIFE_SQL) sql.exec(statement);
   reconcileRevision(storage, rules?.revision, Date.now());
   return changed;
 }

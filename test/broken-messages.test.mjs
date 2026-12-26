@@ -1,10 +1,10 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { CopyStore } from "../src/browser/index.ts";
-import { CopyWrites } from "../src/browser/instant-writes.ts";
+import { ReplicaStore } from "../src/browser/index.ts";
+import { ReplicaWrites } from "../src/browser/instant-writes.ts";
 import { MAX_SYNC_ROW_IDS, parseSyncClientMessage } from "../src/core/index.ts";
 import { random } from "./simulation/world.mjs";
 import { broken } from "./support/broken.mjs";
-import { diskFiles, label, migrations, READER_CARD_COLUMNS, rowsOf, SCHEMA } from "./support/copies.mjs";
+import { diskFiles, label, migrations, READER_CARD_COLUMNS, rowsOf, SCHEMA } from "./support/replicas.mjs";
 import { loadSqlite, storeConfig } from "./support/replica/cards.mjs";
 import { fakeClock, hubFixture, untilRetried } from "./support/transport/fixture.mjs";
 import { PERSON } from "./support/transport/test-hub.mjs";
@@ -74,14 +74,14 @@ describe("a server's messages", () => {
 
   it("change a replica whole or not at all, and leave it able to go on", async () => {
     const disk = diskFiles(sqlite3);
-    const store = await CopyStore.open({ mode: "memory", sqlite3, files: disk.files }, storeConfig);
+    const store = await ReplicaStore.open({ mode: "memory", sqlite3, files: disk.files }, storeConfig);
     let failed = 0;
     for (let seed = 1; seed <= RUNS / 4; seed++) {
       const r = random(seed);
-      const copy = await store.openCopy({ person: "mia", object: { kind: "deck", name: `d${seed}` }, schemaVersion: SCHEMA, migrations });
-      copy.applySnapshot({ schema: label("reader"), version: 5, tables: [{ table: "cards", columns: READER_CARD_COLUMNS, ids: ["a"], rows: [card("a", "house")] }] });
-      const writes = new CopyWrites(copy);
-      const state = () => JSON.stringify([copy.version, copy.savedVersion, copy.pending, writes.ids, TABLES.map((table) => rowsOf(copy.db, table))]);
+      const replica = await store.openReplica({ person: "mia", object: { kind: "deck", name: `d${seed}` }, schemaVersion: SCHEMA, migrations });
+      replica.applySnapshot({ schema: label("reader"), version: 5, tables: [{ table: "cards", columns: READER_CARD_COLUMNS, ids: ["a"], rows: [card("a", "house")] }] });
+      const writes = new ReplicaWrites(replica);
+      const state = () => JSON.stringify([replica.version, replica.savedVersion, replica.pending, writes.ids, TABLES.map((table) => rowsOf(replica.db, table))]);
       const before = state();
       const batch = good[seed % good.length].map((message) => (r() < 0.7 ? broken(message, r) : message));
       try {
@@ -92,10 +92,10 @@ describe("a server's messages", () => {
         failed++;
       }
       // A whole snapshot always puts it right.
-      expect(copy.applySnapshot({ schema: label("reader"), version: 9, tables: [{ table: "cards", columns: READER_CARD_COLUMNS, ids: ["z"], rows: [card("z", "right")] }] }).status).toBe("applied");
-      expect(rowsOf(copy.db, "cards").map((row) => row[0]), `seed ${seed}`).toEqual(["z"]);
-      expect(copy.version).toBe(9);
-      copy.close();
+      expect(replica.applySnapshot({ schema: label("reader"), version: 9, tables: [{ table: "cards", columns: READER_CARD_COLUMNS, ids: ["z"], rows: [card("z", "right")] }] }).status).toBe("applied");
+      expect(rowsOf(replica.db, "cards").map((row) => row[0]), `seed ${seed}`).toEqual(["z"]);
+      expect(replica.version).toBe(9);
+      replica.close();
     }
     store.close();
     expect(failed).toBeGreaterThan(RUNS / 40);

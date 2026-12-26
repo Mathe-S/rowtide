@@ -1,14 +1,14 @@
-import { createCopyRunner } from "../../../src/core/index.ts";
+import { createReplicaRunner, scope } from "../../../src/core/index.ts";
 import { objectPath, sameOriginUrl, signOuts, socketUrl, SyncHub } from "../../../src/browser/index.ts";
-import { migrations, SCHEMA } from "../copies.mjs";
+import { migrations, SCHEMA } from "../replicas.mjs";
 
 // A host application for the transport tests, as small as Rowtide lets one
 // be: its names, its socket protocol (ping text, close codes, the token in a
 // subprotocol), unsigned tokens whose payload the hub reads, a stand-in for
 // the application's own channels on a link's socket, and device code over
-// the cards fixture (test/support/copies.mjs).
+// the cards fixture (test/support/replicas.mjs).
 
-export const TRANSPORT_VERSION = 3;
+export const TRANSPORT_VERSION = 4;
 export const TAB_LOCK_PREFIX = "test-sync-tab:";
 export const HUB_LOCK_PREFIX = "test-sync-hub:";
 export const HOLDER_LOCK = "test-sync-holder";
@@ -209,9 +209,9 @@ export const hubApp = {
   callerOf,
 };
 
-/** The hub with the test application; `deps` as `HubDeps` without `app`, and `app` to change part of it. */
-export function createHub({ app, ...deps }) {
-  return new SyncHub({ ...deps, app: { ...hubApp, ...app } });
+/** The hub with the test application; `deps` as `HubDeps` without `app`, `app` to change part of it, and `Hub` for another build's. */
+export function createHub({ app, Hub = SyncHub, ...deps }) {
+  return new Hub({ ...deps, app: { ...hubApp, ...app } });
 }
 
 export const testSignOuts = signOuts({ recordKey: "test:sign-outs", personKey: "test:person", poolDirectory: `.${LOCATION.poolName}`, fallbackChannel: FALLBACK_CHANNEL });
@@ -265,8 +265,8 @@ const text = (value) => {
 const queries = {
   "cards.mine": { tables: ["cards"], run: (sql, { caller }) => myCards(sql, caller) },
   "cards.count": { tables: ["cards"], run: (sql) => rows(sql, "SELECT count(*) AS n FROM cards")[0].n },
-  "cards.get": { tables: ["cards"], run: (sql, { args }) => rows(sql, "SELECT id, body FROM cards WHERE id = ?", args?.id ?? null)[0] ?? null },
-  // `notes` is never sent to a copy.
+  "cards.get": { tables: ["cards"], rows: ({ args }) => ({ cards: [{ id: [args?.id ?? null] }] }), run: (sql, { args }) => rows(sql, "SELECT id, body FROM cards WHERE id = ?", args?.id ?? null)[0] ?? null },
+  // `notes` is never sent to a replica.
   "cards.withNotes": { tables: ["cards", "notes"], run: (sql, { caller }) => ({ cards: myCards(sql, caller), notes: 0 }) },
 };
 
@@ -295,7 +295,7 @@ const mutations = {
       return { id: args.id, body, changedAt: now };
     },
   },
-  // Only an editor's copy has a rule for `card_comments`.
+  // Only an editor's replica has a rule for `card_comments`.
   "comments.write": {
     read: [],
     written: ["card_comments"],
@@ -307,14 +307,14 @@ const mutations = {
 };
 
 /** The cards fixture's device code: queries and instant mutations, ruled per role. `cards.add` exists on the object only. */
-export const runner = createCopyRunner({
+const device = {
   kind: KIND,
   schemaVersion: SCHEMA,
   migrations,
   verdict: (role, tables) => (tables.every((table) => (ROLE_TABLES[role] ?? []).includes(table)) ? null : "unruled"),
   query(method) {
     const query = Object.hasOwn(queries, method) ? queries[method] : undefined;
-    return query && ((storage, input) => ({ outcome: attempt(() => query.run(storage.sql, input)), tables: query.tables }));
+    return query && ((storage, input) => ({ outcome: attempt(() => query.run(storage.sql, input)), tables: query.tables, ...(query.rows ? { rows: query.rows(input) } : {}) }));
   },
   instant: Object.keys(mutations).sort(),
   mutation(method) {
@@ -322,4 +322,12 @@ export const runner = createCopyRunner({
     return mutation && ((storage, input) => ({ outcome: attempt(() => mutation.run(storage.sql, input)), read: mutation.read, written: mutation.written }));
   },
   refusal: (error) => (error instanceof Refusal ? { code: error.code, ...(error.message !== error.code ? { data: { message: error.message } } : {}) } : null),
+};
+export const runner = createReplicaRunner(device);
+
+/** The same over a replica that holds its cards by owner: the ones about the person's own need that part. */
+export const runnerInParts = createReplicaRunner({
+  ...device,
+  scopes: new Map([["owner", { name: "owner", args: (who) => typeof who === "string", tables: new Set(["cards"]) }]]),
+  needs: (method, args) => (method === "cards.count" ? undefined : scope("owner", args?.of ?? "ada")),
 });

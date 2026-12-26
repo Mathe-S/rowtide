@@ -1,6 +1,6 @@
 import initialize from "@sqlite.org/sqlite-wasm";
 import { createSqliteLoader } from "../../src/browser/index.ts";
-import { createCopyRunner } from "../../src/core/index.ts";
+import { createReplicaRunner } from "../../src/core/index.ts";
 
 // A to-do list with its own schema, caller and methods: nothing here comes
 // from a host application. It runs the client engine end to end.
@@ -82,7 +82,7 @@ const attempt = (run) => {
   }
 };
 
-export const runner = createCopyRunner({
+export const runner = createReplicaRunner({
   kind: "list",
   schemaVersion: "v1",
   migrations,

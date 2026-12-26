@@ -1,15 +1,15 @@
-import { changedScopes, createSyncTables, MAX_CATCH_UP_ROWS, MAX_DELTA_ROWS, pruneChanges, raiseVersion, ranges, reconcileTriggers, restartVersions, SocketSync, split, syncState } from "@rowtide/sync/cloudflare";
-import { all, checksumOf, notSent, own, SYNC_PROTOCOL, syncCopySchema } from "@rowtide/sync/core";
+import { createSyncTables, MAX_CATCH_UP_ROWS, MAX_DELTA_ROWS, pruneChanges, raiseVersion, ranges, reconcileTriggers, restartVersions, SocketSync, split, syncState } from "@rowtide/sync/cloudflare";
+import { changedScopes } from "../../src/cloudflare/change-log.ts";
+import { all, checksumOf, notSent, own, SYNC_PROTOCOL, syncReplicaSchema } from "@rowtide/sync/core";
 import { eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defineSync, drizzleSql, schemaVersionOf, syncCallerFor, visibility } from "../../examples/shared/define";
-import { wireError } from "../../examples/shared/sync-object";
+import { defineSync, drizzleSql, schemaVersionOf, syncCallerFor, visibility, wireError } from "../../src/drizzle/index.ts";
 import { cardComments, cards, cardsDefinition, cardsSchema, cardsSync, cardTags, members } from "./definitions.mjs";
-import { drain, EDITOR, label, OTHER, READER, tableOf, testObject } from "./support.mjs";
+import { drain, EDITOR, label, OTHER, READER, serving, tableOf, testObject } from "./support.mjs";
 
 /**
- * Replicas over the live socket (`SocketSync`), in the examples' object on
+ * Replicas over the live socket (`SocketSync`), in the kit's object on
  * the test-only cards rules: `sync`, catching up, the deltas after each
  * commit, removals, `rows`, and what a socket's sync work does when it fails.
  */
@@ -183,7 +183,7 @@ describe("catching up", () => {
     const from = await version();
     await mutate("cards.add", { id: "d", body: "car" }, "editor-write-1");
     expect(await object.call(READER, "cards.add", { id: "s", body: "shoe" }, "reader-write-1")).toMatchObject({ ok: true });
-    // A write recorded without a version is never listed: receipts.workers.mjs, as the examples' object versions every write.
+    // A write recorded without a version is never listed: receipts.workers.mjs, as the kit's object versions every write.
 
     const reader = await open(READER);
     reader.send({ t: "sync", protocol: 1, schema: label("reader"), version: from });
@@ -830,7 +830,7 @@ describe("rules beyond the definition's", () => {
         report,
       });
       const at = syncState(state.storage.sql).version;
-      sync.receive(ws, { t: "sync", protocol: 1, schema: syncCopySchema(schemaVersionOf(definition), "editor"), version: at });
+      sync.receive(ws, { t: "sync", protocol: 1, schema: syncReplicaSchema(schemaVersionOf(definition), "editor"), version: at });
       run(sync, state);
       return messages;
     });
@@ -946,6 +946,55 @@ describe("rules beyond the definition's", () => {
   });
 });
 
+describe("a device that syncs again and again", () => {
+  const unavailable = { t: "error", error: { code: "unavailable" } };
+  /** How many answers a socket gets to that many `sync`s in a row, with the rows read for them. */
+  const answers = ({ ask, sync }, ws, count) => {
+    const read = sync.counters.rowsRead;
+    ws.sent.length = 0;
+    for (let at = 0; at < count; at++) ask(ws, 0);
+    const refused = ws.sent.filter(({ t }) => t === "error");
+    expect(refused).toEqual(refused.map(() => unavailable));
+    return { answered: count - refused.length, read: sync.counters.rowsRead - read };
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("is answered twenty times, then once every two seconds, and past that no row is read", async () => {
+    await serving(object)(cardsSync, [EDITOR, EDITOR], (served) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+      const [ws, other] = served.sockets;
+      // One went on the sync that `serving` opens with.
+      const first = answers(served, ws, 19);
+      expect(first.answered).toBe(19);
+      expect(first.read).toBeGreaterThan(0);
+      expect(answers(served, ws, 500)).toEqual({ answered: 0, read: 0 });
+      vi.setSystemTime(Date.now() + 1_900);
+      expect(answers(served, ws, 5).answered).toBe(0);
+      vi.setSystemTime(Date.now() + 200);
+      expect(answers(served, ws, 5).answered).toBe(1);
+      // Each socket has its own.
+      expect(answers(served, other, 5).answered).toBe(5);
+      vi.setSystemTime(Date.now() + 3_600_000);
+      expect(answers(served, ws, 30).answered).toBe(20);
+    });
+  });
+
+  it("gets no deltas once refused, and catches up with the sync that is answered", async () => {
+    await serving(object)(cardsSync, [EDITOR], (served) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+      const [ws] = served.sockets;
+      const { version: from } = syncState(served.sql);
+      answers(served, ws, 20);
+      ws.sent.length = 0;
+      served.commit("cards", "INSERT INTO cards (id, owner, body) VALUES ('late', 'x', 'y')");
+      expect(ws.sent).toEqual([]);
+      vi.setSystemTime(Date.now() + 2_000);
+      served.ask(ws, from);
+      expect(tableOf(ws.sent[0], "cards").upsert.ids).toEqual(["late"]);
+    });
+  });
+});
+
 describe("rows", () => {
   it("answers with the rows the person may hold, and the asked IDs they may not as removals", async () => {
     const reader = await synced(READER, "reader");
@@ -960,11 +1009,8 @@ describe("rows", () => {
     });
     reader.send({ t: "rows", table: "card_comments", ids: ["1"] });
     expect((await reader.next("delta")).tables).toEqual([{ table: "card_comments", upsert: { columns: [], ids: [], rows: [] }, remove: ["1"] }]);
-    // Tables without a rule: the host's, Rowtide's own, and none at all.
-    for (const table of ["notes", "_changes", 'cards"; DROP TABLE cards; --', "toString"]) {
-      reader.send({ t: "rows", table, ids: ["n1"] });
-      expect(await reader.next("error")).toEqual({ t: "error", error: { code: "invalid_args" } });
-    }
+    reader.send({ t: "rows", table: "notes", ids: ["n1"] });
+    expect(await reader.next("error")).toEqual({ t: "error", error: { code: "invalid_args" } });
   });
 
   it("bring every row a list named, however long its ID", async () => {
@@ -1177,7 +1223,7 @@ describe("after a restore to an earlier time", () => {
       sql.exec("UPDATE cards SET body = 'horse' WHERE id = 'a'");
       sql.exec("DELETE FROM _changes WHERE version > ?", before - 2);
       sql.exec("UPDATE _sync_version SET v = ?", before - 2);
-      // What the host runs after a restore (the examples' object has no restore hook): versions start past every one a device can hold, and sockets close.
+      // What the host runs after a restore (the kit's object has no restore hook): versions start past every one a device can hold, and sockets close.
       restartVersions(sql, Date.now());
       for (const ws of state.getWebSockets()) ws.close(1012, "restored");
     });

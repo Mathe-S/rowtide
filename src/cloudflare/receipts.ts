@@ -1,4 +1,4 @@
-import type { Json } from "../core/index.js";
+import { MAX_MUTATION_ID_LENGTH, SyncRefusal, type Json } from "../core/index.js";
 
 /**
  * Mutation receipts: `_mutations` keeps each client-chosen mutation ID with
@@ -48,9 +48,11 @@ export function readReceipt(sql: SqlStorage, caller: string, id: string): { valu
 /**
  * Keeps a mutation's result for retries, with the version it committed at
  * (null when it wrote no ruled table), and drops a few receipts older than
- * `keepMs`. Call it inside the write's transaction.
+ * `keepMs`. Call it inside the write's transaction. An ID that no device
+ * could ask about (`outcome`) refuses the write.
  */
 export function recordReceipt(sql: SqlStorage, caller: string, id: string, value: Json, version: number | null, now: number, keepMs: number) {
+  if (id.length === 0 || id.length > MAX_MUTATION_ID_LENGTH) throw new SyncRefusal("invalid_args");
   sql.exec("INSERT INTO _mutations (caller, id, value, at, version) VALUES (?, ?, ?, ?, ?)", caller, id, JSON.stringify(value), now, version);
   sql.exec(`DELETE FROM _mutations WHERE rowid IN (SELECT rowid FROM _mutations WHERE at < ? LIMIT ${PRUNE_PER_RECEIPT})`, now - keepMs);
 }

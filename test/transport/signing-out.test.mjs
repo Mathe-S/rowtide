@@ -16,13 +16,13 @@ beforeEach(async () => {
   hellos = 0;
   vi.stubGlobal("Worker", class {});
   vi.stubGlobal("localStorage", { getItem: (key) => items.get(key) ?? null, setItem: (key, value) => void items.set(key, value), removeItem: (key) => void items.delete(key) });
-  // The copies' folder can be removed while no worker has its files open.
+  // The replicas' folder can be removed while no worker has its files open.
   const removeEntry = async () => {
     if (f.disk.openNow().length) throw new DOMException("busy", "NoModificationAllowedError");
     f.disk.disk.clear();
   };
   vi.stubGlobal("navigator", { storage: { getDirectory: async () => ({ removeEntry }) } });
-  // An earlier visit left Ada's copy.
+  // An earlier visit left Ada's replica.
   await f.ready();
   f.hub.close();
   f.disk.files.release();
@@ -80,7 +80,7 @@ async function signOut(sync) {
 }
 
 describe("signing out while sync starts", () => {
-  it("before the tab knows a hub: it never says hello, and the copies go", async () => {
+  it("before the tab knows a hub: it never says hello, and the replicas go", async () => {
     fakeClock();
     const sync = startTab();
     expect(await signOut(sync)).toBe("folder");
@@ -89,7 +89,7 @@ describe("signing out while sync starts", () => {
   });
 
   for (const shared of [true, false])
-    it(`while its SQLite worker starts, ${shared ? "with" : "without"} a shared worker: it doesn't take the copies`, async () => {
+    it(`while its SQLite worker starts, ${shared ? "with" : "without"} a shared worker: it doesn't take the replicas`, async () => {
       fakeClock();
       const sync = startTab({ workerMs: 1_000, shared });
       await until(() => expect(sync.state.status).toBe(shared ? "waiting" : "elsewhere"));
@@ -108,7 +108,7 @@ describe("signing out while sync starts", () => {
   });
 });
 
-it("a person who signs in again takes their old sign-out off the record, and keeps the copy", async () => {
+it("a person who signs in again takes their old sign-out off the record, and keeps the replica", async () => {
   testSignOuts.recordSignOut(PERSON);
   const sync = startTab();
   await until(() => expect(sync.state.status).toBe("ready"));

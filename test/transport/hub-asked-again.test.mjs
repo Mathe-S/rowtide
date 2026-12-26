@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { STEADY_SOCKET_MS } from "../../src/browser/index.ts";
+import { STEADY_SOCKET_MS } from "../../src/browser/object-link.ts";
 import { CLOSE_TOKEN_EXPIRED, TAB_LOCK_PREFIX } from "../support/transport/app.mjs";
 import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
 import { PERSON, until } from "../support/transport/test-hub.mjs";
 
 // `sync` sent again on an open socket, with rows for the last one still on
-// their way: sending it takes the copy back to its saved version, so they no
+// their way: sending it takes the replica back to its saved version, so they no
 // longer fit it. And how often a socket that doesn't last is opened again.
 
 const f = hubFixture();
@@ -15,9 +15,9 @@ const realImmediate = setImmediate;
 const settled = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 /**
- * Two tabs, the first holding the copy, which is a commit past what it was
+ * Two tabs, the first holding the replica, which is a commit past what it was
  * built at. Then the first closes, a commit writes card a with no holder to
- * take it, and the second tab opens the copy while a `visible` list of that
+ * take it, and the second tab opens the replica while a `visible` list of that
  * commit and the next commit arrive. `before` runs with the first tab still
  * there; `change` alters the second's holder.
  */
@@ -45,7 +45,7 @@ async function handOver(before = () => undefined, change = () => undefined) {
   });
   holder.open = async (args) => {
     const answer = await open(args);
-    // As the object sends it after a commit that a rule depends on: it moves the copy on to the commit's version, card a or not.
+    // As the object sends it after a commit that a rule depends on: it moves the replica on to the commit's version, card a or not.
     f.board.sendVisible("card_tags");
     f.board.commit({ upsert: [["b", PERSON, "car 3", 0]] });
     await settled();
@@ -98,7 +98,7 @@ describe("sync sent again on an open socket", () => {
     await f.current(on);
   });
 
-  it("is tried again when the copy fails as it asks", async () => {
+  it("is tried again when the replica fails as it asks", async () => {
     fakeClock();
     let failures = 1;
     const on = await handOver(undefined, (holder) => {
@@ -113,7 +113,7 @@ describe("sync sent again on an open socket", () => {
     expect(f.board.sockets).toBe(1);
   });
 
-  it("doesn't apply what follows a message the copy failed at", async () => {
+  it("doesn't apply what follows a message the replica failed at", async () => {
     const holder = f.holder();
     const on = f.tab();
     f.hold(on, holder);
@@ -123,7 +123,7 @@ describe("sync sent again on an open socket", () => {
     let failures = 1;
     holder.drain = async (args) => {
       if (failures-- <= 0) return drain(args);
-      // The next ones come while it fails: the list moves the copy past the lost delta, and the delta after it fits.
+      // The next ones come while it fails: the list moves the replica past the lost delta, and the delta after it fits.
       f.board.sendVisible("card_tags");
       f.board.commit({ upsert: [["b", PERSON, "car 3", 0]] });
       await settled();
@@ -234,7 +234,7 @@ describe("a socket that opens and closes at once", () => {
   });
 });
 
-describe("a write waiting while the copy is busy and its socket closes", () => {
+describe("a write waiting while the replica is busy and its socket closes", () => {
   it("goes out once on the next socket", async () => {
     const holder = f.holder();
     const on = f.tab();
@@ -263,6 +263,6 @@ describe("a write waiting while the copy is busy and its socket closes", () => {
     await settled();
     expect(f.muts().map(({ id }) => id)).toEqual(["w1"]);
     f.board.release();
-    await until(() => expect(on.settled("w1")).toMatchObject({ ok: true }));
+    await until(() => expect(on.settled("w1")).toMatchObject({ outcome: "confirmed" }));
   });
 });

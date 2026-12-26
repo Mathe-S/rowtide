@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { IDLE_CLOSE_MS } from "../../src/browser/index.ts";
+import { OTHER_SCHEMA } from "../support/replicas.mjs";
 import { KEEPALIVE_MS, PROBE_MS } from "../support/transport/app.mjs";
 import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
 import { boardSpec, HOUR, PERSON, tabSync, until } from "../support/transport/test-hub.mjs";
+import { nextSpec } from "../support/transport/two-schemas.mjs";
 
-// A copy that may be behind without knowing it: a frozen holder, a copy
+// A replica that may be behind without knowing it: a frozen holder, a replica
 // that can't apply what arrives, a socket that can't reconnect or died
 // without closing, and a tab that doesn't answer.
 
@@ -80,6 +83,44 @@ describe("a holder that stops answering", () => {
     expect(f.muts()).toEqual([]);
   });
 
+  /** Holds after some steps of the clock, a minute at most, however slowly the ports answer meanwhile. */
+  const within = (ms, holds) =>
+    until(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await holds();
+    }, 60_000);
+  for (const newer of [false, true])
+    it(`undoes it too when no tab has the object open any more${newer ? ", and leaves the object to a waiting tab of the next build then" : ""}`, async () => {
+      fakeClock();
+      f.restart({ stallMs: 50 });
+      const frozen = freezable();
+      const holding = f.tab();
+      f.hold(holding, frozen.given);
+      const on = f.tab();
+      on.open();
+      await f.current(on);
+      const next = f.tab();
+      if (newer) next.open(nextSpec);
+      frozen.freeze();
+      const answer = on.write("cards.setBody", { id: "a", body: "house!" }, "w1");
+      await vi.advanceTimersByTimeAsync(100);
+      // Its tab sends it another way now, under another ID.
+      expect(await answer).toEqual({ local: false, reason: "unavailable" });
+      on.close();
+      await vi.advanceTimersByTimeAsync(IDLE_CLOSE_MS + 1_000);
+      // The link is still there to undo it, and closes after.
+      expect(f.server.openSockets(f.board)).toHaveLength(1);
+      if (newer) f.board.schema = OTHER_SCHEMA;
+      frozen.thaw();
+      if (newer) await within(1_000, () => expect(f.syncs().at(-1).schema).toBe(OTHER_SCHEMA));
+      else {
+        await within(1_000, () => expect(f.server.openSockets(f.board)).toEqual([]));
+        on.open();
+        await within(10, async () => expect(await on.query("cards.get", { id: "a" })).toMatchObject({ value: { body: "house" } }));
+      }
+      expect(f.muts()).toEqual([]);
+    });
+
   it("sends a write itself when its tab closed on a frozen holder, and doesn't undo it when it runs after all", async () => {
     f.restart({ stallMs: 50 });
     const frozen = freezable();
@@ -120,7 +161,7 @@ describe("a holder that stops answering", () => {
     await until(() => expect(f.board.held).toHaveLength(1));
     const before = on.changes().length;
     frozen.thaw();
-    await until(() => expect(on.changes().slice(before)).toContainEqual(expect.objectContaining({ tables: ["cards"] })));
+    await until(() => expect(on.changes().slice(before)).toContainEqual(expect.objectContaining({ tables: ["cards"], changedRows: expect.anything() })));
   });
 
   it("ends a tab's query the holder isn't answering, and its watch runs again", async () => {
@@ -128,17 +169,17 @@ describe("a holder that stops answering", () => {
     const frozen = freezable();
     f.hold(f.tab(), frozen.given);
     const sync = tabSync(f.hub, f.ports);
-    const copy = sync.open(boardSpec());
-    await until(() => expect(copy.status).toEqual({ phase: "current", version: 1 }));
+    const replica = sync.open(boardSpec());
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: 1 }));
     const answers = [];
-    const stop = copy.watch("cards.mine", {}, (answer) => answers.push(answer));
+    const stop = replica.watch("cards.mine", {}, (answer) => answers.push(answer));
     await until(() => expect(answers).toHaveLength(1));
 
     frozen.freeze();
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
-    // The rerun the commit asks for waits on the frozen holder until the copy reads as stalled.
-    const asked = copy.query("cards.mine", {});
-    await until(() => expect(copy.status.phase).toBe("stalled"));
+    // The rerun the commit asks for waits on the frozen holder until the replica reads as stalled.
+    const asked = replica.query("cards.mine", {});
+    await until(() => expect(replica.status.phase).toBe("stalled"));
     expect(await asked).toEqual({ local: false, reason: "unavailable" });
     await until(() => expect(answers.at(-1)).toEqual({ local: false, reason: "unavailable" }));
 
@@ -149,7 +190,7 @@ describe("a holder that stops answering", () => {
   });
 });
 
-describe("a copy that can't apply what the object sends", () => {
+describe("a replica that can't apply what the object sends", () => {
   it("sends reads to the object until a message applies again", async () => {
     fakeClock();
     const given = f.holder();
@@ -182,12 +223,14 @@ describe("a copy that can't apply what the object sends", () => {
   });
 });
 
-describe("a copy that can't reach its object", () => {
+describe("a replica that can't reach its object", () => {
   /** A hub whose sockets fail to open while `refusing` (a refused upgrade, a token the object won't take). */
-  function refusingHub(online = () => true) {
-    const state = { refusing: false };
+  function refusingHub(online = () => true, reachable) {
+    const state = { refusing: false, count: 0 };
     f.restart({
+      ...(reachable ? { app: { reachable } } : {}),
       openSocket: async (url, protocols, handlers) => {
+        state.count++;
         if (state.refusing) throw new Error("refused");
         return f.server.openSocket(url, protocols, handlers);
       },
@@ -198,7 +241,7 @@ describe("a copy that can't reach its object", () => {
   }
 
   it("sends reads to the object while it can't reconnect, and takes them back once current", async () => {
-    // A commit another person made reached the object, never this browser: its copy kept answering.
+    // A commit another person made reached the object, never this browser: its replica kept answering.
     fakeClock();
     const state = refusingHub();
     const on = await f.ready();
@@ -207,7 +250,7 @@ describe("a copy that can't reach its object", () => {
     f.server.openSockets(f.board)[0].connection.close(1006, "gone");
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
     await until(() => expect(on.status()).toEqual({ phase: "stalled", version: 1 }));
-    // Reads that stayed on the copy ask the object: anything may have changed.
+    // Reads that stayed on the replica ask the object: anything may have changed.
     expect(on.changes().at(-1)).toEqual({ t: "changed", object: "board/home", tables: [], version: null });
     expect(await on.query("cards.mine")).toEqual({ local: false, reason: "unavailable" });
 
@@ -216,7 +259,7 @@ describe("a copy that can't reach its object", () => {
     expect(await on.query("cards.mine")).toMatchObject({ local: true, version: f.board.version });
   });
 
-  it("keeps answering from the copy offline", async () => {
+  it("keeps answering from the replica offline", async () => {
     fakeClock();
     let online = true;
     const state = refusingHub(() => online);
@@ -233,6 +276,36 @@ describe("a copy that can't reach its object", () => {
     // Back online with the socket still refused: the object answers.
     online = true;
     await untilRetried(() => expect(on.status()?.phase).toBe("stalled"));
+  });
+
+  it("keeps answering while the server is down, though the device says it is online", async () => {
+    fakeClock();
+    let up = false;
+    const reachable = vi.fn(async () => up);
+    const opened = refusingHub(() => true, reachable);
+    const on = await f.ready();
+
+    opened.refusing = true;
+    f.server.openSockets(f.board)[0].connection.close(1006, "gone");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reachable).toHaveBeenCalledWith({ kind: "board", name: "home" }, expect.any(String), undefined);
+    expect(on.status()?.phase).not.toBe("stalled");
+    expect(await on.query("cards.mine")).toMatchObject({ local: true, version: 1 });
+
+    // Back: the replica stays until a socket had its chance, since the object lacks what waits here.
+    const tried = opened.count;
+    up = true;
+    await vi.advanceTimersByTimeAsync(60);
+    expect(opened.count).toBeGreaterThan(tried);
+    expect(on.status()?.phase).not.toBe("stalled");
+    // It answers, but takes no socket: reads go there.
+    await untilRetried(() => expect(on.status()?.phase).toBe("stalled"));
+    // It went again: the replica is all there is.
+    up = false;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(on.status()?.phase).not.toBe("stalled");
+    expect(on.changes().at(-1)).toEqual({ t: "changed", object: "board/home", tables: [], version: null });
+    expect(await on.query("cards.mine")).toMatchObject({ local: true, version: 1 });
   });
 });
 

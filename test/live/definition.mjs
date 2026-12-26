@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { sqliteTable, text as textColumn } from "drizzle-orm/sqlite-core";
-import { all, defineSync, migrations, Refusal, schemaVersionOf, text, visibility } from "../../examples/shared/define";
+import { all, defineSync, migrations, Refusal, schemaVersionOf, visibility } from "../../src/drizzle/index.ts";
 
 /**
  * What the deployed test Worker holds: one table of made-up rows. A user
@@ -17,6 +17,12 @@ export const schema = { rows };
 
 export const roleOf = ({ caller }) => /^(editor|reader)/.exec(caller.userId)?.[1] ?? null;
 
+/** A text argument, or a refusal: these definitions take arguments unchecked, as the engine hands them over. */
+const text = (args, key, max = 2_000) => {
+  const value = typeof args === "object" && args !== null && !Array.isArray(args) ? args[key] : undefined;
+  if (typeof value !== "string" || value.length === 0 || value.length > max) throw new Refusal("invalid_args", `${key} must be text`);
+  return value;
+};
 const mutation = (run, instant = false) => ({ type: "mutation", instant, run });
 const member = (ctx) => {
   if (!roleOf(ctx)) throw new Refusal("forbidden");

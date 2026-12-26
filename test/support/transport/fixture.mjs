@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
-import { diskFiles } from "../copies.mjs";
+import { diskFiles } from "../replicas.mjs";
 import { runner } from "./app.mjs";
 import { FakeObject } from "./fake-object.mjs";
 import { BOARD, FakeLocks, FakeServer, loadSqlite, PERSON, testHolder, testHub, TestTab, until } from "./test-hub.mjs";
@@ -35,13 +35,13 @@ export function hubFixture(cards = [
     holder(now) {
       return testHolder(f.sqlite3, f.disk, f.server, now, runner);
     },
-    hold(on, given = f.holder()) {
-      const channel = on.hold(given);
+    hold(on, given = f.holder(), generation) {
+      const channel = on.hold(given, generation);
       f.ports.push(channel.port1, channel.port2);
       return given;
     },
     current: (on, version = f.board.version) => until(() => expect(on.status()).toEqual({ phase: "current", version })),
-    /** A tab holding a current copy of the board. */
+    /** A tab holding a current replica of the board. */
     async ready() {
       const on = f.tab();
       f.hold(on);
@@ -56,6 +56,8 @@ export function hubFixture(cards = [
       return () => void f.server.add(f.board);
     },
     muts: () => f.board.received.map(({ message }) => message).filter((message) => message.t === "mut"),
+    /** The IDs of the writes a hub asked about. */
+    asked: () => f.board.received.map(({ message }) => message).filter((message) => message.t === "outcome").map((message) => message.id),
     syncs: () => f.board.received.filter(({ message }) => message.t === "sync").map(({ message }) => message),
   };
 

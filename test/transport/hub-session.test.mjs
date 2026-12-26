@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { IDLE_CLOSE_MS, openStoreRetrying, CopyHolder, CopyStore, copyPath } from "../../src/browser/index.ts";
+import { IDLE_CLOSE_MS, openStoreRetrying, ReplicaHolder, ReplicaStore, replicaPath } from "../../src/browser/index.ts";
 import { CLOSE_TOKEN_EXPIRED, LOCATION, runner, TRANSPORT_VERSION } from "../support/transport/app.mjs";
 import { fakeClock, hubFixture } from "../support/transport/fixture.mjs";
 import { BOARD, boardSpec, FakeLocks, HOUR, OTHER, PERSON, testHolder, tokenFor, until } from "../support/transport/test-hub.mjs";
@@ -15,7 +15,7 @@ const f = hubFixture([
 ]);
 const bodyOf = (id) => f.board.cards.get(id)?.[2];
 
-/** Ada with a current copy, offline, and one write waiting for the object. */
+/** Ada with a current replica, offline, and one write waiting for the object. */
 async function adaWithWaitingWrite() {
   const ada = await f.ready();
   const back = f.drop();
@@ -26,15 +26,15 @@ async function adaWithWaitingWrite() {
 }
 
 describe("a session that ends with a write waiting", () => {
-  it("never sends the write after a sign-out, and deletes the copy that held it", async () => {
+  it("never sends the write after a sign-out, and deletes the replica that held it", async () => {
     const { ada, back } = await adaWithWaitingWrite();
     ada.send({ t: "sign-out", id: 3, person: PERSON });
     await until(() => expect(ada.messages).toContainEqual({ t: "signed-out", id: 3, wiped: true }));
-    // The write was saved in the copy: it went with it.
+    // The write was saved in the replica: it went with it.
     expect(f.disk.disk.size).toBe(0);
     back();
 
-    // The same browser, signed in again as Ada: a new copy from the object, without the write.
+    // The same browser, signed in again as Ada: a new replica from the object, without the write.
     const again = f.tab();
     f.hold(again);
     again.open();
@@ -48,7 +48,7 @@ describe("a session that ends with a write waiting", () => {
 
   it("never sends one person's write once another person signs in on the device", async () => {
     const { ada, back } = await adaWithWaitingWrite();
-    const adaPath = await copyPath(LOCATION, PERSON, BOARD);
+    const adaPath = await replicaPath(LOCATION, PERSON, BOARD);
     back();
     const ben = f.tab(OTHER);
     f.hold(ben);
@@ -58,7 +58,7 @@ describe("a session that ends with a write waiting", () => {
     expect(ada.state()?.ended).toBe("replaced");
     expect(f.muts()).toEqual([]);
     expect(bodyOf("a")).toBe("house");
-    // Ben's socket and copy are his own: his rows, his file, none of Ada's.
+    // Ben's socket and replica are his own: his rows, his file, none of Ada's.
     expect(f.server.openSockets(f.board).map((socket) => socket.connection.person)).toEqual([OTHER]);
     await until(() => expect([...f.disk.disk.keys()]).not.toContain(adaPath));
     expect(ben.writes()?.pending ?? 0).toBe(0);
@@ -128,7 +128,7 @@ describe("a token asked for before the session changed", () => {
       expect(ben.messages.filter((message) => message.t === "problem")).toEqual([]);
     });
 
-  it("leaves a person's saved copy and its waiting write alone when a view of them starts", async () => {
+  it("leaves a person's saved replica and its waiting write alone when a view of them starts", async () => {
     const { ada: before } = await adaWithWaitingWrite();
     expect(before.writes()).toMatchObject({ pending: 1 });
     f.hub.close();
@@ -154,12 +154,12 @@ describe("a snapshot asked for before another person signed in", () => {
     ["is refused", () => Response.json({ error: { code: "forbidden" } }, { status: 403 })],
     ["comes", () => Response.json(f.board.snapshot(PERSON))],
   ])
-    it(`says nothing of the new person's copy when it ${how}`, async () => {
+    it(`says nothing of the new person's replica when it ${how}`, async () => {
       let give;
       f.server.snapshotAnswers.push(new Promise((resolve) => (give = resolve)));
       const ada = f.tab();
       const holder = f.hold(ada);
-      const wipeCopy = vi.spyOn(holder, "wipeCopy");
+      const wipeReplica = vi.spyOn(holder, "wipeReplica");
       ada.open();
       await until(() => expect(f.server.fetches).toBe(1));
       const ben = f.tab(OTHER);
@@ -170,7 +170,7 @@ describe("a snapshot asked for before another person signed in", () => {
       await f.current(ben);
       expect(statuses().map(({ phase }) => phase)).not.toContain("forbidden");
       expect(statuses().filter(({ phase, version }) => phase === "catching-up" && version !== null)).toHaveLength(1);
-      expect(wipeCopy).not.toHaveBeenCalled();
+      expect(wipeReplica).not.toHaveBeenCalled();
     });
 });
 
@@ -188,7 +188,7 @@ describe("a view-as session", () => {
     expect(f.disk.disk.size).toBe(0);
   });
 
-  /** Ada with a saved copy, whose session a second tab then turns into a view. */
+  /** Ada with a saved replica, whose session a second tab then turns into a view. */
   async function adaThenAView() {
     let signedIn = true;
     const token = () => (signedIn ? tokenFor(PERSON) : null);
@@ -204,7 +204,7 @@ describe("a view-as session", () => {
     return { ada, view, signOut: () => (signedIn = false) };
   }
 
-  it("that began as the person's own deletes their saved copies when the token is gone", async () => {
+  it("that began as the person's own deletes their saved replicas when the token is gone", async () => {
     const { view, signOut } = await adaThenAView();
     signOut();
     f.server.openSockets(f.board)[0].connection.close(CLOSE_TOKEN_EXPIRED, "token expired");
@@ -213,17 +213,17 @@ describe("a view-as session", () => {
     await until(() => expect(view.messages).toContainEqual({ t: "wiped", persons: [PERSON] }));
   });
 
-  it("that began as the person's own deletes their saved copies when another person signs in", async () => {
+  it("that began as the person's own deletes their saved replicas when another person signs in", async () => {
     await adaThenAView();
-    const adaPath = await copyPath(LOCATION, PERSON, BOARD);
+    const adaPath = await replicaPath(LOCATION, PERSON, BOARD);
     const ben = f.tab(OTHER);
     ben.open();
     await until(() => expect(ben.status()?.phase).toBe("current"));
     await until(() => expect([...f.disk.disk.keys()]).not.toContain(adaPath));
   });
 
-  it("that was a view from the start says nothing of the person's saved copies when it ends", async () => {
-    // Ada's copy, left by an earlier visit.
+  it("that was a view from the start says nothing of the person's saved replicas when it ends", async () => {
+    // Ada's replica, left by an earlier visit.
     const ada = f.tab();
     const first = f.hold(ada);
     ada.open();
@@ -248,7 +248,7 @@ describe("a view-as session", () => {
 });
 
 describe("a wipe still owed to a person", () => {
-  it("is done when the session is only a view of them, and the view keeps its own copies", async () => {
+  it("is done when the session is only a view of them, and the view keeps its own replicas", async () => {
     const ada = f.tab();
     const first = f.hold(ada);
     ada.open();
@@ -267,7 +267,7 @@ describe("a wipe still owed to a person", () => {
   });
 });
 
-describe("a sign-out with a holder whose copies are in memory", () => {
+describe("a sign-out with a holder whose replicas are in memory", () => {
   /** A visit whose holder can't save, over what an earlier visit left, and the hub's answer to its sign-out. */
   async function signOutWith(openStore) {
     await f.ready();
@@ -276,7 +276,7 @@ describe("a sign-out with a holder whose copies are in memory", () => {
     f.restart();
     expect(f.disk.disk.size).toBe(1);
     const ada = f.tab();
-    f.hold(ada, new CopyHolder({ openStore, fetch: f.server.fetch, loadRunner: async () => runner }));
+    f.hold(ada, new ReplicaHolder({ openStore, fetch: f.server.fetch, loadRunner: async () => runner }));
     ada.open();
     await f.current(ada);
     expect(ada.state()).toMatchObject({ holder: true, saved: false });
@@ -289,7 +289,7 @@ describe("a sign-out with a holder whose copies are in memory", () => {
 
   it("stays owed when the files were busy, and the next holder that has them does it", async () => {
     const ada = await signOutWith((mode) =>
-      openStoreRetrying(mode, async (options) => (options.mode === "saved" ? Promise.reject(new Error("busy")) : CopyStore.open({ ...options, sqlite3: f.sqlite3 }, config())), [1]),
+      openStoreRetrying(mode, async (options) => (options.mode === "saved" ? Promise.reject(new Error("busy")) : ReplicaStore.open({ ...options, sqlite3: f.sqlite3 }, config())), [1]),
     );
     expect(answered(ada)).toEqual([{ t: "signed-out", id: 9, wiped: false }]);
     f.hold(ada);
@@ -298,13 +298,13 @@ describe("a sign-out with a holder whose copies are in memory", () => {
   });
 
   it("is done where the browser has no private file system: nothing was saved", async () => {
-    const ada = await signOutWith((mode) => CopyStore.open({ mode, sqlite3: f.sqlite3 }, config()));
+    const ada = await signOutWith((mode) => ReplicaStore.open({ mode, sqlite3: f.sqlite3 }, config()));
     expect(answered(ada)).toContainEqual({ t: "signed-out", id: 9, wiped: true });
   });
 });
 
 describe("a later visit while the object can't be reached", () => {
-  it("tells the tab the saved copy's version, so its reads come from the copy", async () => {
+  it("tells the tab the saved replica's version, so its reads come from the replica", async () => {
     const ada = f.tab();
     const first = testHolder(f.sqlite3, f.disk, f.server, Date.now, runner);
     f.hold(ada, first);
@@ -313,13 +313,13 @@ describe("a later visit while the object can't be reached", () => {
     f.hub.close();
     await first.close();
 
-    // The browser was closed. On the next visit the device is offline: no socket opens, so the copy's phase never moves.
+    // The browser was closed. On the next visit the device is offline: no socket opens, so the replica's phase never moves.
     f.server.objects.delete(f.board.path);
     f.restart({ locks: new FakeLocks(), online: () => false });
     const later = f.tab();
     f.hold(later);
     later.open();
-    // A tab reads a copy only once it knows the copy's version.
+    // A tab reads a replica only once it knows the replica's version.
     await until(() => expect(later.status()?.version).toBe(f.board.version));
     expect(later.status()?.phase).not.toBe("current");
     expect(await later.query("cards.get", { id: "a" })).toMatchObject({ local: true, value: { body: "house" } });

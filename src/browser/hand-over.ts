@@ -1,9 +1,10 @@
 import { Backoff } from "./backoff.js";
 
 /**
- * Handing the copies over between builds. After a deploy, tabs of two
- * builds are open, each build with its own shared worker, and one tab holds
- * the copies for its build alone (`holder-tab.ts`). The build whose page was
+ * Handing the replicas over between builds. After a deploy that changed the
+ * shared worker's URL, tabs of two builds are open, each build with its own
+ * worker, and one tab holds the replicas for its build alone
+ * (`holder-tab.ts`; builds that share a worker: `hub.ts`). The build whose page was
  * opened last should have them, since that is the one the server gives out
  * now: after a deploy the newer, after a rollback the older.
  *
@@ -16,9 +17,9 @@ import { Backoff } from "./backoff.js";
  *   queue, or the lock would pass to the older build's next tab.
  * - **Once.** A tab that heard a later page of another build ask never asks
  *   again itself, and no tab lets go for an earlier page, so two builds
- *   don't take the copies from each other in turn.
+ *   don't take the replicas from each other in turn.
  *
- * - **Signing out.** The build that has the copies may not be the one the
+ * - **Signing out.** The build that has the replicas may not be the one the
  *   person signs out in, so a sign-out is told over the channel too: a tab of
  *   another hub passes it on to its hub.
  *
@@ -46,7 +47,7 @@ export type HandOverOptions = {
   openedAt: number;
   /** This tab's hub, or null while it isn't known. */
   hub(): string | null;
-  /** A later page of another build is there and should have the copies. */
+  /** A later page of another build is there and should have the replicas. */
   onAsked(): void;
   /** This person signed out in a tab of another hub. */
   onSignOut(person: string): void;
@@ -71,7 +72,7 @@ export class HandOver {
   readonly #backoff = new Backoff();
   #timer: ReturnType<typeof setTimeout> | null = null;
   #waiting = false;
-  /** A later page of another build has asked: that one should have the copies. */
+  /** A later page of another build has asked: that one should have the replicas. */
   #passed = false;
   /** `announce` waits to know the hub. */
   #announcing = false;

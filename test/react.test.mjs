@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { copyReader, useCopyQuery, useCopyStatus, useCopyWrite, useHeldTooLong, useLateOutcomes, useLeaveWarning, useSyncState } from "../src/react/index.ts";
+import { replicaReader, useReplicaQuery, useReplicaStatus, useReplicaWrite, useHeldTooLong, useLateOutcomes, useLeaveWarning, useScope, useSyncState } from "../src/react/index.ts";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -76,10 +76,71 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("useScope", () => {
+  /** Parts as a tab hands them out: one state each, told to whoever listens. */
+  const parts = () => {
+    const uses = [];
+    return {
+      uses,
+      holdScope(ref) {
+        const use = { ref, released: 0, listeners: new Set(), state: { ready: false, refused: null } };
+        uses.push(use);
+        return {
+          get state() {
+            return use.state;
+          },
+          subscribe(listener) {
+            use.listeners.add(listener);
+            return () => use.listeners.delete(listener);
+          },
+          release: () => void use.released++,
+        };
+      },
+      tell(use, state) {
+        use.state = state;
+        for (const listener of use.listeners) listener(state);
+      },
+    };
+  };
+
+  it("uses the part while the component is there, and says when it is ready or refused", () => {
+    const replica = parts();
+    render(() => useScope(replica, "project", { id: "p" }));
+    expect(replica.uses.map(({ ref }) => ref)).toEqual([{ scope: "project", args: { id: "p" } }]);
+    expect(last()).toEqual({ ready: false, refused: null });
+    act(() => replica.tell(replica.uses[0], { ready: true, refused: null }));
+    expect(last()).toEqual({ ready: true, refused: null });
+    // New arguments of the same worth are the same part.
+    render(() => useScope(replica, "project", { id: "p" }));
+    expect(replica.uses).toHaveLength(1);
+    act(() => root.render(null));
+    expect(replica.uses[0]).toMatchObject({ released: 1, listeners: new Set() });
+  });
+
+  it("moves to other arguments without a moment of the old part's state", () => {
+    const replica = parts();
+    render(() => useScope(replica, "project", "p"));
+    act(() => replica.tell(replica.uses[0], { ready: true, refused: null }));
+    const before = seen.length;
+    render(() => useScope(replica, "project", "q"));
+    expect(seen.slice(before).every(({ ready }) => !ready)).toBe(true);
+    expect(replica.uses.map(({ ref, released }) => [ref.args, released])).toEqual([["p", 1], ["q", 0]]);
+    act(() => replica.tell(replica.uses[1], { ready: false, refused: "invalid_args" }));
+    expect(last()).toEqual({ ready: false, refused: "invalid_args" });
+  });
+
+  it("waits for a replica, and on the server is still loading", () => {
+    render(() => useScope(null, "project"));
+    expect(last()).toEqual({ ready: false, refused: null });
+    const Show = () => String(useScope(parts(), "project").ready);
+    expect(renderToString(createElement(Show))).toBe("false");
+  });
+});
+
 describe("a replica's reader", () => {
   it("knows the newest version a change named before the status shows it", () => {
     const handle = fakeHandle({ phase: "current", version: 4 });
-    const reader = copyReader(handle);
+    const reader = replicaReader(handle);
     expect(reader.heard()).toEqual({ version: 4, unversionedAt: null });
     handle.change({ tables: ["items"], version: 6 });
     expect(reader.heard().version).toBe(6);
@@ -92,7 +153,7 @@ describe("a replica's reader", () => {
   it("passes on what the server's commits wrote, not the replica's tables", () => {
     const handle = fakeHandle();
     const heard = [];
-    const stop = copyReader(handle).onChange((changed, version) => heard.push([changed, version]));
+    const stop = replicaReader(handle).onChange((changed, version) => heard.push([changed, version]));
     handle.change({ tables: ["items"], version: 3, notice: ["lists"] });
     handle.change({ tables: ["items"], version: null });
     stop();
@@ -106,7 +167,7 @@ describe("a replica's reader", () => {
   it("resolves `reached` at the version, when syncing stops, or after the wait", async () => {
     vi.useFakeTimers();
     const handle = fakeHandle({ phase: "current", version: 2 });
-    const reader = copyReader(handle, { reachedTimeoutMs: 500 });
+    const reader = replicaReader(handle, { reachedTimeoutMs: 500 });
     const done = [];
     void reader.reached(2).then(() => done.push("now"));
     void reader.reached(3).then(() => done.push("version"));
@@ -121,7 +182,7 @@ describe("a replica's reader", () => {
     // One subscription is the reader's own `onChange`; every `reached` cleaned up.
     expect(handle.statusListeners.size).toBe(0);
 
-    const stopped = copyReader(fakeHandle({ phase: "forbidden", version: 1 }));
+    const stopped = replicaReader(fakeHandle({ phase: "forbidden", version: 1 }));
     await expect(stopped.reached(5)).resolves.toBeUndefined();
   });
 });
@@ -129,7 +190,7 @@ describe("a replica's reader", () => {
 describe("the hooks on a server", () => {
   it("answer null and touch no browser global", () => {
     const handle = fakeHandle({ phase: "current", version: 2 });
-    const reader = copyReader(handle);
+    const reader = replicaReader(handle);
     const sync = { state: { status: "ready" }, subscribe: () => () => {} };
     const windowBefore = globalThis.window;
     // Server rendering has no `window`: reading one would throw here.
@@ -137,7 +198,7 @@ describe("the hooks on a server", () => {
     try {
       const out = [];
       function Page() {
-        out.push(useSyncState(sync), useCopyStatus(reader), useCopyQuery(reader, "list", {}), useHeldTooLong("waiting", 10), useCopyWrite(reader).pending);
+        out.push(useSyncState(sync), useReplicaStatus(reader), useReplicaQuery(reader, "list", {}), useHeldTooLong("waiting", 10), useReplicaWrite(reader).pending);
         useLeaveWarning(true);
         return createElement("p", null, "ok");
       }
@@ -161,8 +222,8 @@ describe("the hooks in a tab", () => {
       },
     };
     const handle = fakeHandle();
-    const reader = copyReader(handle);
-    await render(() => [useSyncState(sync)?.status, useCopyStatus(reader)?.phase, useSyncState(null), useCopyStatus(null)]);
+    const reader = replicaReader(handle);
+    await render(() => [useSyncState(sync)?.status, useReplicaStatus(reader)?.phase, useSyncState(null), useReplicaStatus(null)]);
     expect(last()).toEqual(["starting", "connecting", null, null]);
     await act(() => {
       sync.state = { status: "ready" };
@@ -210,9 +271,9 @@ describe("the hooks in a tab", () => {
 
   it("keep a query current, never step back, and show no answer to another question", async () => {
     const handle = fakeHandle();
-    const reader = copyReader(handle);
+    const reader = replicaReader(handle);
     let args = { list: "a" };
-    const use = () => useCopyQuery(reader, "items", args);
+    const use = () => useReplicaQuery(reader, "items", args);
     await render(use);
     expect(last()).toBeNull();
     expect(handle.watches).toHaveLength(1);
@@ -224,7 +285,7 @@ describe("the hooks in a tab", () => {
     await act(() => handle.watches[0].listener(local(["milk", "tea"], 6)));
     expect(last().value).toEqual(["milk", "tea"]);
     // Another opening of the replica counts from its saved version.
-    await act(() => handle.watches[0].listener({ ...local(["milk", "tea", "jam"], 5), opening: 1 }));
+    await act(() => handle.watches[0].listener({ ...local(["milk", "tea", "jam"], 5), point: { opening: 2, changes: 0 } }));
     expect(last().value).toEqual(["milk", "tea", "jam"]);
     // The replica stops answering: the caller asks the server.
     await act(() => handle.watches[0].listener({ local: false, reason: "unavailable" }));
@@ -252,31 +313,31 @@ describe("the hooks in a tab", () => {
 
   it("count writes until they settle, and answer not-ready without a replica", async () => {
     const handle = fakeHandle();
-    const reader = copyReader(handle);
+    const reader = replicaReader(handle);
     let api;
-    await render(() => (api = useCopyWrite(reader)).pending);
+    await render(() => (api = useReplicaWrite(reader)).pending);
     let result;
     await act(async () => {
       result = await api.write("rename", { title: "Home" });
     });
     expect(result.local).toBe(true);
     expect(last()).toBe(1);
-    await act(async () => handle.writes[0].settle({ ok: false, error: { code: "forbidden", message: "no" } }));
+    await act(async () => handle.writes[0].settle({ outcome: "refused", error: { code: "forbidden", message: "no" } }));
     expect(last()).toBe(0);
-    await expect(result.settled).resolves.toEqual({ ok: false, error: { code: "forbidden", message: "no" } });
+    await expect(result.settled).resolves.toEqual({ outcome: "refused", error: { code: "forbidden", message: "no" } });
 
     let none;
-    await render(() => (none = useCopyWrite(null)).pending);
+    await render(() => (none = useReplicaWrite(null)).pending);
     await expect(none.write("rename", {})).resolves.toEqual({ local: false, reason: "not-ready" });
 
     // A write still waiting when the component goes sets no state afterwards.
-    await render(() => (api = useCopyWrite(reader)).pending);
+    await render(() => (api = useReplicaWrite(reader)).pending);
     await act(async () => {
       await api.write("rename", { title: "Later" });
     });
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     act(() => root.unmount());
-    await handle.writes[1].settle({ ok: true });
+    await handle.writes[1].settle({ outcome: "confirmed" });
     await Promise.resolve();
     expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();

@@ -1,17 +1,17 @@
 import {
   startDeviceSync,
-  type CopyAnswer,
-  type CopyChange,
-  type CopyInspection,
-  type CopyStatus,
-  type DeviceCopyHandle,
+  type ReplicaAnswer,
+  type ReplicaChange,
+  type ReplicaInspection,
+  type ReplicaStatus,
+  type ReplicaHandle,
   type DeviceObjectSpec,
   type DeviceSync,
   type DeviceSyncState,
   type LateOutcome,
   type TabMessage,
 } from "../../src/browser/index.ts";
-import type { Json } from "../../src/core/index.ts";
+import type { Json, WriteOutcome } from "../../src/core/index.ts";
 import { BUILD, createHub, harnessToken, makeSignOuts, names, TRANSPORT_VERSION } from "./app.ts";
 import { INSTANT, KIND, migrations, SCHEMA } from "./cards.ts";
 
@@ -39,13 +39,14 @@ function onWake(listener: () => void): () => void {
 let sync: DeviceSync | null = null;
 let person = "";
 let viewing = false;
-const handles = new Map<string, DeviceCopyHandle>();
-const changes = new Map<string, CopyChange[]>();
-const statuses = new Map<string, CopyStatus[]>();
+const handles = new Map<string, ReplicaHandle>();
+const changes = new Map<string, ReplicaChange[]>();
+const statuses = new Map<string, ReplicaStatus[]>();
 const problems: string[] = [];
-const watched: CopyAnswer[] = [];
+let reloads = 0;
+const watched: ReplicaAnswer[] = [];
 /** How each instant write made here settled, by the order it was made. */
-const settled: ({ ok: true } | { ok: false; error: unknown } | null)[] = [];
+const settled: (WriteOutcome | null)[] = [];
 
 const token = () => harnessToken({ sub: person, exp: Math.floor(Date.now() / 1000) + 3600, ...(viewing ? { viewAs: true } : {}) });
 
@@ -61,6 +62,7 @@ const harness = {
         viewAs,
         getToken: async () => token(),
         onProblem: (object, message) => problems.push(`${object}: ${message}`),
+        onReload: () => reloads++,
         workers: { sharedWorker: noShared ? null : sharedWorker, sqliteWorker },
       },
       {
@@ -87,15 +89,17 @@ const harness = {
     return true;
   },
   state: (): DeviceSyncState | null => sync?.state ?? null,
-  status: (name: string): CopyStatus | null => handles.get(name)?.status ?? null,
-  /** Every status the copy had in this tab, in order. */
+  status: (name: string): ReplicaStatus | null => handles.get(name)?.status ?? null,
+  /** Every status the replica had in this tab, in order. */
   statuses: (name: string) => statuses.get(name) ?? [],
   changes: (name: string) => changes.get(name) ?? [],
   problems: () => problems,
-  inspect: (name: string): Promise<CopyInspection> => handles.get(name)!.inspect(),
+  /** How often this page was told to reload. */
+  reloads: () => reloads,
+  inspect: (name: string): Promise<ReplicaInspection> => handles.get(name)!.inspect(),
   late: (name: string): readonly LateOutcome[] => handles.get(name)?.lateOutcomes ?? [],
-  /** A query over the copy, with how long the answer took in this tab. */
-  async query(name: string, method: string, args: Json): Promise<CopyAnswer & { ms: number }> {
+  /** A query over the replica, with how long the answer took in this tab. */
+  async query(name: string, method: string, args: Json): Promise<ReplicaAnswer & { ms: number }> {
     const started = performance.now();
     const answer = await handles.get(name)!.query(method, args);
     return { ...answer, ms: performance.now() - started };

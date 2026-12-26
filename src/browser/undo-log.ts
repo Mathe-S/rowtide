@@ -1,10 +1,11 @@
-import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
-import { quote, rowIdSql, userTables, type TableShape } from "./copy-tables.js";
+import type { Database } from "@sqlite.org/sqlite-wasm";
+import { quote, rowIdSql, userTables, type TableShape } from "./replica-tables.js";
+import type { SqliteCalls } from "./transactions.js";
 
 /**
- * The undo log of instant writes in a copy: how to take back each write still waiting for the
- * object, kept in the copy itself and written in the write's own
- * transaction, so a worker that dies with writes waiting leaves a copy that
+ * The undo log of instant writes in a replica: how to take back each write still waiting for the
+ * object, kept in the replica itself and written in the write's own
+ * transaction, so a worker that dies with writes waiting leaves a replica that
  * knows them.
  *
  * - `_undo (seq, write_id, tbl, op, pk, old)`: one entry per row a write
@@ -17,23 +18,23 @@ import { quote, rowIdSql, userTables, type TableShape } from "./copy-tables.js";
  *   deltas records nothing.
  * - The host's own triggers and CHECKs work in that time alone too
  *   (`setHostRules`).
- * - Triggers: `AFTER INSERT/UPDATE/DELETE` on every table of the copy, made
- *   with its tables (`installUndoLog`, from `createCopy`). A write to a table
- *   without a rule for the copy's role is refused by the device code
+ * - Triggers: `AFTER INSERT/UPDATE/DELETE` on every table of the replica, made
+ *   with its tables (`installUndoLog`, from `createReplica`). A write to a table
+ *   without a rule for the replica's role is refused by the device code
  *   (`unruled`) and rolled back, so logging every table costs nothing more.
- *   Copies are built again rather than migrated, so the triggers never
+ *   Replicas are built again rather than migrated, so the triggers never
  *   meet another schema.
  * - Undo runs newest first, and each step must change exactly one row;
- *   otherwise `UndoConflictError`, and the copy is emptied for a snapshot.
+ *   otherwise `UndoConflictError`, and the replica is emptied for a snapshot.
  *
  * Not covered: rows that hold a BLOB (`old` is JSON, which has none, and the
  * object can't send one either) and tables with more columns than SQLite's
  * function argument limit. A write that changes or deletes such a row fails
- * in the copy and goes to the object as a confirmed write; one that inserts
+ * in the replica and goes to the object as a confirmed write; one that inserts
  * it runs, since undoing that needs no old row.
  */
 
-/** Undo met a row that isn't as its write left it: the copy can't be trusted and is emptied for a snapshot. */
+/** Undo met a row that isn't as its write left it: the replica can't be trusted and is emptied for a snapshot. */
 export class UndoConflictError extends Error {
   constructor(
     readonly table: string,
@@ -51,7 +52,7 @@ const jsonPath = (column: string) => literal(`$."${column}"`);
 
 const hasPrimaryKey = (db: Database, table: string) => Number(db.selectValue("SELECT count(*) FROM pragma_table_info(?) WHERE pk > 0", [table])) > 0;
 
-/** Creates the undo log and its triggers on every table of a copy being built that has a primary key. */
+/** Creates the undo log and its triggers on every table of a replica being built that has a primary key. */
 export function installUndoLog(db: Database, shapeOf: (table: string) => TableShape) {
   const tables = userTables(db);
   db.exec(
@@ -79,34 +80,33 @@ export function installUndoLog(db: Database, shapeOf: (table: string) => TableSh
 
 /**
  * Turns the triggers and CHECKs of the host's migrations on or off. In a
- * copy they are on only while a write runs there. The object's rows have
+ * replica they are on only while a write runs there. The object's rows have
  * been through both: a trigger run again over them, or over rows that are
  * put back, would change what the object sent. And a CHECK may refuse a row
  * for a column its role isn't sent, which holds a filler.
  */
-export function setHostRules({ capi }: Pick<Sqlite3Static, "capi">, db: Database, on: boolean) {
+export function setHostRules({ capi }: SqliteCalls, db: Database, on: boolean) {
   db.checkRc(capi.sqlite3_db_config(db.pointer!, capi.SQLITE_DBCONFIG_ENABLE_TRIGGER, on ? 1 : 0, 0));
   db.checkRc(capi.sqlite3_exec(db.pointer!, `PRAGMA ignore_check_constraints = ${on ? "OFF" : "ON"}`, 0, 0, 0));
 }
 
-/** A copy's undo log; the copy owns the transaction around each call. */
+/** A replica's undo log; the replica owns the transaction around each call. */
 export class UndoLog {
+  readonly #sqlite3: SqliteCalls;
   readonly #db: Database;
   readonly #shapeOf: (table: string) => TableShape;
-  readonly #sqlite3: Pick<Sqlite3Static, "capi"> | undefined;
   /** Whether they are on. */
   #hostRules = false;
 
-  /** `sqlite3`: to turn the host's rules on for a write. Without it they are left as they are. */
-  constructor(db: Database, shapeOf: (table: string) => TableShape, sqlite3?: Pick<Sqlite3Static, "capi">) {
+  constructor(sqlite3: SqliteCalls, db: Database, shapeOf: (table: string) => TableShape) {
+    this.#sqlite3 = sqlite3;
     this.#db = db;
     this.#shapeOf = shapeOf;
-    this.#sqlite3 = sqlite3;
   }
 
-  /** Runs `run` with the host's triggers and CHECKs on. Around several writes, they are turned on and off once: each time, SQLite prepares its statements again. */
+  /** Runs `run` with the host's triggers and CHECKs on. Around several writes, they are turned on and off once. */
   withHostRules<T>(run: () => T): T {
-    if (this.#hostRules || !this.#sqlite3) return run();
+    if (this.#hostRules) return run();
     this.#hostRules = true;
     try {
       setHostRules(this.#sqlite3, this.#db, true);
@@ -127,7 +127,7 @@ export class UndoLog {
     }
   }
 
-  /** IDs of the writes with entries, oldest first: the writes whose effects the copy shows. */
+  /** IDs of the writes with entries, oldest first: the writes whose effects the replica shows. */
   writes(): string[] {
     return this.#db.selectValues("SELECT write_id FROM _undo GROUP BY write_id ORDER BY min(seq)") as string[];
   }
@@ -178,7 +178,7 @@ export class UndoLog {
     if (writeIds.length) this.#db.exec({ sql: "DELETE FROM _undo WHERE write_id IN (SELECT value FROM json_each(?))", bind: [JSON.stringify(writeIds)] });
   }
 
-  /** Empties the log without undoing (the copy's rows are being replaced). */
+  /** Empties the log without undoing (the replica's rows are being replaced). */
   clear() {
     this.#db.exec("DELETE FROM _undo");
     this.#db.exec("DELETE FROM _undo_state");

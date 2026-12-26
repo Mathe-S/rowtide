@@ -1,9 +1,10 @@
-import { changedRows, changedScopes, createSyncTables, pruneChanges, raiseVersion, reconcileTriggers } from "@rowtide/sync/cloudflare";
-import { all, notSent, own } from "@rowtide/sync/core";
+import { changedRows, createSyncTables, pruneChanges, raiseVersion, reconcileTriggers } from "@rowtide/sync/cloudflare";
+import { all, notSent } from "@rowtide/sync/core";
 import { eq, inArray } from "drizzle-orm";
-import * as previous from "rowtide-previous/cloudflare";
 import { beforeEach, describe, expect, it } from "vitest";
-import { defineSync, visibility } from "../../examples/shared/define";
+import { defineSync, own, visibility } from "../../src/drizzle/index.ts";
+import { changedScopes } from "../../src/cloudflare/change-log.ts";
+import { cloudflare as previous } from "../support/previous.mjs";
 import { cardComments, cards, cardsSchema, cardTags, roleOf } from "./definitions.mjs";
 import { inObject, OTHER, READER, seedCards, serving, testObject } from "./support.mjs";
 
@@ -159,8 +160,8 @@ it("takes over from the release before, and leaves a log that one reads", () =>
     expect(sql.exec("SELECT typeof(at) AS at FROM _changes WHERE version = ?", at).one()).toEqual({ at: "real" });
     for (const read of [changedScopes, previous.changedScopes]) expect(read(sql, at - 1, at).get("things").get("1")).toEqual(new Set(["ann", "cat"]));
 
-    // A rollback: that release has the longer triggers on every table, and keeps those.
-    expect(previous.reconcileTriggers(storage, rules).created).toEqual([]);
+    // A rollback: that release has the shorter triggers on every table.
+    expect(previous.reconcileTriggers(storage, rules).created).toHaveLength(3);
     expect(Object.fromEntries(previous.changedRows(sql, 0))).toEqual(Object.fromEntries(changedRows(sql, 0)));
     commit("DELETE FROM things");
     expect(Number.isFinite(previous.nextPruneDelay(sql, Date.now(), 1_000, false))).toBe(true);

@@ -1,4 +1,4 @@
-import { createCopyRunner, type CopyMigrations, type CopyStorage, type Json } from "../../src/core/index.ts";
+import { createReplicaRunner, type ReplicaMigrations, type ReplicaStorage, type Json } from "../../src/core/index.ts";
 import type { Caller } from "./app.ts";
 
 /**
@@ -8,16 +8,21 @@ import type { Caller } from "./app.ts";
  * same two instant mutations over the same rows.
  */
 
+declare const __HARNESS_MIGRATIONS__: number;
+/** A build with a second migration: only the page and the SQLite worker have it, so the shared worker's file is that of the build with one. */
+const second = __HARNESS_MIGRATIONS__ === 2;
+
 export const KIND = "board";
-/** One migration: `<count>.<hash>`, as `syncSchemaVersion` writes it. */
-export const SCHEMA = "1.00000000harness";
-export const migrations: CopyMigrations = {
-  journal: { entries: [{ idx: 0, tag: "0000_cards" }] },
+/** The migrations: `<count>.<hash>`, as `syncSchemaVersion` writes it. */
+export const SCHEMA = second ? "2.00000000harness" : "1.00000000harness";
+export const migrations: ReplicaMigrations = {
+  journal: { entries: [{ idx: 0, tag: "0000_cards" }, ...(second ? [{ idx: 1, tag: "0001_by_owner" }] : [])] },
   migrations: {
     m0000: [
       "CREATE TABLE `cards` (`id` text PRIMARY KEY NOT NULL, `owner` text NOT NULL, `body` text NOT NULL, `archived` integer DEFAULT 0 NOT NULL);",
       "CREATE TABLE `card_notes` (`id` integer PRIMARY KEY NOT NULL, `card_id` text NOT NULL, `body` text NOT NULL);",
     ].join("--> statement-breakpoint\n"),
+    ...(second ? { m0001: "CREATE INDEX `cards_by_owner` ON `cards` (`owner`);" } : {}),
   },
 };
 export const INSTANT = ["cards.create", "cards.setBody", "notes.write"];
@@ -29,7 +34,7 @@ class Refusal extends Error {
 }
 
 type Sql = { exec(query: string, ...bindings: unknown[]): { toArray(): Record<string, Json>[] } };
-const sqlOf = (storage: CopyStorage) => storage.sql as unknown as Sql;
+const sqlOf = (storage: ReplicaStorage) => storage.sql as unknown as Sql;
 const attempt = (run: () => Json) => {
   try {
     return { value: run() };
@@ -97,7 +102,7 @@ const mutations: Record<string, { read: string[]; written: string[]; run(sql: Sq
   },
 };
 
-export default createCopyRunner<Caller>({
+export default createReplicaRunner<Caller>({
   kind: KIND,
   schemaVersion: SCHEMA,
   migrations,

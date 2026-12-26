@@ -1,12 +1,10 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { raiseVersion, reconcileTriggers, SocketSync, syncState } from "@rowtide/sync/cloudflare";
-import { syncCopySchema } from "@rowtide/sync/core";
+import { objectLife, raiseVersion, reconcileTriggers, SocketSync, syncState } from "@rowtide/sync/cloudflare";
+import { syncReplicaSchema } from "@rowtide/sync/core";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { expect } from "vitest";
-import { issueToken } from "../../examples/shared/auth";
-import { drizzleSql, schemaVersionOf, syncCallerFor } from "../../examples/shared/define";
-import { SOCKET_PROTOCOL, TOKEN_PROTOCOL_PREFIX } from "../../examples/shared/protocol";
-import { wireError } from "../../examples/shared/sync-object";
+import { signedTokens } from "../../src/drizzle/cloudflare/index.ts";
+import { drizzleSql, schemaVersionOf, SOCKET_PROTOCOL, syncCallerFor, TOKEN_PROTOCOL_PREFIX, wireError } from "../../src/drizzle/index.ts";
 import { ADMIN, cardsDefinition, cardsSchema } from "./definitions.mjs";
 
 /** Helpers for the server tests: tokens, calls, and sockets as a tab holds them. */
@@ -15,7 +13,7 @@ export const EDITOR = "editor1";
 export const READER = "reader1";
 export const OTHER = "reader2";
 
-const BINDINGS = { cards: "CARDS", notes: "NOTES", plain: "PLAIN", simulated: "SIMULATED" };
+const BINDINGS = { cards: "CARDS", notes: "NOTES", plain: "PLAIN", simulated: "SIMULATED", kit: "KIT", team: "TEAM" };
 
 /** An object stub by kind and name. */
 export const objectOf = (name, kind = "cards") => {
@@ -23,14 +21,16 @@ export const objectOf = (name, kind = "cards") => {
   return namespace.get(namespace.idFromName(name));
 };
 
-/** A token the examples' Worker accepts; `now` in the past makes an expired one. */
-export const tokenFor = (userId, now = Date.now()) => issueToken(env.TOKEN_SECRET, userId, now);
+/** A token the test Worker accepts; `now` in the past makes an expired one. */
+export const tokenFor = (userId, now = Date.now()) => signedTokens(env.TOKEN_SECRET).issue(userId, now);
 
 /** The replica label for a role of the cards definition. */
-export const label = (role, definition = cardsDefinition) => syncCopySchema(schemaVersionOf(definition), role);
+export const label = (role, definition = cardsDefinition) => syncReplicaSchema(schemaVersionOf(definition), role);
 
 export const inObject = (name, run, kind = "cards") => runInDurableObject(objectOf(name, kind), (_instance, state) => run(state));
 export const versionOf = (name, kind = "cards") => inObject(name, (state) => syncState(state.storage.sql).version, kind);
+
+export const lifeOf = (name, kind = "cards") => inObject(name, (state) => objectLife(state.storage.sql), kind);
 
 /** One query or confirmed mutation over the object's RPC, as the examples' `POST /api/<kind>/<name>/call` makes it. */
 export const call = async (name, userId, method, args, mutationId = crypto.randomUUID(), kind = "cards") =>
@@ -170,7 +170,7 @@ export async function seedCards(object, { archived = false } = {}) {
 export const tableOf = (delta, table) => delta.tables.find((change) => change.table === table);
 
 /** `serving(object)`: the object's rows served by `rules` to sockets of `people`, each synced; `run` commits, and what each was sent since comes back. */
-export const serving = (object) => (rules, people, run, { limits, from } = {}) =>
+export const serving = (object) => (rules, people, run, { protocol = 2, limits, from } = {}) =>
   object.inObject((state) => {
     const { sql } = state.storage;
     reconcileTriggers(state.storage, rules);
@@ -178,13 +178,15 @@ export const serving = (object) => (rules, people, run, { limits, from } = {}) =
     const definition = { ...cardsDefinition, sync: rules };
     const sockets = people.map((userId, index) => {
       let attachment = { socketId: `s${index}`, caller: { userId, identity: userId, exp: Date.now() / 1000 + 600 }, path: "/live/cards/x" };
-      const ws = { readyState: 1, sent: [], deserializeAttachment: () => structuredClone(attachment), serializeAttachment: (next) => void (attachment = structuredClone(next)) };
+      const ws = { readyState: 1, sent: [], take: () => true, deserializeAttachment: () => structuredClone(attachment), serializeAttachment: (next) => void (attachment = structuredClone(next)) };
       ws.send = (text) => {
-        ws.sent.push(JSON.parse(text));
+        const message = JSON.parse(text);
+        if (!ws.take(message)) throw new Error("too large");
+        ws.sent.push(message);
       };
       return ws;
     });
-    const sync = new SocketSync({
+    const create = () => new SocketSync({
       ctx: { getWebSockets: (id) => sockets.filter((ws) => id === undefined || ws.deserializeAttachment().socketId === id) },
       source: { db, sql, rules, build: drizzleSql },
       schemaVersion: () => schemaVersionOf(definition),
@@ -194,13 +196,17 @@ export const serving = (object) => (rules, people, run, { limits, from } = {}) =
       isExpired: () => false,
       closeExpired: () => undefined,
       wireError,
-      report: (error) => {
-        throw error;
+      report: (error, phase) => {
+        if (!/couldn't be sent/.test(error.message)) throw error;
+        void phase;
       },
       limits,
     });
+    let sync = create();
     const role = (ws) => syncCallerFor(rules, { db, caller: ws.deserializeAttachment().caller, objectName: "x" }).role;
-    for (const ws of sockets) sync.receive(ws, { t: "sync", protocol: 1, schema: syncCopySchema(schemaVersionOf(definition), role(ws)), version: from ?? syncState(sql).version });
+    const ask = (ws, version, more = {}) =>
+      sync.receive(ws, { t: "sync", protocol, schema: syncReplicaSchema(schemaVersionOf(definition), role(ws)), version, n: 1, life: objectLife(sql), ...more });
+    for (const ws of sockets) ask(ws, from ?? syncState(sql).version);
     if (from === undefined) for (const ws of sockets) ws.sent.length = 0;
     const commit = (table, text, ...bindings) => {
       const at = state.storage.transactionSync(() => {
@@ -210,6 +216,8 @@ export const serving = (object) => (rules, people, run, { limits, from } = {}) =
       });
       sync.afterCommit(new Map([[table, { table }]]), at, [table]);
     };
-    run({ commit, sql });
-    return { sent: sockets.map((ws) => ws.sent) };
+    /** It left memory: only SQLite and the attachments are left. */
+    const sleep = () => void (sync = create());
+    run?.({ commit, sql, state, sockets, receive: (ws, message) => sync.receive(ws, message), sync, ask, sleep });
+    return { sent: sockets.map((ws) => ws.sent), counters: sync.counters };
   });

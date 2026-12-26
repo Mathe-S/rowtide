@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
+import { acceptsPages } from "../../src/core/protocol.ts";
 
 /**
  * The harness's server: the built pages, and a fake object for every
- * `/live/board/<name>` that speaks sync v1 as the Cloudflare entry does,
- * simplified: one table (`cards`), a role per person, every row sent to
+ * `/live/board/<name>` that speaks protocols 1 and 2 (docs/protocol.md) as
+ * the Cloudflare entry does, simplified: one table (`cards`), a role per person, every row sent to
  * every role, and a catch-up delta that carries every row as it is now
  * (deltas carry rows as they are now, so a device can't tell).
  *
@@ -47,6 +48,15 @@ const sendSync = (connection, message) => connection.send({ ...message, n: conne
 
 export class FakeObject {
   version = 1;
+  /** The schema version of its code. */
+  schema = SCHEMA;
+  /** The newest protocol it speaks; 1 as an object of the release before. */
+  speaks = 2;
+  life = "harness-life";
+  /** Called after each page of a snapshot is sent, with its number. */
+  betweenPages = null;
+  /** Snapshots answered in pages, among `snapshots`. */
+  paged = 0;
   /** Role by person; anyone else is an editor. */
   roles = new Map();
   cards = new Map();
@@ -73,7 +83,7 @@ export class FakeObject {
   }
 
   label(person) {
-    return `${SCHEMA}:${this.roles.get(person) ?? "editor"}`;
+    return `${this.schema}:${this.roles.get(person) ?? "editor"}`;
   }
 
   rows(ids = [...this.cards.keys()]) {
@@ -87,6 +97,14 @@ export class FakeObject {
 
   disconnect(connection) {
     this.connections.delete(connection);
+  }
+
+  /** It is deployed with another schema: every socket drops, and what it held back never ran. */
+  deploy(schema) {
+    this.schema = schema;
+    this.held.length = 0;
+    this.holdMutations = false;
+    for (const connection of [...this.connections]) connection.drop();
   }
 
   receive(connection, message) {
@@ -109,6 +127,7 @@ export class FakeObject {
       }
       case "sync":
         connection.synced = null;
+        if (message.protocol > this.speaks) return connection.send({ t: "error", error: { code: "unavailable" } });
         connection.n = message.n;
         for (const answer of this.answerSync(connection.person, message)) sendSync(connection, answer);
         if (this.isCatchUp(connection.person, message)) connection.synced = this.version;
@@ -119,6 +138,7 @@ export class FakeObject {
   }
 
   isCatchUp(person, message) {
+    if (message.life && message.life !== this.life) return false;
     return message.version !== null && message.schema === this.label(person) && message.version <= this.version;
   }
 
@@ -133,6 +153,7 @@ export class FakeObject {
         to: this.version,
         tables: [{ table: "cards", upsert: this.rows(), remove: this.removed.filter((entry) => entry.at > from).map((entry) => entry.id) }],
         applied: [],
+        ...(message.protocol >= 2 && !message.life ? { life: this.life } : {}),
       },
     ];
   }
@@ -145,7 +166,30 @@ export class FakeObject {
 
   snapshot(person) {
     this.snapshots++;
-    return { schema: this.label(person), version: this.version, tables: [{ table: "cards", ...this.rows() }] };
+    return { schema: this.label(person), version: this.version, ...(this.speaks >= 2 ? { life: this.life } : {}), tables: [{ table: "cards", ...this.rows() }] };
+  }
+
+  /** The same in pages of one row: the text of each line, with time between two for a browser to read the first. */
+  async *snapshotLines(person) {
+    this.snapshots++;
+    this.paged++;
+    const line = (value, first = false) => `${first ? "[" : ","}${JSON.stringify(value)}\n`;
+    yield line({ t: "start", schema: this.label(person), version: this.version, life: this.life }, true);
+    let after = "";
+    for (let page = 1; ; page++) {
+      const id = [...this.cards.keys()].sort().find((each) => each > after);
+      if (id === undefined) break;
+      const text = line({ t: "rows", table: "cards", ...this.rows([id]) });
+      after = id;
+      // In two pieces, which a reader has to put together.
+      yield text.slice(0, 20);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      yield text.slice(20);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      this.betweenPages?.(page);
+    }
+    yield line({ t: "end", version: this.version });
+    yield "]";
   }
 
   /** Runs a mutation, answers a repeat from its receipt, or holds it back. */
@@ -258,7 +302,14 @@ export async function startServer({ dirs, port = 0, cards = [] }) {
       const person = token ? personOf(token) : null;
       if (!person) return answer(401, { error: { code: "unauthenticated" } });
       const target = object(decodeURIComponent(route[1]));
-      if (route[2] === "snapshot") return answer(200, target.snapshot(person));
+      if (route[2] === "snapshot") {
+        if (target.speaks < 2 || !acceptsPages(request.headers.accept)) return answer(200, target.snapshot(person));
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        return void (async () => {
+          for await (const text of target.snapshotLines(person)) response.write(text);
+          response.end();
+        })();
+      }
       let text = "";
       request.on("data", (chunk) => (text += chunk));
       request.on("end", () => {
@@ -306,6 +357,7 @@ export async function startServer({ dirs, port = 0, cards = [] }) {
       person,
       synced: null,
       send: (message) => open && socket.write(frame(0x1, Buffer.from(JSON.stringify(message)))),
+      drop: () => socket.destroy(),
     };
     target.connect(connection);
     const gone = () => {

@@ -2,7 +2,7 @@
 import { syncSchemaVersion } from "@rowtide/sync/core";
 // #endregion version
 import { reconcileTriggers } from "@rowtide/sync/cloudflare";
-import { workspaceDefinition as definition } from "../../workspace/definition";
+import { workspace as definition } from "../../workspace/workspace";
 
 /** Compiled for docs/schema-and-migrations.md. */
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { copyPath } from "../../src/browser/index.ts";
+import { replicaPath } from "../../src/browser/index.ts";
 import { CLOSE_OTHER_PERSON, CLOSE_TOKEN_EXPIRED, LOCATION, TAB_LOCK_PREFIX, TRANSPORT_VERSION } from "../support/transport/app.mjs";
 import { FakeObject } from "../support/transport/fake-object.mjs";
 import { fakeClock, hubFixture, untilRetried } from "../support/transport/fixture.mjs";
@@ -10,12 +10,12 @@ import { BOARD, boardSpec, HOUR, OTHER, PERSON, tabSync, tokenFor, until } from 
 // from `FakeObject`.
 
 const f = hubFixture();
-const BOARD_PATH = () => copyPath(LOCATION, PERSON, BOARD);
+const BOARD_PATH = () => replicaPath(LOCATION, PERSON, BOARD);
 const currentRetried = (on, version = f.board.version) => untilRetried(() => expect(on.status()).toEqual({ phase: "current", version }));
 const soonExpiring = (person, ms) => () => tokenFor(person, { exp: Math.floor((Date.now() + ms) / 1000) + 1 });
 
 describe("two tabs", () => {
-  it("share one socket and one copy, and both hear each change", async () => {
+  it("share one socket and one replica, and both hear each change", async () => {
     const first = f.tab();
     const second = f.tab();
     f.hold(first);
@@ -28,7 +28,7 @@ describe("two tabs", () => {
     expect((await second.inspect()).tables.cards).toBe(2);
 
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]] });
-    await until(() => expect(first.changes().at(-1)).toEqual({ t: "changed", object: "board/home", tables: ["cards"], version: f.board.version, notice: ["cards"] }));
+    await until(() => expect(first.changes().at(-1)).toEqual({ t: "changed", object: "board/home", tables: ["cards"], version: f.board.version, notice: ["cards"], changedRows: expect.any(Object) }));
     await until(() => expect(second.changes().at(-1)?.version).toBe(f.board.version));
     expect((await first.inspect()).tables.cards).toBe(3);
   });
@@ -83,12 +83,12 @@ describe("a person's tabs", () => {
 });
 
 describe("catch-up", () => {
-  it("opens the copy and asks for a snapshot, then catches up over the socket", async () => {
+  it("opens the replica and asks for a snapshot, then catches up over the socket", async () => {
     await f.ready();
     expect(f.syncs()).toEqual([expect.objectContaining({ t: "sync", version: null }), expect.objectContaining({ t: "sync", schema: f.board.label, version: 1 })]);
   });
 
-  it("connects the socket while the copy is still opening, and sends sync once", async () => {
+  it("connects the socket while the replica is still opening, and sends sync once", async () => {
     const given = f.holder();
     const open = given.open.bind(given);
     let release = () => {};
@@ -102,7 +102,7 @@ describe("catch-up", () => {
     const on = f.tab();
     f.hold(on, given);
     on.open();
-    // The socket is up and authenticated before the copy has opened; no sync can go yet.
+    // The socket is up and authenticated before the replica has opened; no sync can go yet.
     await until(() => expect(f.server.openSockets(f.board)).toHaveLength(1));
     await until(() => expect(f.board.received.some(({ message }) => message.t === "auth")).toBe(true));
     expect(f.syncs()).toEqual([]);
@@ -154,7 +154,7 @@ describe("catch-up", () => {
     await f.current(on);
   });
 
-  it("asks for the rows a visible list names and the copy lacks", async () => {
+  it("asks for the rows a visible list names and the replica lacks", async () => {
     const on = await f.ready();
     // A row the device never got a delta for (as after a dependency changed).
     f.board.cards.set("z", ["z", PERSON, "zebra", 0]);
@@ -163,6 +163,15 @@ describe("catch-up", () => {
     f.board.sendVisible();
     await until(() => expect(f.board.received.some(({ message }) => message.t === "rows" && message.ids.includes("z"))).toBe(true));
     await until(async () => expect((await on.inspect()).tables.cards).toBe(3));
+  });
+
+  it("tells the tabs once the rows it asked for are here, also when they turn out to be gone", async () => {
+    const on = await f.ready();
+    const before = on.changes().length;
+    // Queries aren't answered from here until the object says what row `z` is.
+    f.board.broadcast({ t: "visible", version: 1, table: "cards", rows: [["a", 0], ["b", 0], ["z", 0]] });
+    await until(() => expect(on.changes().slice(before)).toContainEqual({ t: "changed", object: "board/home", tables: [], version: f.board.version, notice: [] }));
+    expect(await on.query("cards.count")).toMatchObject({ local: true, value: 2 });
   });
 
   it("sends sync again later after unavailable or internal", async () => {
@@ -273,7 +282,7 @@ describe("tokens", () => {
 });
 
 describe("wipes", () => {
-  it("deletes the copy when the object answers forbidden", async () => {
+  it("deletes the replica when the object answers forbidden", async () => {
     const on = await f.ready();
     const path = await BOARD_PATH();
     expect(f.disk.disk.has(path)).toBe(true);
@@ -284,7 +293,7 @@ describe("wipes", () => {
     expect(f.server.openSockets(f.board)).toHaveLength(0);
   });
 
-  it("deletes the copy when the snapshot is refused as forbidden", async () => {
+  it("deletes the replica when the snapshot is refused as forbidden", async () => {
     f.board.forbidden.add(PERSON);
     f.board.answerNextSync = { t: "snapshot", path: f.board.snapshotPath, schema: f.board.label };
     const on = f.tab();
@@ -294,7 +303,7 @@ describe("wipes", () => {
     await until(async () => expect(f.disk.disk.has(await BOARD_PATH())).toBe(false));
   });
 
-  it("deletes the person's copies on sign-out and tells tabs to forget the record", async () => {
+  it("deletes the person's replicas on sign-out and tells tabs to forget the record", async () => {
     const on = f.tab();
     const ACCOUNT = { ...boardSpec(), kind: "account", name: PERSON };
     const account = f.server.add(new FakeObject("account", PERSON, [["p", PERSON, "order", 0]]));
@@ -313,7 +322,7 @@ describe("wipes", () => {
     expect(f.server.openSockets(account)).toHaveLength(0);
   });
 
-  it("deletes the person's copies when the token is gone (signed out elsewhere)", async () => {
+  it("deletes the person's replicas when the token is gone (signed out elsewhere)", async () => {
     let signedIn = true;
     const on = f.tab(PERSON, { token: () => (signedIn ? tokenFor(PERSON) : null) });
     f.hold(on);
@@ -326,7 +335,7 @@ describe("wipes", () => {
   });
 
   it("finishes a sign-out recorded while no holder was alive, before anything opens", async () => {
-    // A copy of the earlier person, left on the disk.
+    // A replica of the earlier person, left on the disk.
     const before = f.tab(OTHER);
     const first = f.hold(before);
     before.open();
@@ -343,7 +352,7 @@ describe("wipes", () => {
     expect([...f.disk.disk.keys()]).toEqual([await BOARD_PATH()]);
   });
 
-  it("empties the copy and stops, without downloading, when the object's schema isn't this code's", async () => {
+  it("empties the replica and stops, without downloading, when the object's schema isn't this code's", async () => {
     fakeClock();
     const on = await f.ready();
     // Same migrations, other rules: not newer by its count, so no reload either.
@@ -384,7 +393,7 @@ describe("wipes", () => {
 });
 
 describe("view as", () => {
-  it("keeps copies in memory and never touches the saved files", async () => {
+  it("keeps replicas in memory and never touches the saved files", async () => {
     const on = f.tab(PERSON, { viewAs: true });
     f.hold(on);
     on.open();
@@ -395,7 +404,7 @@ describe("view as", () => {
     expect(on.state()).toMatchObject({ holder: true, saved: false, fallback: null });
   });
 
-  it("moves to memory copies when a token says view as, even if the tab didn't", async () => {
+  it("moves to memory replicas when a token says view as, even if the tab didn't", async () => {
     const on = f.tab(PERSON, { token: () => tokenFor(PERSON, { view: "someone-else" }) });
     f.hold(on);
     on.open();
@@ -408,7 +417,7 @@ describe("view as", () => {
 });
 
 describe("hand-over", () => {
-  it("reopens the copy under the next holder on the same socket, keeping pending writes", async () => {
+  it("reopens the replica under the next holder on the same socket, keeping pending writes", async () => {
     const first = f.tab();
     const second = f.tab();
     f.hold(first);
@@ -433,6 +442,23 @@ describe("hand-over", () => {
     expect(after.link.holderGeneration).toBeGreaterThan(before.link.holderGeneration);
     expect(after.tables.cards).toBe(3);
     expect(f.board.snapshots).toBe(1);
+  });
+
+  it("tells the tabs that any row may differ under the next holder: what the last one saved may not have been told", async () => {
+    const first = f.tab();
+    const second = f.tab();
+    f.hold(first);
+    first.open();
+    second.open();
+    await f.current(second);
+    f.disk.files.release();
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${first.id}`);
+    await until(() => expect(second.status()?.phase).toBe("waiting"));
+    const before = second.changes().length;
+    f.hold(second);
+    await f.current(second);
+    // At the version the tabs know already.
+    expect(second.changes().slice(before)).toContainEqual({ t: "changed", object: "board/home", tables: expect.arrayContaining(["cards"]), version: null, notice: [] });
   });
 
   it("hands over gracefully when the holder tab stops syncing", async () => {
@@ -460,7 +486,7 @@ describe("hand-over", () => {
 });
 
 describe("people", () => {
-  it("never shares a file between two people, and a new person's hello deletes the last person's copies", async () => {
+  it("never shares a file between two people, and a new person's hello deletes the last person's replicas", async () => {
     const ada = await f.ready();
     const adaPath = await BOARD_PATH();
 
@@ -468,7 +494,7 @@ describe("people", () => {
     ben.open();
     await until(() => expect(ben.status()?.phase).toBe("current"));
     expect(ada.state()?.ended).toBe("replaced");
-    const benPath = await copyPath(LOCATION, OTHER, BOARD);
+    const benPath = await replicaPath(LOCATION, OTHER, BOARD);
     expect(benPath).not.toBe(adaPath);
     await until(() => expect([...f.disk.disk.keys()]).toEqual([benPath]));
   });
@@ -490,7 +516,7 @@ describe("people", () => {
 });
 
 describe("reload", () => {
-  it("stops every copy and tells every tab", async () => {
+  it("stops every replica and tells every tab", async () => {
     const first = f.tab();
     const second = f.tab();
     f.hold(first);
@@ -504,7 +530,7 @@ describe("reload", () => {
 });
 
 describe("queries", () => {
-  it("answer from the copy with its version once it has a snapshot, and show each commit after it", async () => {
+  it("answer from the replica with its version once it has a snapshot, and show each commit after it", async () => {
     const on = f.tab();
     on.open();
     expect(await on.query("cards.mine")).toEqual({ local: false, reason: "not-ready" });
@@ -518,6 +544,7 @@ describe("queries", () => {
       ],
       tables: ["cards"],
       version: 1,
+      point: expect.any(Object),
     });
     f.board.commit({ upsert: [["c", PERSON, "cat", 0]], remove: ["a"] });
     await until(() => expect(on.changes().at(-1)?.version).toBe(2));
@@ -529,6 +556,7 @@ describe("queries", () => {
       ],
       tables: ["cards"],
       version: 2,
+      point: expect.any(Object),
     });
   });
 
@@ -541,7 +569,7 @@ describe("queries", () => {
     expect(f.disk.disk.size).toBe(0);
   });
 
-  it("aren't ready while no holder has the copy, and answer again under the next", async () => {
+  it("aren't ready while no holder has the replica, and answer again under the next", async () => {
     const first = f.tab();
     const second = f.tab();
     f.hold(first);

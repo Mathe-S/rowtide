@@ -1,27 +1,7 @@
 # Roadmap
 
-Rowtide is in beta. This is what stands between it and 1.0, in order.
-
-1. **Fixes** to replicas that miss rows or keep rows they shouldn't
-   ([#14](https://github.com/Mathe-S/rowtide/issues/14)): 0.2.0-beta.2, and
-   0.2.0-beta.3 to 0.2.0-beta.7 for writes and rows that could be lost.
-2. **A simulation** that runs the engine under a clock and a network it
-   controls, and checks after every step that replicas hold what the server
-   says ([#15](https://github.com/Mathe-S/rowtide/issues/15)).
-3. **Limits**: large rows and writes with stated sizes, checksums that find
-   a replica that differs, and counters a host can read
-   ([#16](https://github.com/Mathe-S/rowtide/issues/16)): 0.2.0-beta.2.
-4. **Measurements** anyone can repeat on their own Cloudflare account
-   ([#17](https://github.com/Mathe-S/rowtide/issues/17)).
-5. **0.3, one breaking release** ([#18](https://github.com/Mathe-S/rowtide/issues/18)):
-   - one word, "replica", in every public name;
-   - waiting writes kept when the page reloads for a newer schema;
-   - named scopes, so an object can hold more than a device takes: the
-     server decides which rows each one holds;
-   - row filters for live queries, and an adapter for TanStack DB;
-   - a server and browser kit for Drizzle, so a host writes its tables,
-     rules and methods and little else;
-   - an inspector, and a public demo.
+Rowtide is in beta, and 0.3 is meant to become 1.0. What it can do is in
+[the guides](README.md#guides), and what it can't in [the limitations](docs/limitations.md).
 
 ## What 1.0 needs
 

@@ -7,7 +7,7 @@ import {
   notSent,
   own,
   syncCallerOf,
-  syncCopySchema,
+  syncReplicaSchema,
   syncSchemaVersion,
   tablesDependingOn,
 } from "../src/core/index.ts";
@@ -111,8 +111,8 @@ describe("the schema version", () => {
   it("is stable, counts the migrations and labels a replica with its role", () => {
     expect(version()).toBe(version());
     expect(version()).toMatch(/^2\.[0-9a-f]{16}$/);
-    expect(syncCopySchema(version(), "member")).toBe(`${version()}:member`);
-    expect(() => syncCopySchema(version(), "a:b")).toThrow("can't label");
+    expect(syncReplicaSchema(version(), "member")).toBe(`${version()}:member`);
+    expect(() => syncReplicaSchema(version(), "a:b")).toThrow("can't label");
     expect(CATCH_UP_WINDOW_MS).toBe(7 * 24 * 60 * 60_000);
   });
 

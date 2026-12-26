@@ -7,5 +7,5 @@
     "allowImportingTsExtensions": true,
     "paths": { "@rowtide/sync/*": ["../../src/*/index.ts"] }
   },
-  "include": ["worker"]
+  "include": ["worker", "../sign-in/server.ts", "../*/worker.ts"]
 }

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Notes</title>
+    <link rel="stylesheet" href="/src/page.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/notes/page.tsx"></script>
+    <script type="module">
+      // So that the page opens without a network too (service-worker.js).
+      if (import.meta.env.PROD) navigator.serviceWorker?.register("/sw.js");
+    </script>
+  </body>
+</html>

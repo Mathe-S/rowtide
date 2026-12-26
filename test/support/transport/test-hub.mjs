@@ -1,11 +1,11 @@
 import initialize from "@sqlite.org/sqlite-wasm";
 import { vi } from "vitest";
-import { CopyHolder, CopyStore, createSqliteLoader, HOLDER_IMMEDIATE_OPS, serveRpc, startDeviceSync } from "../../../src/browser/index.ts";
-import { migrations, SCHEMA } from "../copies.mjs";
+import { ReplicaHolder, ReplicaStore, createSqliteLoader, HOLDER_IMMEDIATE_OPS, serveRpc, startDeviceSync } from "../../../src/browser/index.ts";
+import { migrations, SCHEMA } from "../replicas.mjs";
 import { createHub, fakeToken, KIND, LOCATION, PING, PONG, readToken, tabApp, TOKEN_PROTOCOL_PREFIX, TRANSPORT_VERSION } from "./app.mjs";
 
 /**
- * A hub wired to fakes in Node: real holders (`CopyHolder` on real SQLite
+ * A hub wired to fakes in Node: real holders (`ReplicaHolder` on real SQLite
  * WebAssembly, files on a fake disk) behind real `MessageChannel`s, tabs
  * that answer token asks, sockets to `FakeObject`s, snapshots and catch-ups
  * fetched from them, and locks a test lets go of to "close" a tab.
@@ -18,7 +18,7 @@ export const HOUR = 60 * 60_000;
 export const BOARD = { kind: KIND, name: "home" };
 
 export const loadSqlite = createSqliteLoader(initialize);
-export const boardSpec = (name = BOARD.name) => ({ kind: KIND, name, schemaVersion: SCHEMA, migrations });
+export const boardSpec = (name = BOARD.name, schemaVersion = SCHEMA) => ({ kind: KIND, name, schemaVersion, migrations });
 /** A token for `person` good for an hour, unless told otherwise. */
 export const tokenFor = (person, claims = {}) => fakeToken({ sub: person, exp: Math.floor((Date.now() + HOUR) / 1000), ...claims });
 
@@ -27,7 +27,7 @@ export function testHub(server, deps = {}) {
   return createHub({ origin: ORIGIN, openSocket: server.openSocket, random: () => 0, testHooks: true, ...deps });
 }
 
-/** `startDeviceSync` in a tab whose shared worker is `hub` (a function gives the one running when it is asked); a test tab holds the copies. Its ports go to `ports` for closing. */
+/** `startDeviceSync` in a tab whose shared worker is `hub` (a function gives the one running when it is asked); a test tab holds the replicas. Its ports go to `ports` for closing. */
 export function tabSync(hub, ports, { locks, person = PERSON, getToken } = {}) {
   vi.stubGlobal("Worker", class {});
   return startDeviceSync(
@@ -244,7 +244,12 @@ export class TestTab {
       this.messages.push(message);
       if (message.t === "token?") {
         this.tokenAsks++;
-        this.send({ t: "token", id: message.id, token: this.token(message.forceRefresh) });
+        // A token request that fails (offline) isn't a signed-out person.
+        try {
+          this.send({ t: "token", id: message.id, token: this.token(message.forceRefresh) });
+        } catch (error) {
+          this.send({ t: "token", id: message.id, token: null, error: error.message });
+        }
       }
       if (message.t === "live-opened" || message.t === "live-message" || message.t === "live-closed") this.#live(message);
     };
@@ -308,14 +313,27 @@ export class TestTab {
     return this.#answer({ op: "inspect", object: objectOf(spec) });
   }
 
-  /** A query over the copy, as `DeviceCopyHandle.query` sends it. */
+  /** A query over the replica, as `ReplicaHandle.query` sends it. */
   query(method, args = {}, spec = boardSpec()) {
     return this.#answer({ op: "query", object: objectOf(spec), method, args });
   }
 
-  /** An instant write, as `DeviceCopyHandle.write` sends it; `id` is the write's. */
+  /** An instant write, as `ReplicaHandle.write` sends it; `id` is the write's. */
   write(method, args, id = crypto.randomUUID(), spec = boardSpec()) {
     return this.#answer({ op: "write", object: objectOf(spec), write: { id, method, args } });
+  }
+
+  /** `ReplicaHandle.pendingWrites`, `cancelWrite` and `outcome`. */
+  waiting(spec = boardSpec()) {
+    return this.#answer({ op: "waiting", object: objectOf(spec) });
+  }
+
+  cancel(write, spec = boardSpec()) {
+    return this.#answer({ op: "cancel", object: objectOf(spec), write });
+  }
+
+  outcome(write, spec = boardSpec()) {
+    return this.#answer({ op: "outcome", object: objectOf(spec), write });
   }
 
   /** The `settled` the hub sent for a write, if any. */
@@ -359,12 +377,12 @@ export class TestTab {
   }
 }
 
-/** A holder on the fake disk, with a clock, and the test device code for boards when given. */
-export function testHolder(sqlite3, disk, server, now = Date.now, runner = null) {
+/** A holder on the fake disk, with a clock, and the test device code for boards when given; `loadRunner` loads it otherwise. */
+export function testHolder(sqlite3, disk, server, now = Date.now, runner = null, { loadRunner = async (kind) => (kind === KIND ? runner : null) } = {}) {
   const config = { location: LOCATION, loadSqlite: async () => sqlite3, unusedMs: 30 * 24 * HOUR };
-  return new CopyHolder({
-    openStore: (mode) => CopyStore.open(mode === "saved" ? { mode, sqlite3, files: disk.files, now } : { mode, sqlite3, now }, config),
+  return new ReplicaHolder({
+    openStore: (mode) => ReplicaStore.open(mode === "saved" ? { mode, sqlite3, files: disk.files, now } : { mode, sqlite3, now }, config),
     fetch: server.fetch,
-    loadRunner: async (kind) => (kind === KIND ? runner : null),
+    loadRunner,
   });
 }

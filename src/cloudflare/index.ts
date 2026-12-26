@@ -1,12 +1,7 @@
 export {
   changedRows,
-  changedScopes,
-  countChangedRows,
-  loggedVersions,
   logReaches,
-  logSize,
   nextPruneDelay,
-  PRUNE_AGAIN_MS,
   PRUNE_INTERVAL_MS,
   PRUNE_ROWS_PER_RUN,
   pruneChanges,
@@ -22,9 +17,10 @@ export {
   type LoggedRules,
 } from "./change-log.js";
 export {
-  seesWholeTable,
   visibleIds,
   visibleRows,
+  type PartFilter,
+  type Parts,
   type RowFilter,
   type SqlBuilder,
   type SyncSource,
@@ -32,7 +28,23 @@ export {
   type VisibleIds,
   type VisibleRows,
 } from "./visible-rows.js";
-export * from "./snapshot.js";
-export { APPLIED_WINDOW_MS, appliedReceipts, RECEIPT_KEEP_MS, readReceipt, recordReceipt, writeTooOld } from "./receipts.js";
-export * from "./socket-sync.js";
-export * from "./sync-tables.js";
+export { explainRow, type RowCheck, type RowExplanation } from "./explain-row.js";
+export { PAGE_SIZE, readSnapshot, snapshotLines, snapshotStream, type SnapshotPages } from "./snapshot.js";
+export { APPLIED_WINDOW_MS, readReceipt, RECEIPT_KEEP_MS, recordReceipt, writeTooOld } from "./receipts.js";
+export {
+  MAX_CATCH_UP_ROWS,
+  MAX_DELTA_ROWS,
+  MAX_DELTA_SIZE,
+  MIN_SYNC_PROTOCOL,
+  ranges,
+  SocketSync,
+  split,
+  splitList,
+  UnsentMessageError,
+  type SocketSyncHost,
+  type SocketSyncState,
+  type SyncCounters,
+  type SyncLimits,
+  type SyncReply,
+} from "./socket-sync.js";
+export { createSyncTables, LIFE_SQL, objectLife, SYNC_TABLES_SQL, writeOfAnotherLife } from "./sync-tables.js";

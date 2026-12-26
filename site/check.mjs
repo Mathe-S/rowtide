@@ -19,7 +19,7 @@ const decoded = (text) => text.replace(/<[^>]+>/g, "").replace(/&gt;/g, ">").rep
 const command = decoded(/<code id="command"[^>]*>(.*?)<\/code>/s.exec(html)[1]);
 assert.ok(read("docs/quickstart.md").includes(command), "The install command isn't the quickstart's: " + command);
 const minor = JSON.parse(read("package.json")).version.split(".").slice(0, 2).join(".");
-assert.ok(html.includes(`Install the ${minor} beta`), `The page doesn't name version ${minor}`);
+assert.ok(html.includes(`Start with the ${minor} beta`), `The page doesn't name version ${minor}`);
 
 for (const [, file] of html.matchAll(/github\.com\/Mathe-S\/rowtide\/(?:blob|tree)\/main\/([^"#]+)/g)) {
   assert.ok(existsSync(path.join(repository, file)), "The page links to a file that isn't here: " + file);
@@ -27,13 +27,10 @@ for (const [, file] of html.matchAll(/github\.com\/Mathe-S\/rowtide\/(?:blob|tre
 
 // Layout and comments aside, the code on the page is the examples' code.
 const bare = (code) => code.replace(/^\s*\/\/.*$/gm, "").replace(/\s+/g, "").replace(/,(?=[)}\]])/g, "");
-const examples = bare(read("examples/workspace/definition.ts")) + bare(read("examples/notes/definition.ts"));
-const [rule, add, moderate] = [...html.matchAll(/<pre[^>]*><code>(.*?)<\/code><\/pre>/gs)].map((block) => decoded(block[1]));
-assert.ok(examples.includes(bare(rule).replace(/,$/, "")), "The visibility rule differs from examples/workspace");
-assert.ok(examples.includes(bare(moderate)), "moderate() differs from examples/notes");
-for (const line of add.split("\n").filter((one) => !one.includes("…"))) {
-  assert.ok(examples.includes(bare(line).replace(/,$/, "")), "This line isn't in examples/notes: " + line);
-}
+const examples = ["workspace/workspace.ts", "notes/notes.ts", "notes/worker.ts"].map((file) => bare(read("examples/" + file))).join("");
+const blocks = [...html.matchAll(/<pre[^>]*><code>(.*?)<\/code><\/pre>/gs)].map((block) => decoded(block[1]));
+assert.equal(blocks.length, 3);
+for (const block of blocks) assert.ok(examples.includes(bare(block).replace(/,$/, "")), "This isn't in the examples: " + block);
 console.log("The page's command, version, links and code match the repository.");
 
 // The page.

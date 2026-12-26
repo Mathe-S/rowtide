@@ -1,7 +1,7 @@
 import { RpcClient, type RpcPort } from "./rpc.js";
 
 /**
- * Holding the copies in this tab: wait for the holder lock, then
+ * Holding the replicas in this tab: wait for the holder lock, then
  * start the dedicated SQLite worker and give the hub a `MessagePort` to it.
  * The worker lives as long as the tab holds; other tabs wait on the lock, and
  * the browser grants it to the next one when this tab closes, which is the
@@ -40,7 +40,7 @@ export type Hold = {
   stop(): Promise<void>;
 };
 
-export function holdCopies(options: HoldOptions): Hold {
+export function holdReplicas(options: HoldOptions): Hold {
   const abort = new AbortController();
   let stopped = false;
   let letGo: (() => void) | null = null;

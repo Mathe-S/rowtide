@@ -9,8 +9,8 @@ for it.
 
 Include what you can of:
 
-- the version or commit, and which entry (`core`, `browser`, `cloudflare`,
-  `react`) is involved;
+- the version or commit, and which [entry](docs/api.md) is involved
+  (`/cloudflare` or `/drizzle/react`, say);
 - what an attacker needs (a signed-in account, a crafted message, another
   tab) and what they gain;
 - a reproduction built on one of the [examples](examples/README.md), with
@@ -41,3 +41,21 @@ Authentication, authorization of each write and the rules themselves are
 the host application's ([what you must do](docs/auth-and-visibility.md)).
 A host that grants too much is not a vulnerability in Rowtide, but a rule
 Rowtide applies wrongly is.
+
+## What to look at
+
+The [threat model](docs/threat-model.md) says who is trusted with what, what
+each party can try and what isn't stopped. [Help review Rowtide](docs/review.md)
+has the boundaries where a fault would hurt most, and where each begins in the
+code.
+
+## Reviews
+
+**No independent person or company has reviewed Rowtide.** What there is:
+
+| When | Who | What | Found |
+| --- | --- | --- | --- |
+| December 2026 | AI models, told to break it, each with one boundary and no word from the others | Rules and removals, the protocol, tokens and sign-out, saved files, two builds and many tabs, the kit | 47 findings, each fixed with a test or written down with the reason it stays ([what changed](https://github.com/Mathe-S/rowtide/blob/v0.3.0-beta.0/CHANGELOG.md)) |
+
+A review by AI models finds what models look for. It says nothing of what they
+all miss.

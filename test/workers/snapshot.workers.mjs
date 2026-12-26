@@ -1,10 +1,10 @@
 import { SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { EDITOR, label, OTHER, READER, seedCards, testObject, tokenFor } from "./support.mjs";
+import { EDITOR, label, lifeOf, OTHER, READER, seedCards, testObject, tokenFor } from "./support.mjs";
 
 /**
  * A replica's first snapshot over HTTP: the examples' route
- * `GET /live/<kind>/<name>/snapshot` (examples/shared/worker.ts) and the
+ * `GET /live/<kind>/<name>/snapshot` (src/drizzle/cloudflare/sync-worker.ts) and the
  * object's `readSnapshot`, on the test-only cards rules.
  */
 
@@ -30,6 +30,7 @@ describe("an object's snapshot", () => {
     expect(await response.json()).toEqual({
       schema: label("editor"),
       version: await object.version(),
+      life: await lifeOf(object.name),
       tables: [
         {
           table: "cards",
