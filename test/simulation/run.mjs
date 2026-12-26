@@ -375,11 +375,17 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         return device.quiet(place) && replica.version === object.version && device.complete;
       });
     };
+    let rested = false;
     for (;;) {
       if (devices.every(ended) && !world.ready().length) {
-        if (!reached) break;
-        reached = false;
-        finish();
+        if (rested) {
+          if (!reached) break;
+          reached = false;
+          finish();
+        }
+        // A hub may still have the last write of a tab that closed, and wait this long for a token (`CALLER_WAIT_MS`).
+        else await world.pass(1_000);
+        rested = !rested;
       }
       const ready = world.ready();
       if (ready.length) for (const lane of ready) await world.run(lane, 20);
