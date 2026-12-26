@@ -1135,7 +1135,7 @@ export const MUTANTS = [
     from: "taken.push(again);\n          continue;",
     to: "continue;",
     caught: ["order"],
-    seed: 8010007,
+    seed: 88010390,
   },
   {
     name: "a write sent again before its tab had a token runs as no one",
@@ -1272,5 +1272,13 @@ export const MUTANTS = [
     to: "",
     caught: ["shown"],
     seed: 1093334615182,
+  },
+  {
+    name: "a write sent again for an object that its tab has closed is taken for one of the version that runs",
+    file: "src/browser/hub.ts",
+    from: "if (\"schemaVersion\" in message.object) {",
+    to: "if (false) {",
+    caught: ["replica"],
+    seed: 172254471280,
   },
 ];
