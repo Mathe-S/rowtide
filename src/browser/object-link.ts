@@ -718,7 +718,6 @@ export class ObjectLink<Caller> {
     this.#unanswered = reason;
     this.#stalled = this.#behind = this.#broken = false;
     this.#idleWithWrites = false;
-    this.#holdRefusals(this.#inbox.map(({ item }) => item));
     this.#letGo();
     this.#closeSocket(1000, reason);
     this.#clearTimers();
@@ -744,7 +743,7 @@ export class ObjectLink<Caller> {
     this.#closed = true;
     this.#idleWithWrites = false;
     this.#stalled = this.#behind = this.#broken = false;
-    this.#holdRefusals(this.#inbox.map(({ item }) => item));
+    this.#holdRefusals();
     const { forget, kept } = this.#writes.drop({ code: ended ?? "unavailable" }, this.#keeps && ended === undefined);
     this.#forget(forget);
     this.#handOn(kept);
@@ -851,15 +850,15 @@ export class ObjectLink<Caller> {
     for (const write of own) if (!this.pending.has(write.id)) void this.resend(write, write.caller, null);
   }
 
-  /** What the object refused as this link ended, for the replica that opens next to record: no other word of it comes. */
-  #holdRefusals(items: readonly InboxEntry["item"][]) {
-    const refusals = items.filter((item): item is Refusal => item.t === "refused");
-    if (!refusals.length) return;
-    this.#heldRefusals.push(...refusals);
-    const link = this.#current;
-    if (link === this || !link.#replicaOpen) return;
-    link.#recallRefusals();
-    for (const item of link.#heldRefusals.splice(0)) link.#take(item);
+  /**
+   * As this link ends: what the object refused, for the replica that opens next to record, since no other word of it
+   * comes. Also what the replica was just given: it may go before it has recorded that.
+   */
+  #holdRefusals() {
+    for (const { id } of this.pending.all()) {
+      const word = this.pending.word(id);
+      if (word?.ok === false && !this.#heldRefusals.some((held) => held.id === id)) this.#heldRefusals.push({ t: "refused", id, error: word.error });
+    }
   }
 
   /** The writes refused before this link took them up don't go out again. */
@@ -1331,6 +1330,7 @@ export class ObjectLink<Caller> {
   /** A link that stopped sends nothing: its writes wait in the replica, or end with the person's access. */
   #letGo() {
     if (this.#stopped === "forbidden") return this.#endAll();
+    this.#holdRefusals();
     const { forget, kept } = this.#writes.drop({ code: "unavailable" }, this.#keeps);
     this.#forget(forget);
     this.#handOn(kept);
@@ -1754,8 +1754,7 @@ export class ObjectLink<Caller> {
       result = await holder.call<HolderDrainResult>("drain", { id: replica.id, items } satisfies DrainArgs);
     } catch (error) {
       // The replica rolled back: deltas come again after `sync`, the object's answers don't, so they wait for the next turn.
-      if (this.#stopped || this.#closed) this.#holdRefusals(answers);
-      else this.#inbox.unshift(...answers.map((item) => ({ item })));
+      if (!this.#stopped && !this.#closed) this.#inbox.unshift(...answers.map((item) => ({ item })));
       await this.#failed(holder, replica.id, error);
       return true;
     }
@@ -2175,7 +2174,9 @@ export class ObjectLink<Caller> {
     this.#unsure = ended.filter((outcome) => outcome.outcome === "unknown" && !told.has(outcome.id));
     this.#setLate([...ended.filter((outcome) => !this.#unsure.includes(outcome)).map((outcome) => told.get(outcome.id) ?? outcome), ...this.#unsaved]);
     if (this.#answered) void this.#askUnsure();
-    for (const item of this.#heldRefusals.splice(0)) this.#take(item);
+    // Those of writes that still wait for the object's word (`#takeable`) stay with them.
+    const later = this.#heldRefusals.filter(({ id }) => this.#handed.some((write) => write.id === id));
+    for (const item of this.#heldRefusals.splice(0, Infinity, ...later)) if (!later.includes(item)) this.#take(item);
     this.#host.quiet?.();
     // Handed on while it opened.
     this.#takeHanded();

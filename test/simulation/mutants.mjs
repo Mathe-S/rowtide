@@ -708,8 +708,8 @@ export const MUTANTS = [
   {
     name: "a refusal unread as the link stops is forgotten",
     file: "src/browser/object-link.ts",
-    from: "this.#holdRefusals(this.#inbox.map(({ item }) => item));\n    this.#letGo();",
-    to: "this.#letGo();",
+    from: "this.#holdRefusals();\n    const { forget, kept } = this.#writes.drop({ code: \"unavailable\" }",
+    to: "const { forget, kept } = this.#writes.drop({ code: \"unavailable\" }",
     caught: ["told"],
     // Too rare for a seed: the refusal arrives, and the link stops before it reads it.
     plan: {
@@ -1224,5 +1224,13 @@ export const MUTANTS = [
     to: "[...given.values()]",
     caught: ["order"],
     seed: 1045599383673,
+  },
+  {
+    name: "a refusal that the replica was given as the link stops is forgotten",
+    file: "src/browser/object-link.ts",
+    from: "if (word?.ok === false && ",
+    to: "if (word?.ok === false && this.#inbox.some(({ item }) => item.t === \"refused\" && item.id === id) && ",
+    caught: ["told"],
+    seed: 927715283773,
   },
 ];
