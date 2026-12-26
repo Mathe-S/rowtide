@@ -30,7 +30,8 @@ pnpm verify:examples
 
 - `check` type-checks the TypeScript projects, one for each place the code runs
   in, and the import boundaries between the entries
-  ([the table](README.md#the-entries)). It also compiles
+  ([the table](README.md#the-entries)). Here the entries point to TypeScript, so there is
+  nothing to build first; the package points them to `dist/`. It also compiles
   [test/types/](test/types/kit.ts): what the kit's types let through and what they don't.
   And it fails when a code block in a guide differs from its file, or a link between the
   guides leads nowhere.

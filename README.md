@@ -1,88 +1,85 @@
 # Rowtide
 
-A sync engine for web applications on Cloudflare. Each device keeps a
-SQLite replica of the rows its person may see, reads from it without a
-request, writes to it at once and sends the write to a Durable Object,
-which is the authority. The server sends every replica the changes its
-role may hold.
+[![Rowtide: a sync engine that sends each role its own rows](https://raw.githubusercontent.com/Mathe-S/rowtide/main/.github/images/header.jpg)](https://rowtide.dev)
 
-**Beta.** The API, the wire protocol and the storage formats may change
-in any 0.x minor version. Read [the limitations](docs/limitations.md) first.
+[![npm](https://img.shields.io/npm/v/@rowtide/sync/next?label=npm&color=1f6feb)](https://www.npmjs.com/package/@rowtide/sync)
+[![CI](https://github.com/Mathe-S/rowtide/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mathe-S/rowtide/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-1f6feb)](LICENSE)
 
-## Before you install
+Live, multi-user and offline data for web applications on Cloudflare. Each browser keeps
+a SQLite replica of the rows its person may see, reads it without a request and writes to
+it at once. A Durable Object holds every row and has the last word.
 
-- **Cloudflare only.** The server half needs Durable Objects with SQLite
-  storage. There is no other backend and no adapter for one.
-- **The last write in server order wins.** A write is run again over the
-  server's order. There are no merge semantics, and no transaction spans
-  two objects.
-- **A write made offline may land days later.** A saved replica keeps
-  waiting writes through a closed browser and sends them on the next
-  visit. Your methods must be right when replayed late
-  ([writes](docs/writes.md#days-later)).
-- **One application in production, one maintainer.** The API is what that
-  application needed. The kit for Drizzle is newer.
-- **No history.** The repository starts from the extraction. Why a thing
-  is as it is lives in the [guides](#guides), not in the log.
+[**Try the demo**](https://demo.rowtide.dev) · [Quickstart](docs/quickstart.md) · [Guides](#guides) ·
+[npm](https://www.npmjs.com/package/@rowtide/sync) · [rowtide.dev](https://rowtide.dev)
 
-## Start
+[![One board on a laptop, up to date, and on a phone that is offline. The phone has a card more, and says that one change waits.](https://raw.githubusercontent.com/Mathe-S/rowtide/main/.github/images/demo.png)](https://demo.rowtide.dev)
 
-A new application, running on your machine, with a test of two people. It needs
-Node 22.12 or newer and no Cloudflare account:
+**In beta.** The API, the wire protocol and the storage formats may change in any 0.x
+minor version. Read [the limitations](docs/limitations.md) first.
+
+## Start with your coding agent
+
+The guides are written for agents and come inside the package, so yours reads the ones for
+the version it installed. Paste one of these.
+
+A new application:
+
+```text
+Make a shared shopping list with Rowtide: live between people, and usable offline.
+Run `npx @rowtide/sync@next init shopping`, then follow the AGENTS.md in that folder.
+```
+
+An application you have:
+
+```text
+Add Rowtide to this application, so that <what people share> is live and works offline.
+Install @rowtide/sync@next, then follow node_modules/@rowtide/sync/skills/rowtide/SKILL.md.
+```
+
+| Your agent gets | What it is for |
+|---|---|
+| [`SKILL.md`](skills/rowtide/SKILL.md) | What to write, the rules that are easy to break, and what to do when sync doesn't work |
+| [`AGENTS.md`](starter/AGENTS.md), in a new application | What each file is, and the commands that check it |
+| [`docs/`](#guides) and [`examples/`](examples/README.md) | Every guide, and applications to copy from |
+| [`@rowtide/sync/testing`](docs/testing.md) | The proof: two people in a real browser, one of them offline, and what each received |
+
+To put the guide among your agent's skills:
+
+```sh
+npx skills add https://github.com/Mathe-S/rowtide/tree/main/skills/rowtide
+```
+
+## Start by hand
+
+You need Node 22.12 or newer, and no Cloudflare account:
 
 ```sh
 npx @rowtide/sync@next init board
 cd board && npm install && npm run dev
 ```
 
-The [quickstart](docs/quickstart.md) says what is in it.
-
-**An application you have:**
-[add Rowtide to it](docs/existing-app.md), with your own sign-in and the rows you have.
-
-```sh
-npm install @rowtide/sync@next drizzle-orm
-```
-
-Drizzle and React are optional peers, for [the kit](#with-the-kit). SQLite comes with the
-package, in the version it is tested against (`@sqlite.org/sqlite-wasm@3.54.1-build1`).
-
-**With a coding agent:** the package has its guides in it, for the version you installed.
-Point your agent to `node_modules/@rowtide/sync/skills/rowtide/SKILL.md`: it is short, and
-says what to write, what goes wrong and how to prove that it works. An application made
-with `init` has an `AGENTS.md` that does so. To put the same guide among your agent's skills:
-
-```sh
-npx skills add https://github.com/Mathe-S/rowtide/tree/next/skills/rowtide
-```
+The [quickstart](docs/quickstart.md) says what is in it and how to change it. For an
+application you have, with its own sign-in and rows, follow [this guide](docs/existing-app.md).
 
 ## How it works
 
-- Reads come from SQLite in the browser (WASM, on the origin private file
-  system). Where the browser has `SharedWorker`, every tab shares one
-  replica and one socket per object; elsewhere only the tab that holds the
-  replicas reads them, and the others ask your server.
-- Writes are optimistic where the device holds what the method touches,
-  and are undone and run again over the server's changes.
-- Visibility is a rule per table: which rows and columns each role holds.
-  Nothing is sent by default.
-- Your application keeps authentication, authorization, its schema and its
-  methods. Rowtide trusts nothing a device says about who it is.
+![A write in three steps. The owner's browser shows it at once, the Durable Object runs it again and decides, and the member's browser gets only the rows and columns of its role.](https://raw.githubusercontent.com/Mathe-S/rowtide/main/.github/images/write.png)
 
-There are two ways to use it. [The kit](#with-the-kit) is for applications whose
-tables are [Drizzle](https://orm.drizzle.team) tables: you describe an object, and
-it brings the Durable Object, the Worker's routes, the browser's workers and the
-hooks. [The low-level entries](docs/low-level.md) are the engine under it,
-for an application that has these parts already or uses another library.
+- **Reads** are SQLite queries in the browser. All tabs share one replica and one socket per
+  object where the browser has `SharedWorker`.
+- **Writes** marked `instant` show at once. Offline they wait on the device, also through a
+  closed browser, for up to 7 days unless you set another limit.
+- **Visibility** is a rule per table: which rows and columns each role holds. Nothing is sent
+  by default.
+- **Your application** keeps its sign-in, its access checks, its schema and its methods.
+  Rowtide trusts nothing a device says about who it is.
 
-## With the kit
+## What you write
 
-The [notes example](examples/README.md) is a board that people write on together,
-offline too. It is four files, about 120 lines, beside its sign-in and the
-configuration of Vite and Wrangler.
-
-[notes.ts](examples/notes/notes.ts) says what a board is. The Durable Object and the
-browser both load it, and an instant write runs the same method in each:
+You describe an object once, with [Drizzle](https://orm.drizzle.team) tables. The Durable
+Object and the browser both load this file, and an instant write runs the same method in
+each. This is all of [notes.ts](examples/notes/notes.ts), a board that people write on together:
 
 <!-- excerpt: examples/notes/notes.ts -->
 ```ts
@@ -133,41 +130,7 @@ export const notes = defineObject({
 });
 ```
 
-[worker.ts](examples/notes/worker.ts) is the server. `verify` says whose token it
-is, and is yours to write
-([with your sign-in, or with a service's JWTs](docs/kit.md#tokens)):
-
-<!-- excerpt: examples/notes/worker.ts -->
-```ts
-import { Refusal } from "@rowtide/sync/drizzle";
-import { syncObject, syncWorker } from "@rowtide/sync/drizzle/cloudflare";
-import { login, verify, type SignInEnv } from "../sign-in/server";
-import { notes } from "./notes";
-
-type Env = SignInEnv & { NOTES: DurableObjectNamespace };
-
-export const NotesObject = syncObject(notes, {
-  verify,
-  // Only the server has this rule: the replica shows the note at once, and the refusal undoes it.
-  guard(_ctx, { args }) {
-    if (/\bspam\b/i.test(JSON.stringify(args))) throw new Refusal("invalid_args", "The board doesn't take that word.");
-  },
-});
-
-export default syncWorker<Env>({ notes: "NOTES" }, { verify, fetch: login });
-```
-
-[sync.ts](examples/notes/sync.ts) is the worker file for the browser:
-
-<!-- excerpt: examples/notes/sync.ts -->
-```ts
-import { serveSync } from "@rowtide/sync/drizzle/browser";
-
-serveSync({ notes: () => import("./notes").then((module) => module.notes) });
-```
-
-The page gets hooks that are typed from the methods. This is a shorter one than the
-example's [page.tsx](examples/notes/page.tsx):
+The page gets hooks that are typed from the methods:
 
 <!-- excerpt: examples/excerpts/browser/readme.tsx#readme-kit -->
 ```tsx
@@ -197,42 +160,50 @@ function Board() {
 const App = ({ person }: { person: string | null }) => <SyncProvider person={person}>{person && <Board />}</SyncProvider>;
 ```
 
-`useQuery` reads the replica, and asks the server when the replica can't answer.
-`useWrite` says how each write ended.
+Two short files are left: [worker.ts](examples/notes/worker.ts), the server with your sign-in
+and the rules that only it has, and [sync.ts](examples/notes/sync.ts), the browser's worker.
+[The kit's guide](docs/kit.md) explains each part.
 
-What the kit doesn't do: sign anyone in, decide what a role may do in a method,
-or hide the code of a method, which is in the browser too. The
-[quickstart](docs/quickstart.md) builds this application, and
-[the guide](docs/kit.md) explains each part, how to use one alone, and the
-[limits](docs/kit.md#limits).
+No Drizzle, or a Durable Object of your own? [The low-level entries](docs/low-level.md) are the
+engine under the kit. For Vue, Svelte or Solid there is [TanStack DB](docs/tanstack-db.md).
+
+## Is it for you?
+
+- **Cloudflare only.** The server half needs Durable Objects with SQLite storage.
+- **The last write in server order wins.** There are no merge semantics, and no transaction
+  spans two objects.
+- **A write made offline may land days later,** so your methods must be right when they run
+  late ([writes](docs/writes.md#days-later)).
+- **One maintainer,** and one application in production.
 
 ## Guides
 
 | Guide | What it covers |
 |---|---|
+| **Start** | |
 | [Quickstart](docs/quickstart.md) | A new application: what is in it, and how to change it |
 | [An application you have](docs/existing-app.md) | Your sign-in, your roles and the rows you have |
-| [Test your application](docs/testing.md) | Two people in a browser, really offline, and what each received |
-| [The kit](docs/kit.md) | Describing an object, its server, tokens and page, and each part alone |
 | [Setup](docs/setup.md) | React, Vite, Workers and browser storage |
-| [The low-level entries](docs/low-level.md) | The engine without the kit, for a host with its own object and workers |
-| [Architecture](docs/architecture.md) | The pieces, and the life of a read and a write |
-| [Schema and migrations](docs/schema-and-migrations.md) | Schema versions and changing a schema |
+| [Examples](examples/README.md) | Applications that run, to copy from |
+| **Build** | |
+| [The kit](docs/kit.md) | Describing an object, its server, tokens and page, and each part alone |
 | [Auth and visibility](docs/auth-and-visibility.md) | Tokens, roles, rules and what the host must check |
-| [Large objects](docs/scopes.md) | Scopes: a device holds the parts it uses |
 | [Writes](docs/writes.md) | Optimistic writes, replay, receipts and their limits |
+| [Schema and migrations](docs/schema-and-migrations.md) | Schema versions and changing a schema |
+| [Large objects](docs/scopes.md) | Scopes: a device holds the parts it uses |
 | [TanStack DB](docs/tanstack-db.md) | Live queries over a replica, and pages in Vue, Svelte or Solid |
+| [The low-level entries](docs/low-level.md) | The engine without the kit, for a host with its own object and workers |
+| **Check and run** | |
+| [Test your application](docs/testing.md) | Two people in a browser, really offline, and what each received |
 | [The inspector](docs/inspector.md) | A panel that shows what sync is doing |
 | [Recovery](docs/recovery.md) | What mends itself, and troubleshooting |
 | [Limitations](docs/limitations.md) | Limits, supported browsers, stability and upgrades |
-| [Threat model](docs/threat-model.md) | Who is trusted with what, what each can try, and what isn't stopped |
-| [Help review Rowtide](docs/review.md) | Where a fault would hurt most, and how to report one |
+| **Under it** | |
+| [Architecture](docs/architecture.md) | The pieces, and the life of a read and a write |
 | [Protocol](docs/protocol.md) | The messages and the files, and [why](docs/decisions/README.md) |
 | [Public names](docs/api.md) | Every name by entry, and which of them 1.0 keeps |
-| [Examples](examples/README.md) | Four applications that run from the tarball |
-
-[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) ·
-[Releasing](RELEASING.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
+| [Threat model](docs/threat-model.md) | Who is trusted with what, what each can try, and what isn't stopped |
+| [Help review Rowtide](docs/review.md) | Where a fault would hurt most, and how to report one |
 
 ## The entries
 
@@ -250,15 +221,12 @@ or hide the code of a method, which is in the browser too. The
 | `@rowtide/sync/inspector` | Core and browser, for their types | Browser |
 | `@rowtide/sync/testing` | Nothing | Node, in your tests |
 
-These eleven entries are the whole public API; the four under `drizzle` are the kit. Inside
-this repository they
-point to TypeScript, so a fresh install needs no build step; the published
-package points them to `dist/`. Cross-layer imports use a relative public
-entry such as `../core/index.js`, and private helpers stay inside their
-layer. The package uses NodeNext resolution so the same import works after
-emission.
+These are the whole public API. The four under `drizzle` are the kit.
 
 ## Working on Rowtide
 
-[CONTRIBUTING.md](CONTRIBUTING.md) has the set-up, the checks and what a change needs;
-[AGENTS.md](AGENTS.md) is the short form for coding agents.
+[AGENTS.md](AGENTS.md) is the short form for coding agents and people: where things are, and
+which checks a change needs. [CONTRIBUTING.md](CONTRIBUTING.md) has the rest.
+
+[Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Releasing](RELEASING.md) ·
+[Security](SECURITY.md) · [Apache-2.0](LICENSE)
