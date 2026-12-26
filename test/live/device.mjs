@@ -92,8 +92,12 @@ export class LiveDevice {
 
   async #heard(message) {
     if (message.t === "token?") {
-      const token = await this.client.signIn(this.user).catch(() => undefined);
-      return this.port.postMessage({ t: "token", id: message.id, token });
+      // As a tab answers: no token at all means signed out, a failed request doesn't.
+      const answer = await this.client.signIn(this.user).then(
+        (token) => ({ token }),
+        (error) => ({ token: null, error: error.message }),
+      );
+      return this.port.postMessage({ t: "token", id: message.id, ...answer });
     }
     if (message.t === "status") this.status = message.status;
     if (message.t === "answer") {

@@ -80,7 +80,14 @@ const fresh = async () => {
 };
 
 const started = await fresh();
-const left = (stats) => maxRows - (stats.written - started.written);
+/** What this run wrote and read. The object counts by UTC day, so a lower number is a new day's. */
+const spent = { written: 0, read: 0 };
+let last = started;
+const count = (stats) => {
+  for (const what of ["written", "read"]) spent[what] += stats[what] < last[what] ? stats[what] : stats[what] - last[what];
+  last = stats;
+};
+const left = (stats) => (count(stats), maxRows - spent.written);
 const result = { url: new URL(url).hostname.replace(/\..*/, ""), at: new Date().toISOString(), build: started.build };
 let failed = false;
 if (options.soak) {
@@ -110,9 +117,10 @@ if (options.soak) {
     result[name] = await probe.run({ client, object, say });
   }
 }
-const ended = await fresh();
-result.written = ended.written - started.written;
-result.read = ended.read - started.read;
+// A run of a day doesn't lose its numbers to a last question without an answer.
+if (options.out) writeFileSync(options.out, `${JSON.stringify({ ...result, ...spent }, null, 2)}\n`);
+count(await fresh());
+Object.assign(result, spent);
 say(`\nThe run wrote ${result.written} rows and read ${result.read}.`);
 if (options.out) writeFileSync(options.out, `${JSON.stringify(result, null, 2)}\n`);
 process.exit(failed ? 1 : 0);

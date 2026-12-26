@@ -38,6 +38,21 @@ pnpm dlx wrangler@4.160.0 secret put LIVE_KEY --config test/live/wrangler.jsonc
 Then set `ROWTIDE_LIVE_URL` and `ROWTIDE_LIVE_KEY` and run `pnpm live`.
 `wrangler delete` with the same `--config` removes it all.
 
+## Run a whole day
+
+Once a week before 1.0, with a deploy every hour:
+
+```sh
+mkdir -p test/live/runs
+caffeinate -is pnpm live --soak 1440 --deploy 60 --max-rows 400000 --out test/live/runs/day.json
+```
+
+`caffeinate` keeps a Mac awake, but only while its lid is open, and all day
+only on its charger. A deploy sends the code of this checkout, so leave the
+checkout alone until the run ends. A lost network doesn't fail the run
+unless it lasts an hour: `askedAgain` in the results counts the questions
+that had to be asked again.
+
 ## What it can cost
 
 Two caps hold, one on each side:
