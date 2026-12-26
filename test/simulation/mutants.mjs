@@ -1233,4 +1233,12 @@ export const MUTANTS = [
     caught: ["told"],
     seed: 927715283773,
   },
+  {
+    name: "a snapshot that a hub which died had asked for goes into the replica that the next one opened",
+    file: "src/browser/holder.ts",
+    from: "for (const [before, open] of this.#replicas) if (open === replica) this.#replicas.delete(before);",
+    to: "",
+    caught: ["shown"],
+    seed: 927715201982,
+  },
 ];

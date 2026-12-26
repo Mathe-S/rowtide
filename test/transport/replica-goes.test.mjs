@@ -180,6 +180,45 @@ describe("a holder that goes before it says that a snapshot in pages came", () =
   });
 });
 
+describe("a hub that dies while a snapshot is on its way", () => {
+  it("leaves no watched query behind the replica the next hub opened, whose rows the snapshot isn't told to have changed", async () => {
+    const real = new QueuedLocks();
+    const id = crypto.randomUUID();
+    void real.request(`${TAB_LOCK_PREFIX}${id}`, () => new Promise(() => undefined));
+    f.restart({ locks: real });
+    const holder = f.holder();
+    f.hold(f.tab(PERSON, { id }), holder);
+    const sync = tabSync(() => f.hub, f.ports, { locks: real });
+    const replica = sync.open({ ...boardSpec(), instant: runner.instant });
+    const answers = [];
+    replica.watch("cards.mine", {}, (answer) => answers.push(answer));
+    await until(() => expect(bodies(answers.at(-1))).toEqual(["house", "car"]));
+    let answer;
+    f.server.snapshotAnswers.push(new Promise((resolve) => (answer = resolve)));
+    const { fetches } = f.server;
+    f.server.openSockets(f.board)[0].connection.send({ t: "snapshot", path: f.board.snapshotPath, schema: f.board.label, n: f.syncs().at(-1).n });
+    await until(() => expect(f.server.fetches).toBe(fetches + 1));
+    // The tab that holds the replicas goes on, and the next hub's socket takes its time.
+    f.server.objects.delete(f.board.path);
+    for (const port of f.ports.splice(0)) port.close();
+    f.restart({ locks: real });
+    const next = crypto.randomUUID();
+    void real.request(`${TAB_LOCK_PREFIX}${next}`, () => new Promise(() => undefined));
+    f.hold(f.tab(PERSON, { id: next }), holder);
+    await until(() => expect(sync.state.status).toBe("ready"), 6_000);
+    await until(async () => expect(bodies(await replica.query("cards.mine", {}))).toEqual(["house", "car"]), 6_000);
+    f.board.commit({ remove: ["b"] });
+    answer(Response.json(f.board.snapshot(PERSON)));
+    await pause(50);
+    f.server.add(f.board);
+    await until(() => expect(replica.status).toEqual({ phase: "current", version: 2 }), 6_000);
+    await pause(300);
+    const last = answers.at(-1);
+    await sync.stop();
+    expect(bodies(last)).toEqual(["house"]);
+  });
+});
+
 describe("a hub that dies between a commit and its notice", () => {
   /** The shared worker dies once the replica has saved the next commit, before a tab hears of it. */
   async function scene(use) {
