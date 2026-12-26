@@ -78,6 +78,8 @@ export class SimDevice {
   #seen = 0;
   /** Writes that the hub asked the tab holding the replicas to save as sent, and since when, until it has. */
   #unsaid = new Map();
+  /** Those whose replica couldn't save that. */
+  #unsaved = new Set();
   /** Writes that a replica lists with who made them. */
   #called = new Set();
   /** Requests that fail before the network answers again. */
@@ -528,8 +530,10 @@ export class SimDevice {
     const marks = holder.markSent?.bind(holder);
     if (marks)
       holder.markSent = (args) => {
+        // They go out though the disk failed (docs/limitations.md).
+        for (const id of args.ids) this.#unsaved.add(id);
         marks(args);
-        for (const id of args.ids) this.#unsaid.delete(id);
+        for (const id of args.ids) for (const each of [this.#unsaid, this.#unsaved]) each.delete(id);
       };
     tab.generation = `${tab.id}-holder-${++this.#holds}`;
     let channel = null;
@@ -915,7 +919,7 @@ export class SimDevice {
                 const write = this.writes.get(id);
                 if (write) {
                   write.alone ||= !place.replica || place.replica.closed;
-                  write.unanswered ||= world.now - (this.#unsaid.get(id) ?? world.now) >= BUILDS.now.HOLDER_STALL_MS;
+                  write.unanswered ||= this.#unsaved.has(id) || world.now - (this.#unsaid.get(id) ?? world.now) >= BUILDS.now.HOLDER_STALL_MS;
                 }
                 const older = this.#olderThan(id);
                 if (older) this.problems.push(["order", `${id} goes out ahead of ${older.id}, which the replica had before it was made`]);
@@ -932,8 +936,8 @@ export class SimDevice {
 
   /**
    * The hub ends, and with it what it alone knew (docs/limitations.md): that a write went out while no tab had the
-   * replica open or the one that had didn't answer, or was refused while none had. A tab that hasn't heard yet that
-   * another took its write back sends it again.
+   * replica open, or the one that had didn't answer or its disk failed, or was refused while none had. A tab that
+   * hasn't heard yet that another took its write back sends it again.
    */
   #hubForgets() {
     for (const write of this.writes.values()) if (write.cancelled && !write.heard && this.tabs.includes(write.tab)) write.resent = true;
@@ -944,6 +948,7 @@ export class SimDevice {
       for (const write of this.writes.values()) if (write.object === object && (write.alone || write.unanswered) && !recorded.includes(write.id)) write.unmarked = true;
     }
     this.#unsaid.clear();
+    this.#unsaved.clear();
   }
 
   /** A write that waits in the replica of the same object, that this one may build on, and that the object hasn't been sent. */
