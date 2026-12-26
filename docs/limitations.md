@@ -76,8 +76,8 @@ Five gaps in what a person is told:
   the next one and refused there, may still run when the first copy arrives late
   and is allowed by then. The person was told that it didn't run.
 - A write that goes out while no tab can save that in the replica (one tab is
-  handing over to another, the tab that holds it has another schema version, or
-  it doesn't answer) isn't saved as sent. If the browser or its shared worker
+  handing over to another, the tab that holds it has another schema version, it
+  doesn't answer, or its disk fails) isn't saved as sent. If the browser or its shared worker
   ends before a tab has, and the write then can't be sent again, it is called
   `refused` or `expired` though it may have run. Not when the person's access
   ended: then the server is asked, though not where the Worker's own `allow`
