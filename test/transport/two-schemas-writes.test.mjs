@@ -508,6 +508,45 @@ describe("a write that waits as the versions change", () => {
     expect([f.muts().length, f.board.ran]).toEqual([1, []]);
   });
 
+  it("doesn't stay on top of later changes when the object answered it while its replica couldn't be opened", async () => {
+    // Code that only adds a migration takes the older build's writes as they are.
+    const holder = () => testHolder(f.sqlite3, f.disk, f.server, undefined, { ...runner, schemaVersion: OTHER_SCHEMA });
+    const older = await f.ready();
+    const back = f.drop();
+    await until(() => expect(older.status()?.phase).toBe("retrying"));
+    await older.write("cards.setBody", { id: "a", body: "mine" }, "w1");
+    f.hub.close();
+    f.disk.files.release();
+    f.restart();
+    // The next visit gets the newer build, and its hub learns of the write from the file.
+    const [first, second] = [f.tab(), f.tab()];
+    f.hold(first, holder());
+    first.open(nextSpec);
+    second.open(nextSpec);
+    await until(async () => expect(await second.waiting(nextSpec)).toMatchObject([{ id: "w1" }]));
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${first.id}`);
+    f.disk.files.release();
+    // It goes out with no replica open, and is answered before one can be.
+    f.board.schema = OTHER_SCHEMA;
+    f.board.holdMutations = true;
+    back();
+    await until(() => expect(f.board.held).toHaveLength(1), 3_000);
+    const next = holder();
+    const open = next.open.bind(next);
+    let failures = 0;
+    next.open = async (args) => {
+      if (failures++) return open(args);
+      setTimeout(() => f.board.release());
+      throw new Error("disk I/O error");
+    };
+    f.hold(second, next);
+    await until(() => expect(second.status(nextSpec)).toEqual({ phase: "current", version: 2 }), 5_000);
+    f.board.commit({ upsert: [["a", PERSON, "later", 0]] });
+    await until(async () => expect(await bodyIn(second)).toBe("later"));
+    await settled(second);
+    expect(f.board.ran).toEqual(["w1"]);
+  });
+
   it("goes out as the newer build made it before an older tab's link takes over", async () => {
     const { build, open, close } = tabsScene(f);
     f.board.schema = OTHER_SCHEMA;

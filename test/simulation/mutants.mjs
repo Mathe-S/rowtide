@@ -1241,4 +1241,12 @@ export const MUTANTS = [
     caught: ["shown"],
     seed: 927715201982,
   },
+  {
+    name: "a replica doesn't hear that the object answered a write of another version",
+    file: "src/browser/instant-writes.ts",
+    from: "return now ? { ...write, sent: now.sent, ...(now.answeredAt === undefined ? {} : { answeredAt: now.answeredAt }) } : write;",
+    to: "return write;",
+    caught: ["stuck"],
+    seed: 236690083129,
+  },
 ];
