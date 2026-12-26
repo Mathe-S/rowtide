@@ -1257,4 +1257,12 @@ export const MUTANTS = [
     caught: ["order"],
     seed: 1093334819566,
   },
+  {
+    name: "a snapshot for an earlier sync is taken for the end of what the object sends",
+    file: "src/browser/object-link.ts",
+    from: "if (message.t === \"snapshot\" && (message.n ?? this.#socketAsked) === this.#socketAsked) this.#quiet = true;",
+    to: "if (message.t === \"snapshot\") this.#quiet = true;",
+    caught: ["stuck"],
+    seed: 1093334706754,
+  },
 ];

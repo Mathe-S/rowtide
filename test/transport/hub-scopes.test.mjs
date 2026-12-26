@@ -95,6 +95,17 @@ describe("a part in use", () => {
     use(tab, wrong, MINE);
     await until(() => expect(asked().filter((args) => args === 7)).toHaveLength(2));
   });
+
+  it("is fetched on a socket that brought a snapshot for an earlier sync after the last one had gone out", async () => {
+    const tab = await using();
+    const { n } = f.syncs().at(-1);
+    f.server.openSockets(f.board)[0].connection.send({ t: "snapshot", path: f.board.snapshotPath, schema: f.board.label, n: n - 1 });
+    f.board.commit({ upsert: [["a", PERSON, "home", 0]] });
+    await f.current(tab);
+    use(tab, MINE);
+    await until(() => expect(held(tab)).toEqual([MINE]));
+    expect(f.board.sockets).toBe(1);
+  });
 });
 
 describe("a part no longer used", () => {

@@ -1603,7 +1603,8 @@ export class ObjectLink<Caller> {
         } else if (!this.#host.holder()) return this.#otherSchema(message.schema);
         else this.#otherNamed = message.schema;
         if (this.#unsure.length) void this.#askUnsure();
-        if (message.t === "snapshot") this.#quiet = true;
+        // One that answers an earlier `sync` says nothing of the last.
+        if (message.t === "snapshot" && (message.n ?? this.#socketAsked) === this.#socketAsked) this.#quiet = true;
         return this.#take(message, message.n ?? this.#socketAsked);
       case "checks":
         // After what is waiting for the replica: it is asked for once that leaves the replica whole.
