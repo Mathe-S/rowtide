@@ -46,6 +46,7 @@ function fakeSync(made) {
         },
         write: vi.fn(async () => ({ local: false, reason: "confirmed-only" })),
         query: async () => ({ local: false, reason: "not-ready" }),
+        noteWrite: vi.fn(),
         lateOutcomes: () => [],
         onLateOutcomes: () => () => undefined,
         close: () => (handle.closed = true),
@@ -431,6 +432,28 @@ describe("useWrite", () => {
     await show({ person: "guest1" });
     expect(await page.write("clear")).toEqual({ ok: false, error: { code: "unavailable" }, undone: false });
     expect(sent).toHaveLength(2);
+  });
+
+  it("tells the replica's side how one ended that it sent itself, and not of those the replica sent", async () => {
+    await show({ person: "owner1" });
+    const [handle] = engine.started[0].handles;
+    const noted = () => handle.noteWrite.mock.calls.splice(0);
+    const made = { method: "clear", args: null, madeAt: expect.any(Number) };
+    answer = () => ({ ok: true, value: 3, version: 1 });
+    await page.write("clear");
+    expect(noted()).toEqual([[made, { outcome: "confirmed" }]]);
+    answer = () => ({ error: { code: "forbidden", data: "Only the owner clears it." } });
+    await page.write("clear");
+    expect(noted()).toEqual([[made, { outcome: "refused", error: { code: "forbidden", data: "Only the owner clears it." } }]]);
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
+    await page.write("clear");
+    expect(noted()).toEqual([[made, { outcome: "unknown", error: MAYBE.error }]]);
+    handle.write.mockImplementation(async () => ({ local: false, reason: "lost" }));
+    await page.write("add", { id: "a", title: "x" });
+    expect(noted()).toEqual([[{ ...made, method: "add", args: { id: "a", title: "x" } }, { outcome: "refused", error: { code: "unavailable" } }]]);
+    handle.write.mockImplementation(async () => ({ local: true, value: null, settled: Promise.resolve({ outcome: "refused", error: { code: "conflict" } }) }));
+    await page.write("add", { id: "a", title: "x" });
+    expect(noted()).toEqual([]);
   });
 
   it("ends well when the answer was lost and the second try finds it", async () => {

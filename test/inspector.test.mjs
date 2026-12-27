@@ -16,6 +16,8 @@ const replicaOf = (key, more = {}) => ({
   status: { phase: "current", version: 12 },
   uses: [],
   changes: 3,
+  writes: { counts: {}, unconfirmed: [] },
+  late: [],
   queries: [
     { method: "cards.list", args: { words: SECRET }, runs: 4, changes: 9, ms: 1.234, tables: ["cards"], reason: null },
     { method: "notes.list", args: null, runs: 1, changes: 9, ms: 40, tables: [], reason: "unruled" },
@@ -37,6 +39,9 @@ const replicaOf = (key, more = {}) => ({
   rows: async (table) => (asked.push(`rows ${table}`), table === "tags" ? { reason: "history" } : { whole: true, key: ["id"], columns: ["id", "body"], rows: Array.from({ length: 60 }, (_, at) => [at, at ? SECRET : null]), remove: [] }),
   ...more,
 });
+
+/** A write that ended `ago` seconds ago, a second after it was made. */
+const ended = (id, ago, ending, more = {}) => ({ id, method: "cards.edit", args: { body: SECRET }, madeAt: Date.now() - (ago + 1) * 1_000, endedAt: Date.now() - ago * 1_000, ending, undone: true, ...more });
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -60,6 +65,10 @@ const root = () => document.querySelector("rowtide-inspector").shadowRoot;
 const text = () => root().querySelector(".panel").textContent;
 const view = (name) => root().querySelector(`[data-view="${name}"]`);
 const press = (key, on = root().activeElement) => on.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, composed: true, cancelable: true }));
+/** The cells of each row, table by table, under the heading above it. */
+const tables = () => Object.fromEntries([...root().querySelectorAll("table")].map((table) => [table.previousElementSibling.textContent, [...table.querySelectorAll("tbody tr")].map((row) => [...row.children].map((cell) => cell.textContent))]));
+const HERE = "Didn't go through, since this page loaded";
+const BEFORE = "Didn't go through, from earlier visits and closed tabs";
 const showContents = () => root().querySelector('input[type="checkbox"]').click();
 
 describe("the inspector", () => {
@@ -111,6 +120,95 @@ describe("the inspector", () => {
       ["cards.list", "the replica", "cards", "4", "9", "1.2 ms"],
       ["notes.list", "the server: it reads a table this role isn't sent", "none", "1", "9", "40 ms"],
     ]);
+  });
+
+  it("lists the writes of this tab that didn't go through, with how each ended", async () => {
+    const forbidden = { error: { code: "forbidden", data: SECRET } };
+    tab.replicas = [
+      replicaOf("board/one", {
+        writes: {
+          counts: { confirmed: 1200, refused: 3, "refused-here": 1, expired: 1, unknown: 1, cancelled: 1 },
+          unconfirmed: [
+            ended("a", 1, "refused", forbidden),
+            ended("b", 2, "refused-here", { ...forbidden, undone: null }),
+            ended("c", 3, "expired"),
+            ended("d", 4, "unknown", { undone: false }),
+            ended("e", 5, "cancelled", { error: { code: "cancelled" } }),
+            ended("f", 6, "refused", { error: { code: "unavailable" }, undone: null }),
+            ended("g", 7, "refused", { error: { code: "conflict" }, args: null }),
+          ],
+        },
+      }),
+    ];
+    openInspector(sync);
+    await wait();
+    // The one taken back isn't a failure.
+    expect(view("writes").textContent).toBe("Writes (1), 6 failed");
+    expect(text()).toContain("This tab's writes1,200 went through, 4 refused, 1 too old to send, 1 unknown, 1 taken back");
+    view("writes").click();
+    await wait();
+    expect(Object.keys(tables())).toEqual(["Waiting for the server", HERE]);
+    expect(tables()[HERE]).toEqual([
+      ["cards.edit", "2 s ago", "1 s ago", "refused by the server forbidden", "yes"],
+      ["cards.edit", "3 s ago", "2 s ago", "refused on this device forbidden", "it never showed"],
+      ["cards.edit", "4 s ago", "3 s ago", "too old to send", "yes"],
+      ["cards.edit", "5 s ago", "4 s ago", "unknown whether it ran", "no"],
+      ["cards.edit", "6 s ago", "5 s ago", "taken back by the person cancelled", "yes"],
+      ["cards.edit", "7 s ago", "6 s ago", "not run: the server wasn't available unavailable", "it never showed"],
+      ["cards.edit", "8 s ago", "7 s ago", "refused by the server conflict", "yes"],
+    ]);
+    expect(root().innerHTML).not.toContain(SECRET);
+    expect(text()).toContain("Switch on Show contents");
+
+    showContents();
+    await wait();
+    const said = tables()[HERE].map((cells) => cells.slice(5));
+    expect(said[0]).toEqual([SECRET, JSON.stringify({ body: SECRET })]);
+    expect(said[2]).toEqual(["nothing", JSON.stringify({ body: SECRET })]);
+    showContents();
+    expect(root().innerHTML).not.toContain(SECRET);
+  });
+
+  it("lists those of earlier visits apart, newest first, and none that this tab heard of itself", async () => {
+    const late = (id, ago, outcome, more) => {
+      const { args: _, ending: __, undone: ___, ...write } = ended(id, ago, outcome, more);
+      return { ...write, outcome };
+    };
+    tab.replicas = [
+      replicaOf("board/one", {
+        waiting: async () => [],
+        writes: { counts: { refused: 1 }, unconfirmed: [ended("own", 5, "refused", { error: { code: "forbidden" } })] },
+        late: [late("old", 7_200, "expired"), late("own", 5, "refused", { error: { code: "forbidden" } }), late("new", 60, "refused", { error: { code: "invalid_args", data: SECRET } })],
+      }),
+    ];
+    openInspector(sync, { contents: true });
+    view("writes").click();
+    await wait();
+    expect(view("writes").textContent).toBe("Writes (0), 3 failed");
+    expect(text()).toContain("No write waits for the server.");
+    expect(tables()[HERE]).toHaveLength(1);
+    expect(tables()[BEFORE]).toEqual([
+      ["cards.edit", "1 min ago", "1 min ago", "refused by the server invalid_args", "yes", SECRET, "not kept"],
+      ["cards.edit", "2 h ago", "2 h ago", "too old to send", "yes", "nothing", "not kept"],
+    ]);
+    showContents();
+    expect(root().innerHTML).not.toContain(SECRET);
+  });
+
+  it("says when there are more than it lists, and when there are none", async () => {
+    openInspector(sync);
+    view("writes").click();
+    await wait();
+    expect(view("writes").textContent).toBe("Writes (1)");
+    expect(text()).toContain("None of this tab's. Another open tab's show in that tab.");
+    expect(text()).not.toContain(BEFORE);
+    const many = (length) => Array.from({ length }, (_, at) => ended(`w${at}`, at, "refused", { error: { code: "forbidden" } }));
+    tab.replicas = [replicaOf("board/one", { writes: { counts: { confirmed: 9, refused: 73 }, unconfirmed: many(50) }, late: many(60).map(({ ending, id, ...write }) => ({ ...write, id: `late ${id}`, outcome: ending })) })];
+    await wait(1_000);
+    expect(view("writes").textContent).toBe("Writes (1), 133 failed");
+    expect([tables()[HERE].length, tables()[BEFORE].length]).toEqual([50, 50]);
+    expect(text()).toContain("The newest 50 of 73.");
+    expect(text()).toContain("The newest 50 of 60.");
   });
 
   it("goes between its tabs by the arrows, Home and End, and leaves by Escape, back to where it was opened", async () => {

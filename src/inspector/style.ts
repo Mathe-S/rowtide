@@ -65,7 +65,7 @@ select { max-width: 60vw; min-height: 28px; padding: 0 6px; border: 1px solid va
   header code, header select { flex: 1 1 9rem; }
 }
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 16px 32px; }
-.facts h3 { margin: 0 0 4px; font-size: 13px; font-weight: 650; }
+h3 { margin: 0 0 4px; font-size: 13px; font-weight: 650; }
 dl > div { display: flex; justify-content: space-between; gap: 16px; padding: 2px 0; }
 dt { color: var(--quiet); }
 dd { text-align: right; overflow-wrap: anywhere; }
@@ -75,9 +75,19 @@ th { color: var(--quiet); font-weight: 500; white-space: nowrap; }
 td.number, th.number { text-align: right; }
 td { overflow-wrap: anywhere; }
 .rows td, .rows th { max-width: 22rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The lists of writes, one under the other: their columns line up, and on a narrow page they scroll sideways before a word breaks. */
+.writes th:nth-child(-n + 3) { width: 7rem; }
+.writes th:nth-child(4) { width: 17rem; }
+.writes th:nth-child(5) { width: 9rem; }
+.writes td:nth-child(-n + 3), .writes td code:not(.long) { white-space: nowrap; }
+.long { display: block; min-width: 13rem; }
+@media (max-width: 40rem) { .writes td, .writes th { padding-right: 10px; } }
 code { font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .quiet { color: var(--quiet); }
 .table { padding: 2px 6px; margin-left: -6px; text-align: left; }
 .table[aria-expanded="true"] { background: var(--raised); font-weight: 600; }
 .under { margin: 16px 0 6px; }
+.part { margin: 20px 0 6px; }
+.part:first-child { margin-top: 0; }
+.part + .quiet { margin: 0; }
 `;
