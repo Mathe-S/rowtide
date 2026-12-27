@@ -74,7 +74,8 @@ export type RuleInput<Sql, Condition, Table> = {
   readonly roles: { readonly [role: string]: RoleInput<Sql, Condition> | undefined };
   /** `column` is the schema library's column object, compared by identity with the table's own. */
   readonly scope: { column: unknown; is: ScopeOf } | null;
-  readonly dependsOn: readonly (Table | OwnDependency<Table> | OnDependency<Table>)[];
+  /** Null when the application says nothing of it. */
+  readonly dependsOn: readonly (Table | OwnDependency<Table> | OnDependency<Table>)[] | null;
   readonly history: Condition | null;
 };
 
@@ -113,6 +114,8 @@ export type TableRule<Sql, Condition, Table, Part = never> = {
   readonly scope: { readonly column: string; readonly is: ScopeOf } | null;
   /** SQL names of the tables whose writes can change which rows are visible. */
   readonly dependsOn: readonly string[];
+  /** Whether the application wrote `dependsOn`, if only to say that there is none. */
+  readonly named?: boolean;
   /** Those of `dependsOn` marked `own()`. */
   readonly ownDependsOn: ReadonlySet<string>;
   /** Those marked `on()`, each with the SQL names of this table's columns that hold the ID of a row it depends on. */
@@ -142,7 +145,7 @@ function compileRule<Sql, Condition, Table>(
   if (name.startsWith("_")) throw new Error(`Platform table ${name} can't have a visibility rule`);
   const primaryKey = reader.primaryKey(rule.table);
   const columns = reader.columns(rule.table);
-  const dependencies = rule.dependsOn.map((dependency) => {
+  const dependencies = (rule.dependsOn ?? []).map((dependency) => {
     let column: string | null = null;
     let table: Table | OwnDependency<Table>;
     if (!reader.isTable(dependency) && dependency.kind === "on") {
@@ -198,7 +201,7 @@ function compileRule<Sql, Condition, Table>(
       throw new Error(`The rule for ${key} depends on ${table} both by on() and another way`);
     onDependsOn.set(table, [...(onDependsOn.get(table) ?? []), column]);
   }
-  return { name, table: rule.table, key: primaryKey, roles, scope, dependsOn, ownDependsOn, onDependsOn, history: rule.history };
+  return { name, table: rule.table, key: primaryKey, roles, scope, dependsOn, named: rule.dependsOn !== null, ownDependsOn, onDependsOn, history: rule.history };
 }
 
 const SCOPE_NAME = /^[A-Za-z]\w{0,49}$/;

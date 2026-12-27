@@ -17,20 +17,20 @@ const known = new WeakMap<object, unknown>();
  * The SQL is what a condition builds for a made-up caller of each role. A
  * table that it reads only for some callers, by a choice made in
  * JavaScript, isn't seen here and has to be named. `unread` hears, once, of a
- * condition that can't be built for that caller though its rule names nothing.
+ * condition that can't be built for that caller though its rule has no `dependsOn`.
  */
 export function withDependencies<S extends Schema>(db: Db<S>, rules: SyncRules<S>, tables: readonly string[], unread?: (error: Error) => void): SyncRules<S> {
   const before = known.get(rules) as SyncRules<S> | undefined;
   if (before) return before;
   const names = new Map(tables.map((table) => [table.toLowerCase(), table]));
-  const readBy = (rule: { name: string; dependsOn: readonly string[] }, whose: string, build: () => SQL | undefined): string[] => {
+  const readBy = (rule: { name: string; named?: boolean }, whose: string, build: () => SQL | undefined): string[] => {
     try {
       const condition = build();
       return condition ? [...tablesIn(dialect.sqlToQuery(condition).sql).read].flatMap((name) => names.get(name) ?? []) : [];
     } catch (cause) {
       // It reads the object while it is built, or can't do without a real caller.
-      if (!rule.dependsOn.length)
-        unread?.(new Error(`The rule of ${rule.name} ${whose} can't be built for a made-up caller, so what it reads isn't known, nor would a change to it be noticed. Let it take any text for an ID, or name the tables it reads in \`dependsOn\``, { cause }));
+      if (!rule.named)
+        unread?.(new Error(`The rule of ${rule.name} ${whose} can't be built for a made-up caller, so what it reads isn't known, nor would a change to it be noticed. Let it take any text for an ID, or name the tables it reads in \`dependsOn\`, \`[]\` for none`, { cause }));
       return [];
     }
   };

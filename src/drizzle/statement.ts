@@ -10,7 +10,9 @@
  */
 export type StatementTables = { read: ReadonlySet<string>; written: ReadonlySet<string>; qualified: boolean; several: boolean };
 
-const TOKEN = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|[\p{L}_][\p{L}\p{N}_$]*|[(),.;]/gu;
+/** Quoted names and texts, comments, bare names (to SQLite, all that isn't ASCII belongs to one), and the signs that matter here. */
+const TOKEN = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|[A-Za-z_\u{80}-\u{10FFFF}][\w$\u{80}-\u{10FFFF}]*|[(),.;]/gu;
+const BARE = /^[A-Za-z_\u{80}-\u{10FFFF}]/u;
 /** Words after which a FROM's list of tables is over. Not `window`, which may also be a table's or a column's name. */
 const ENDS_LIST = new Set(["select", "where", "group", "order", "having", "limit", "union", "intersect", "except", "set", "returning", "values"]);
 const VERBS = new Set(["select", "values", "insert", "replace", "update", "delete"]);
@@ -47,14 +49,16 @@ export function tablesIn(statement: string): StatementTables {
     } else if (token === ".") {
       // `main.card`: the name was the schema's.
       if (last === "a table") at.next = qualified = true;
-    } else if (/^["`['\p{L}_]/u.test(token)) {
-      const word = /^[\p{L}_]/u.test(token) ? before : null;
+    } else if (BARE.test(token) || /^["`[']/.test(token)) {
+      const word = BARE.test(token) ? before : null;
       if (word && !outer.length && !verb && VERBS.has(word)) {
         verb = word;
         target = word !== "select" && word !== "values";
       }
+      if (word === "not" && last === "is") before = "is not";
+      if (word === "distinct" && (last === "is" || last === "is not")) before = "is distinct";
       // `IS DISTINCT FROM` compares two values.
-      if (word === "from" && last === "distinct") continue;
+      if (word === "from" && last === "is distinct") continue;
       if (word === "from" || word === "join") at = { next: true, list: true };
       else if (word === "into" || word === "in" || (word === "update" && last !== "do")) at.next = true;
       else if (word && ENDS_LIST.has(word)) at = { next: false, list: false };

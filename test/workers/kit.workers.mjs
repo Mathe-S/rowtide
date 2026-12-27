@@ -249,9 +249,10 @@ describe("the rule check", () => {
   });
 
   it("reports a rule that only a real caller can build, unless it names what it reads", async () => {
-    const rule = (more) => ({ items, audit }) => visibility(items, { roles: { owner: { rows: (caller) => eq(items.title, caller.identity.split(":")[1].toLowerCase()) } }, ...(more && { dependsOn: [audit] }) });
-    expect(await started(rule(false))).toEqual([["definition", expect.stringContaining("The rule of items for owner can't be built for a made-up caller, so what it reads isn't known")]]);
-    expect(await started(rule(true))).toEqual([]);
+    const rule = (more) => ({ items, audit }) => visibility(items, { roles: { owner: { rows: (caller) => eq(items.title, caller.identity.split(":")[1].toLowerCase()) } }, ...(more && { dependsOn: more(audit) }) });
+    expect(await started(rule(null))).toEqual([["definition", expect.stringContaining("The rule of items for owner can't be built for a made-up caller, so what it reads isn't known")]]);
+    expect(await started(rule((audit) => [audit]))).toEqual([]);
+    expect(await started(rule(() => []))).toEqual([]);
   });
 
   it("stops a developer's machine and only reports elsewhere", async () => {

@@ -39,11 +39,14 @@ export type AskedStatements = Map<string, Set<string>>;
 const dialect = new SQLiteSyncDialect();
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
+/** A statement's own `WITH`: spaces and comments may stand before and after each word. */
+const WITH = /^(?:\s|--[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*with(?![\w$\u{80}-\u{10FFFF}])(?:\s|--[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*(recursive(?![\w$\u{80}-\u{10FFFF}]))?/iu;
+
 /** The statement with these in front of its own `WITH`, if it has one. */
 function fronted(statement: string, parts: readonly string[]): string {
   if (!parts.length) return statement;
-  const [head = "", recursive = ""] = /^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*with\s+(recursive\s+)?/i.exec(statement) ?? [];
-  return `WITH ${recursive}${parts.join(", ")}${head ? `, ${statement.slice(head.length)}` : ` ${statement}`}`;
+  const [head = "", recursive] = WITH.exec(statement) ?? [];
+  return `WITH ${recursive ? "RECURSIVE " : ""}${parts.join(", ")}${head ? "," : ""} ${statement.slice(head.length)}`;
 }
 
 export function visibleStatements<S extends Schema>(source: SyncSource<SQL, Db<S>>, tables: readonly string[], caller: SyncCaller | null, method: string, asked: AskedStatements): RewriteStatement {
@@ -75,7 +78,7 @@ export function visibleStatements<S extends Schema>(source: SyncSource<SQL, Db<S
   };
   const askSqlite = (statement: string, bindings: readonly unknown[], read: ReadonlySet<string>, narrowed: readonly string[]) => {
     const { sql } = source;
-    const roots = new Map<number, string>();
+    const roots = new Map([[1, "sqlite_master"]]);
     for (const { type, name, table, root } of sql.exec<{ type: string; name: string; table: string; root: number }>("SELECT type, name, tbl_name AS \"table\", rootpage AS root FROM sqlite_master")) {
       if (root) roots.set(root, table.toLowerCase());
       if ((type === "table" || type === "view") && read.has(name.toLowerCase()) && !names.has(name.toLowerCase()))
@@ -83,8 +86,9 @@ export function visibleStatements<S extends Schema>(source: SyncSource<SQL, Db<S
     }
     const whole = new Set([...read].filter((name) => names.has(name) && !narrowed.includes(names.get(name)!)));
     const empty = narrowed.map((table) => {
-      const columns = sql.exec<{ name: string }>("SELECT name FROM pragma_table_xinfo(?) WHERE hidden <> 1", table).toArray();
-      return `${quote(table)} AS (SELECT ${columns.map(({ name }) => `value AS ${quote(name)}`).join(", ")} FROM json_each('[]'))`;
+      const columns = sql.exec<{ name: string; type: string }>("SELECT name, type FROM pragma_table_xinfo(?) WHERE hidden <> 1", table).toArray();
+      // Of the same types, as SQLite may plan a comparison by them.
+      return `${quote(table)} AS (SELECT ${columns.map(({ name, type }) => `${type ? `CAST(value AS ${quote(type)})` : "value"} AS ${quote(name)}`).join(", ")} FROM json_each('[]'))`;
     });
     for (const { opcode, p2, p3 } of sql.exec<{ opcode: string; p2: number; p3: number }>(`EXPLAIN ${fronted(statement, empty)}`, ...bindings)) {
       if (!/^(?:OpenRead|OpenWrite|ReopenIdx)$/.test(opcode)) continue;

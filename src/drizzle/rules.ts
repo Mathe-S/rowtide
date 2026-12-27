@@ -52,16 +52,16 @@ export type Rule<S extends Schema, T extends SQLiteTable = SQLiteTable> = {
   readonly table: T;
   readonly roles: { readonly [role: string]: RoleRule<S, T> | undefined };
   readonly scope: { column: unknown; is: ScopeOf } | null;
-  readonly dependsOn: readonly (SQLiteTable | OwnDependency<SQLiteTable> | OnDependency<SQLiteTable>)[];
+  readonly dependsOn: readonly (SQLiteTable | OwnDependency<SQLiteTable> | OnDependency<SQLiteTable>)[] | null;
   readonly history: RowCondition<S> | null;
 };
 
 /** One table's rule. `dependsOn` names the tables whose writes can change which of this table's rows a caller sees. */
 export function visibility<S extends Schema, T extends SQLiteTable>(
   table: T,
-  rule: { roles: Rule<S, T>["roles"]; scope?: { column: unknown; is: ScopeOf }; dependsOn?: Rule<S, T>["dependsOn"]; history?: RowCondition<S> | null },
+  rule: { roles: Rule<S, T>["roles"]; scope?: { column: unknown; is: ScopeOf }; dependsOn?: NonNullable<Rule<S, T>["dependsOn"]>; history?: RowCondition<S> | null },
 ): Rule<S, T> {
-  return { kind: "rule", table, roles: rule.roles, scope: rule.scope ?? null, dependsOn: rule.dependsOn ?? [], history: rule.history ?? null };
+  return { kind: "rule", table, roles: rule.roles, scope: rule.scope ?? null, dependsOn: rule.dependsOn ?? null, history: rule.history ?? null };
 }
 
 /** The rows of a table in one part of an object, for the part's arguments. */

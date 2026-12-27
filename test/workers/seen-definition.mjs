@@ -71,7 +71,8 @@ CREATE TABLE log (id TEXT PRIMARY KEY NOT NULL)`,
     ladder: query(({ db }) => db.all(sql`WITH RECURSIVE step(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM step WHERE n < 3) SELECT n, (SELECT count(*) FROM pages) AS seen, (SELECT count(*) FROM Grants) AS granted FROM step`)),
     related: query(({ db }) => db.query.pages.findMany({ columns: { id: true, title: true }, where: eq(pages.kind, "plain"), orderBy: asc(pages.id) }).sync()),
     // Any statement, as a method may write it by hand.
-    raw: query({ args: { text: text(300) }, run: ({ db }, given) => db.all(sql.raw(given.text)) }),
+    kinds: query(({ db }) => db.selectDistinct({ one: sql`1` }).from(grants).all()),
+    raw: query({ args: { text: text(20_000) }, run: ({ db }, given) => db.all(sql.raw(given.text)) }),
     // Only the server answers these.
     everyPage: query({ server: true, only: ["lead", "member"], run: ({ db }) => db.select({ n: count() }).from(pages).get().n }),
     logged: query({ server: true, only: "lead", run: ({ db }) => db.select().from(log).all() }),

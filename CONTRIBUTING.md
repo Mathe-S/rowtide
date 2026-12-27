@@ -125,6 +125,8 @@ mutant's seed, the command finds the new one and says which.
 `pnpm test:workers` puts simulated runs to a real Durable Object, asleep and
 awake, and compares every message (`TRACES=1000` for more than 100). That is
 what shows the simulated server to be a true one.
+It also asks the kit's object 300 random queries for each role, and compares
+each answer with that person's own replica (`QUERIES=5000`, and `SEED=1000` for others).
 
 ## Benchmarks
 

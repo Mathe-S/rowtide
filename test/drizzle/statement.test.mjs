@@ -39,6 +39,12 @@ describe("tablesIn", () => {
     ["select sum(a) over w from card window w as (partition by b order by c), v as (order by a)", "card v", ""],
     ['select 1 from "card" where "a" is distinct from "card"."b" and "c" is not distinct from role', "card", ""],
     ['select "distinct" from "card"', "card", ""],
+    ["select distinct * from card", "card", ""],
+    ["select distinct ? from card", "card", ""],
+    ["select distinct 1 from card where a is not distinct from role", "card", ""],
+    // A bare name is all that SQLite takes for one.
+    ["select * from p🙂, card$2, _role", "p🙂 card$2 _role", ""],
+    ["select 1 from card\u00a0x, role", "card\u00a0x role", ""],
   ])("%s", (statement, read, written) => {
     const found = tablesIn(statement);
     const words = (text) => new Set(text.split(" ").filter(Boolean));
@@ -49,7 +55,7 @@ describe("tablesIn", () => {
 
 it("says whether a text holds several statements", () => {
   for (const one of ["select 1", "select 1;", "select ';' from card; -- and; no more\n ;"]) expect([one, tablesIn(one).several]).toEqual([one, false]);
-  for (const more of ["select 1; select 2", "; select 1", "select 1 /* ; */ ; /* ; */ delete from card"]) expect([more, tablesIn(more).several]).toEqual([more, true]);
+  for (const more of ["select 1; select 2", "; select 1", "select 1 /* ; */ ; /* ; */ delete from card", "select 1; (select 2)"]) expect([more, tablesIn(more).several]).toEqual([more, true]);
 });
 
 describe("trackedStorage", () => {

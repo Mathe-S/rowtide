@@ -158,7 +158,8 @@ and, for the whole table:
   of a condition, a mask or a scope reads (`withDependencies`), so name one only to
   say more of it, or when a condition reads it for some people and not for others.
   To find them it builds each condition for a made-up caller. One that fails on any
-  text for an ID is reported, with the phase `definition`, unless the rule names a table.
+  text for an ID is reported, with the phase `definition`, unless the rule has a
+  `dependsOn`, if only `[]`.
   A host with an object of its own names them all. Wrap one in `own()` when its
   writes change visibility only for the people its written rows belong to; that
   table needs a rule with a `scope`.

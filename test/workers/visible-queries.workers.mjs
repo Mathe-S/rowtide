@@ -1,12 +1,15 @@
 import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, inject, it, vi } from "vitest";
 import { syncReplicaSchema } from "@rowtide/sync/core";
 import { deviceRunner, schemaVersionOf } from "../../src/drizzle/index.ts";
+import { anyQuery } from "./any-query.mjs";
 import { seen } from "./seen-definition.mjs";
 import { call, drain, objectOf, openSocket, tokenFor, value, versionOf } from "./support.mjs";
 
 /** A query says the same wherever it is answered: over a person's replica, or by the server from every row. */
 
+/** How many random statements for each role, and from which seed: `QUERIES=5000 SEED=1000 pnpm test:workers visible` for others. */
+const random = inject("queries");
 const LEAD = "lead1";
 const MEMBER = "member1";
 const GUEST = "guest1";
@@ -27,8 +30,8 @@ async function filled() {
   return name;
 }
 
-/** What the person's own replica answers: their snapshot's rows, in tables of the same migrations. */
-async function overReplica(name, user, methods) {
+/** Runs `use` over a replica of the person's own: their snapshot's rows, in tables of the same migrations. */
+async function inReplica(name, user, use) {
   const { body } = await objectOf(name, "seen").snapshot(await tokenFor(user), name);
   const { tables } = JSON.parse(body);
   return runInDurableObject(objectOf(fresh(), "seen"), (_object, { storage }) => {
@@ -39,11 +42,17 @@ async function overReplica(name, user, methods) {
         const given = { ...Object.fromEntries(columns.map((column, at) => [column, row[at]])), ...more };
         storage.sql.exec(`INSERT INTO ${table} (${Object.keys(given).join(", ")}) VALUES (${Object.keys(given).map(() => "?").join(", ")})`, ...Object.values(given));
       }
+    return use(storage);
+  });
+}
+
+/** What these methods answer there. */
+const overReplica = (name, user, methods) =>
+  inReplica(name, user, (storage) => {
     const runner = deviceRunner(seen);
     const input = { objectName: name, role: /^[a-z]+/.exec(user)[0], caller: { userId: user, identity: user, exp: 9e9 }, scopes: new Set() };
     return methods.map(([method, args]) => runner.run(storage, { ...input, method, args: args ?? null }));
   });
-}
 
 const QUERIES = [["pages"], ["page", { id: "a" }], ["page", { id: "b" }], ["page", { id: "c" }], ["joined"], ["counted"], ["ladder"], ["related"]];
 
@@ -123,6 +132,8 @@ describe("a query on the server", () => {
       "/* first */ WITH x AS (SELECT * FROM pages) SELECT id FROM x",
       "-- first\nWITH RECURSIVE x AS (SELECT id FROM pages) SELECT id FROM x",
       "SELECT id FROM pages;",
+      "SELECT DISTINCT * FROM pages",
+      "SELECT DISTINCT id, 1 FROM pages",
       "SELECT p.id FROM folders window, pages p",
       "SELECT p.id FROM (SELECT 1 AS window) a JOIN (SELECT 1 AS window) b ON a.window = b.window, pages p",
       "SELECT id FROM pages WHERE id IS DISTINCT FROM pages.folder_id",
@@ -135,10 +146,34 @@ describe("a query on the server", () => {
       expect([text, await ids(text)]).toEqual([text, "reads a table named with its schema"]);
     expect(await ids("SELECT id FROM all_pages")).toBe("reads all_pages");
     expect(await ids("SELECT title AS id FROM found")).toBe("reads found");
+    expect(await ids("SELECT DISTINCT * FROM found")).toBe("reads found");
+    expect(await ids("SELECT name AS id FROM sqlite_master")).toBe("reads sqlite_master in a way that `visibility` can't be applied to");
+    // Of `grants`, a member sees nothing.
+    expect([value(await ask(name, MEMBER, "kinds")), value(await ask(name, LEAD, "kinds"))]).toEqual([[], [{ one: 1 }]]);
     expect(await ids("SELECT id FROM log")).toBe("reads log");
     expect(await ids("WITH pages AS (SELECT 'z' AS id) SELECT id FROM pages")).toBe("duplicate WITH");
     said.mockRestore();
   });
+
+  // Written at random (any-query.mjs), as nobody thinks of every way to name a table.
+  it.each([LEAD, MEMBER, GUEST])("answers any statement of %s as their replica does", async (user) => {
+    const name = await filled();
+    const texts = Array.from({ length: random.count }, (_, at) => anyQuery(random.seed + at));
+    // In any order: the statements say none.
+    const settled = (rows) => rows.map((row) => JSON.stringify(row)).sort();
+    const there = await inReplica(name, user, (storage) => texts.map((text) => settled(storage.sql.exec(text).toArray())));
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const wrong = [];
+    for (const [at, text] of texts.entries()) {
+      const answer = await ask(name, user, "raw", { text });
+      const here = answer.ok ? settled(answer.value) : said.mock.lastCall[0];
+      if (JSON.stringify(here) !== JSON.stringify(there[at])) wrong.push({ text, here, there: there[at] });
+    }
+    said.mockRestore();
+    expect(wrong.slice(0, 3)).toEqual([]);
+    // Enough of them have rows to tell anything.
+    expect(there.filter((rows) => rows.length).length).toBeGreaterThan(texts.length / 4);
+  }, 120_000);
 
   it("answers one statement that reads, and nothing it was not asked to look at", async () => {
     const name = await filled();
@@ -153,9 +188,7 @@ describe("a query on the server", () => {
         ["WITH x AS (SELECT id FROM pages) INSERT INTO scratch SELECT id FROM x RETURNING id", "raw is a query, but it writes scratch: make it a mutation"],
         // SQLite lowers only the letters of ASCII.
         ['SELECT id FROM "Årsplan"', "raw reads Årsplan, which isn't in the definition's schema"],
-        // A name that the text's reader takes for another: SQLite says what it opens.
-        ["SELECT id FROM p🙂", "raw reads pages in a way that `visibility` can't be applied to"],
-        ["SELECT folders.id FROM folders, p🙂", "raw reads pages in a way that `visibility` can't be applied to"],
+        ["SELECT id FROM p🙂", "raw reads p🙂, which isn't in the definition's schema"],
       ]) {
         said.mockClear();
         expect([user, text, await ask(name, user, "raw", { text })]).toEqual([user, text, { ok: false, error: { code: "internal" } }]);
