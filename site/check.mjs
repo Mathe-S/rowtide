@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as playwright from "playwright";
+import { page as made, PAGES } from "./pages.mjs";
 import { serve } from "./serve.mjs";
 
 const repository = fileURLToPath(new URL("../", import.meta.url));
@@ -31,7 +32,15 @@ const examples = ["workspace/workspace.ts", "notes/notes.ts", "notes/worker.ts"]
 const blocks = [...html.matchAll(/<pre[^>]*><code>(.*?)<\/code><\/pre>/gs)].map((block) => decoded(block[1]));
 assert.equal(blocks.length, 3);
 for (const block of blocks) assert.ok(examples.includes(bare(block).replace(/,$/, "")), "This isn't in the examples: " + block);
-console.log("The page's command, version, links and code match the repository.");
+
+// The pages made from guides, and the numbers that the first page takes from one.
+for (const one of PAGES) assert.equal(read("site/public/" + one.file), made(one), `${one.file} isn't what ${one.guide} says now. Run node site/pages.mjs`);
+const plain = (text) => decoded(text).replace(/\s+/g, " ");
+const proof = plain(/<section class="proof">.*?<\/section>/s.exec(html)[0]);
+const measured = plain(read("docs/benchmarks.md"));
+for (const [said, there] of [["391 times", "| 391 |"], ["6,517 writes", "| 6,517 |"], ["3 hours 26 minutes", "| 3 h 26 min |"], ["95 ms", "| 96 ms | 95 ms |"], ["2 ms", "| 2.0 ms | 2.0 ms |"]])
+  assert.ok(proof.includes(said) && measured.includes(there), "The first page says what the benchmarks don't: " + said);
+console.log("The pages' command, version, links, numbers and code match the repository.");
 
 // The page.
 const args = process.argv.slice(2);
@@ -100,10 +109,21 @@ async function checkIn(name, url) {
 
     for (const [label, page] of [["no-webgl", await open({}, noWebGl)], ["no-script", await open({ javaScriptEnabled: false })]]) {
       assert.equal(await page.locator("#share").isVisible(), false, label + ": a button that can do nothing");
-      assert.equal(await page.locator("h2:visible").count(), 7);
+      assert.equal(await page.locator("h2:visible").count(), 8);
       const tallest = await page.locator(".step").evaluateAll((steps) => Math.max(...steps.map((step) => step.offsetHeight)));
       assert.ok(tallest < 700, `${label}: a section keeps ${tallest}px for a picture that isn't there`);
       if (shots) await picture(page, { path: path.join(shots, `${name}-${label}.png`), fullPage: true });
+    }
+
+    for (const { file } of PAGES) {
+      for (const [width, height] of [[1440, 900], [820, 1180], [390, 844], [320, 640]]) {
+        const page = await open({ viewport: { width, height } });
+        assert.equal((await page.goto(url + file.replace(".html", ""))).status(), 200);
+        const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        assert.ok(wide <= 0, `${name} at ${width}: ${file} is ${wide}px too wide`);
+        if (shots) await picture(page, { path: path.join(shots, `${name}-${width}-${file.replace(".html", "")}.png`), fullPage: true });
+        await page.close();
+      }
     }
 
     const missing = await browser.newPage();

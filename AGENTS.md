@@ -1,7 +1,7 @@
 # Working on Rowtide
 
-A sync engine: SQLite replicas in the browser, kept current from Cloudflare Durable
-Objects. It is published as `@rowtide/sync`. For building an application *with* it, read
+A sync engine for Cloudflare Durable Objects: SQLite replicas in the browser, kept current
+from one. It is published as `@rowtide/sync`. For building an application *with* it, read
 [skills/rowtide/SKILL.md](skills/rowtide/SKILL.md) instead.
 
 ```sh

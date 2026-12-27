@@ -83,9 +83,9 @@ main { position: relative; }
 .solid > section { padding-block: clamp(80px, 11vw, 176px); }
 .light { background: var(--ink); color: var(--ground); }
 .light h2 { max-width: 14em; }
-.light :focus-visible, .limits :focus-visible { outline-color: var(--ground); }
+.light :focus-visible, .limits :focus-visible, .proof :focus-visible { outline-color: var(--ground); }
 .light .run :focus-visible { outline-color: var(--member); }
-.runs, .limits .wrap { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr)); }
+.runs, .limits .wrap, .proof .wrap { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr)); }
 .runs { gap: 20px; margin-top: clamp(40px, 5vw, 72px); }
 .run { display: flex; flex-direction: column; gap: 32px; padding: clamp(22px, 2.6vw, 40px); border-radius: 16px; background: var(--ground); color: var(--ink); }
 .run h3 { font-size: clamp(24px, 2.2vw, 34px); line-height: 1.1; font-weight: 500; letter-spacing: -.035em; }
@@ -96,10 +96,14 @@ th, td { width: 50%; padding: 22px 24px 22px 0; vertical-align: top; }
 th { font-weight: 500; color: var(--owner); }
 th + th { color: var(--member); }
 td { border-top: 1px solid #454947; }
-.limits { background: var(--owner); color: var(--ground); }
-.limits .wrap { gap: 32px 72px; }
-.limits p { font-size: clamp(19px, 1.5vw, 23px); line-height: 1.45; }
-.limits p + p { margin-top: 22px; }
+.limits, .proof { color: var(--ground); }
+.limits { background: var(--owner); }
+.proof { background: var(--member); }
+.limits .wrap, .proof .wrap { gap: 32px 72px; }
+.limits p, .proof p { font-size: clamp(19px, 1.5vw, 23px); line-height: 1.45; }
+.limits p + p, .proof p + p { margin-top: 22px; }
+.proof .more + .more { margin-top: 6px; }
+.proof .more a { padding-block: 6px; line-height: 1.3; }
 
 /* The page ends back at the sea: this section and the footer fill one screen. */
 .install { min-height: calc(var(--screen) - 80px); padding-top: clamp(72px, 12vh, 140px); }
@@ -109,6 +113,31 @@ td { border-top: 1px solid #454947; }
 footer { position: relative; min-height: 80px; background: var(--ground); }
 footer .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 32px; min-height: 80px; padding-block: 18px; }
 footer nav { margin-right: 150px; }
+
+/* A guide as a page (pages.mjs): words in one column, and tables as wide as they need. */
+.guide article { padding-block: clamp(120px, 16vh, 180px) clamp(72px, 9vw, 140px); }
+.guide h1 { max-width: 13em; font-size: clamp(40px, 5.4vw, 88px); line-height: .98; }
+.guide h2 { margin-top: clamp(56px, 6vw, 96px); font-size: clamp(28px, 2.8vw, 42px); line-height: 1.08; letter-spacing: -.035em; }
+.guide article > p, .guide ul { max-width: 40em; margin-top: 22px; font-size: 18px; line-height: 1.6; }
+.guide h1 + p { margin-top: 32px; font-size: clamp(18px, 1.5vw, 22px); line-height: 1.5; }
+.guide ul { padding-left: 1.2em; }
+.guide li + li { margin-top: 10px; }
+.guide li::marker { color: var(--owner); }
+.guide strong { font-weight: 600; }
+.guide p a, .guide li a { display: inline; min-height: 0; }
+.guide pre { width: fit-content; max-width: 100%; margin-top: 22px; padding: 16px 20px; border-radius: 8px; background: var(--panel); font-size: 16px; line-height: 24px; }
+.guide .scroll { max-width: 1080px; margin-top: 28px; overflow-x: auto; }
+.guide .wide { max-width: none; }
+.guide table { margin-top: 0; font-size: 17px; line-height: 1.45; letter-spacing: 0; }
+.guide th, .guide td { width: auto; padding: 16px 28px 16px 0; font-variant-numeric: tabular-nums; }
+.guide thead td { border-top: 0; }
+.guide th[scope="row"] { border-top: 1px solid #454947; color: var(--ink); font-weight: 400; }
+.guide th[scope="col"] { color: var(--owner); }
+/* What a row is about stays in view while the rest moves sideways. */
+.guide .wide th[scope="row"], .guide .wide thead td { position: sticky; left: 0; background: var(--ground); }
+.guide .wide th[scope="row"] { min-width: 7em; font-weight: 600; }
+.guide .wide td { min-width: 9.5em; }
+.guide footer nav { margin-right: 0; }
 
 .missing { min-height: var(--screen); padding-top: 18vh; }
 .missing p { margin-block: 28px; font-size: 20px; }
