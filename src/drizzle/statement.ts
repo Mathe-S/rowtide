@@ -4,9 +4,10 @@
  * and the commas of a FROM), so a column named like a table is none. Quoted
  * and bare names both count. Names come back in lower case, as SQLite
  * compares them, and may be of anything: a table, a `WITH` name, a table
- * function. A written table counts as read too.
+ * function. A written table counts as read too. `qualified`: one is named
+ * with its schema (`main.card`), which no `WITH` name can stand in for.
  */
-export type StatementTables = { read: ReadonlySet<string>; written: ReadonlySet<string> };
+export type StatementTables = { read: ReadonlySet<string>; written: ReadonlySet<string>; qualified: boolean };
 
 const TOKEN = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|[\p{L}_][\p{L}\p{N}_$]*|[(),.;]/gu;
 /** Words after which a FROM's list of tables is over. */
@@ -22,6 +23,7 @@ export function tablesIn(statement: string): StatementTables {
   /** What the statement does, by its first verb outside brackets: a `WITH` comes before it. */
   let verb: string | null = null;
   let target = false;
+  let qualified = false;
   let before = "";
   for (const [token] of statement.matchAll(TOKEN)) {
     if (token.startsWith("--") || token.startsWith("/*")) continue;
@@ -39,7 +41,7 @@ export function tablesIn(statement: string): StatementTables {
       verb = null;
     } else if (token === ".") {
       // `main.card`: the name was the schema's.
-      if (last === "a table") at.next = true;
+      if (last === "a table") at.next = qualified = true;
     } else if (/^["`['\p{L}_]/u.test(token)) {
       const word = /^[\p{L}_]/u.test(token) ? before : null;
       if (word && !outer.length && !verb && VERBS.has(word)) {
@@ -59,5 +61,5 @@ export function tablesIn(statement: string): StatementTables {
       }
     }
   }
-  return { read, written };
+  return { read, written, qualified };
 }

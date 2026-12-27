@@ -13,13 +13,14 @@
       { "name": "SIMULATED", "class_name": "SimulatedObject" },
       { "name": "LIVE", "class_name": "LiveObject" },
       { "name": "KIT", "class_name": "KitObject" },
+      { "name": "SEEN", "class_name": "SeenObject" },
       { "name": "BOARD", "class_name": "Board" },
       { "name": "LEDGER", "class_name": "Ledger" },
       { "name": "TEAM", "class_name": "TeamObject" }
     ]
   },
   "d1_databases": [{ "binding": "DB", "database_name": "application", "database_id": "local" }],
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CardsObject", "NotesObject", "PlainObject", "SimulatedObject", "LiveObject", "KitObject", "Board", "Ledger", "TeamObject"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CardsObject", "NotesObject", "PlainObject", "SimulatedObject", "LiveObject", "KitObject", "SeenObject", "Board", "Ledger", "TeamObject"] }],
   // Test value only.
   "vars": { "TOKEN_SECRET": "server-test-secret", "BOARDS_PER_DAY": 2 }
 }

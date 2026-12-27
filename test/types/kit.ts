@@ -68,6 +68,25 @@ export function Page() {
   return [list, at];
 }
 
+defineObject({
+  kind: "items",
+  schema: { items },
+  migrations: [],
+  roles: ["owner", "member", "guest"],
+  roleOf: () => "guest",
+  visibility: { items: { owner: all } },
+  methods: ({ query, mutation }) => ({
+    // `role` is one of those that `only` names.
+    one: mutation({ only: "owner", run: ({ role }) => role satisfies "owner" }),
+    two: query({ only: ["owner", "member"], server: true, args: { id: text(10) }, run: ({ role }, { id }) => [role satisfies "owner" | "member", id] }),
+    all: query({ run: ({ role }) => role satisfies "owner" | "member" | "guest" }),
+    // @ts-expect-error a role it hasn't
+    none: query({ only: "admin", run: () => null }),
+    // @ts-expect-error a mutation runs on the server as it is
+    write: mutation({ server: true, run: () => null }),
+  }),
+});
+
 const input = { kind: "items", schema: { items }, migrations: [], roles: ["owner"], roleOf: () => "owner", methods: () => ({}) } as const;
 // @ts-expect-error every table has an entry
 defineObject({ ...input, visibility: {} });

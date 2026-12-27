@@ -58,9 +58,6 @@ const id = text(40, /^[a-z0-9-]{8,40}$/);
 const title = text(200);
 const person = text(31, /^[a-z][a-z0-9-]{1,30}$/);
 
-function ownerOnly({ role }: Pick<Ctx, "role">) {
-  if (role !== "owner") throw new Refusal("forbidden", "Only the owner does that.");
-}
 const isMember = ({ db }: Pick<Ctx, "db">, userId: string) => db.select().from(members).where(eq(members.userId, userId)).get() !== undefined;
 const hasTask = ({ db }: Pick<Ctx, "db">, taskId: string) => db.select().from(tasks).where(eq(tasks.id, taskId)).get() !== undefined;
 
@@ -105,16 +102,11 @@ CREATE TABLE assignments (
       // A private column: a member is never sent it, so `owner_note` is empty in their replica.
       member: { rows: () => eq(documents.shared, true), columns: ["id", "title", "shared"] },
     },
-    tasks: visibility(tasks, {
-      roles: {
-        owner: { rows: all },
-        member: {
-          rows: (caller, db) => inArray(tasks.id, db.select({ id: assignments.taskId }).from(assignments).where(eq(assignments.userId, caller.userId))),
-        },
-      },
-      // Which tasks a member sees changes when assignments are written, though no task row is.
-      dependsOn: [assignments],
-    }),
+    tasks: {
+      owner: all,
+      // Which tasks these are changes when assignments are written, though no task row is.
+      member: (caller, db) => inArray(tasks.id, db.select({ id: assignments.taskId }).from(assignments).where(eq(assignments.userId, caller.userId))),
+    },
     assignments: visibility(assignments, {
       roles: { owner: { rows: all }, member: { rows: all, scoped: true } },
       // Scoped: a member holds only the rows whose `user_id` is theirs.
@@ -123,24 +115,12 @@ CREATE TABLE assignments (
   },
   methods: ({ query, mutation }) => ({
     members: query(({ db }): Member[] => db.select().from(members).orderBy(asc(members.userId)).all()),
-    documents: query(({ db, role }): Document[] => {
-      // The server answers this too, for a tab whose replica isn't ready: the note is selected only for the owner.
-      if (role === "owner") return db.select().from(documents).orderBy(asc(documents.title)).all();
-      const shown = { id: documents.id, title: documents.title, shared: documents.shared };
-      const rows = db.select(shown).from(documents).where(eq(documents.shared, true)).orderBy(asc(documents.title)).all();
-      return rows.map((row) => ({ ...row, ownerNote: null }));
-    }),
-    tasks: query(({ db, role, caller }): Task[] => {
-      const mine = role === "owner" ? undefined : eq(assignments.userId, caller.userId);
-      const assigned = db.select().from(assignments).where(mine).orderBy(asc(assignments.userId)).all();
-      const seen = mine && inArray(tasks.id, db.select({ id: assignments.taskId }).from(assignments).where(mine));
-      const rows = db.select().from(tasks).where(seen).orderBy(asc(tasks.title)).all();
+    // Each reads what the person may see, in their replica and on the server: a member's note is always null.
+    documents: query(({ db }): Document[] => db.select().from(documents).orderBy(asc(documents.title)).all()),
+    tasks: query(({ db }): Task[] => {
+      const assigned = db.select().from(assignments).orderBy(asc(assignments.userId)).all();
+      const rows = db.select().from(tasks).orderBy(asc(tasks.title)).all();
       return rows.map((task) => ({ ...task, assignees: assigned.filter((row) => row.taskId === task.id).map((row) => row.userId) }));
-    }),
-    /** Every row and column this replica holds, for the example's checks. The server never answers it. */
-    replicaDocuments: query(({ db, onServer }): Document[] => {
-      if (onServer) throw new Refusal("forbidden", "Only a replica answers this.");
-      return db.select().from(documents).orderBy(asc(documents.title)).all();
     }),
     /** The first person to open a workspace becomes its owner: they have no role in it yet. */
     create: mutation({
@@ -151,27 +131,25 @@ CREATE TABLE assignments (
       },
     }),
     addMember: mutation({
+      only: "owner",
       args: { user: person },
-      run(ctx, { user }) {
-        ownerOnly(ctx);
-        ctx.db.insert(members).values({ userId: user, role: "member" }).onConflictDoNothing().run();
-      },
+      run: ({ db }, { user }) => void db.insert(members).values({ userId: user, role: "member" }).onConflictDoNothing().run(),
     }),
     /** Revokes access: the person's assignments go with their membership. */
     removeMember: mutation({
+      only: "owner",
       args: { user: person },
-      run(ctx, { user }) {
-        ownerOnly(ctx);
-        if (user === ctx.caller.userId) throw new Refusal("conflict", "The owner stays.");
-        ctx.db.delete(assignments).where(eq(assignments.userId, user)).run();
-        ctx.db.delete(members).where(eq(members.userId, user)).run();
+      run({ db, caller }, { user }) {
+        if (user === caller.userId) throw new Refusal("conflict", "The owner stays.");
+        db.delete(assignments).where(eq(assignments.userId, user)).run();
+        db.delete(members).where(eq(members.userId, user)).run();
       },
     }),
     /** A document, its first task and who does it, in one transaction. */
     plan: mutation({
+      only: "owner",
       args: { documentId: id, taskId: id, title, ownerNote: optional(text(500)), shared: flag, taskTitle: title, assignee: person },
       run(ctx, { documentId, taskId, title, ownerNote, shared, taskTitle, assignee }) {
-        ownerOnly(ctx);
         if (!isMember(ctx, assignee)) throw new Refusal("invalid_args", "That person isn't a member.");
         ctx.db.insert(documents).values({ id: documentId, title, ownerNote, shared }).run();
         ctx.db.insert(tasks).values({ id: taskId, documentId, title: taskTitle, done: false }).run();
@@ -180,9 +158,9 @@ CREATE TABLE assignments (
     }),
     /** Gives a task to one person, taking it from whoever had it. */
     assign: mutation({
+      only: "owner",
       args: { taskId: id, user: person },
       run(ctx, { taskId, user }) {
-        ownerOnly(ctx);
         if (!hasTask(ctx, taskId)) throw new Refusal("not_found", "That task is gone.");
         if (!isMember(ctx, user)) throw new Refusal("invalid_args", "That person isn't a member.");
         ctx.db.delete(assignments).where(eq(assignments.taskId, taskId)).run();
@@ -191,19 +169,15 @@ CREATE TABLE assignments (
     }),
     setShared: mutation({
       instant: true,
+      only: "owner",
       args: { documentId: id, shared: flag },
-      run(ctx, { documentId, shared }) {
-        ownerOnly(ctx);
-        ctx.db.update(documents).set({ shared }).where(eq(documents.id, documentId)).run();
-      },
+      run: ({ db }, { documentId, shared }) => void db.update(documents).set({ shared }).where(eq(documents.id, documentId)).run(),
     }),
     renameDocument: mutation({
       instant: true,
+      only: "owner",
       args: { documentId: id, title },
-      run(ctx, { documentId, title }) {
-        ownerOnly(ctx);
-        ctx.db.update(documents).set({ title }).where(eq(documents.id, documentId)).run();
-      },
+      run: ({ db }, { documentId, title }) => void db.update(documents).set({ title }).where(eq(documents.id, documentId)).run(),
     }),
     /** The owner, or a person the task is assigned to. */
     setDone: mutation({

@@ -146,7 +146,7 @@ A rule names, per role:
 - `scoped`: the role holds only rows whose scope column is the caller's,
   whatever `rows` says.
 - `masked`: sent columns that are sent as an expression instead of their
-  value. It may read another table; name that one in `dependsOn`
+  value. It may read another table
   ([what it costs](#masks-that-read-another-table)).
 
 and, for the whole table:
@@ -154,7 +154,10 @@ and, for the whole table:
 - `scope`: the column that says whose a row is, and which caller ID it holds
   (`"userId"` or `"identity"`).
 - `dependsOn`: tables whose writes change which rows of this table a caller
-  sees, or what a mask makes of them. Wrap one in `own()` when its writes change visibility only for the
+  sees, or what a mask makes of them. The kit's object finds those that the SQL
+  of a condition, a mask or a scope reads (`withDependencies`), so name one only to
+  say more of it, or when a condition reads it for some people and not for others.
+  A host with an object of its own names them all. Wrap one in `own()` when its writes change visibility only for the
   people its written rows belong to; that table needs a rule with a `scope`.
   Wrap one in `on()` when each row depends on [one row](#dependencies-on-one-row)
   of it.
@@ -257,9 +260,9 @@ Rowtide applies a rule to the rows a commit wrote, and to the whole table
 when a table in `dependsOn` was written. It can't see other reasons for the
 answer to change:
 
-- **Something the rule doesn't declare**, such as the time or a table missing
-  from `dependsOn`. A row that should have left stays in replicas until it is
-  written or its table is reconciled.
+- **Something the rule doesn't say**, such as the time, or a table missing
+  from `dependsOn` that the kit's object can't find. A row that should have left
+  stays in replicas until it is written or its table is reconciled.
 - **A rule you edit.** Changing `rows`, `scoped`, `scope`, `history`,
   `dependsOn` or a masked column's expression doesn't change the
   [schema version](./schema-and-migrations.md#the-schema-version), so
@@ -357,6 +360,10 @@ comes from `syncCallerOf`.
   dependent table, whole or, with [`on()`](#dependencies-on-one-row), only
   the rows under what was written. Reassigning a task in the workspace moves the task from
   one member's replica to another's though no task row was written.
+- **Queries on the server.** One that a replica can't answer reads, in the kit's
+  object, the rows the caller's role may see, `history` included
+  ([the kit](./kit.md#who-sees-what)). A host with an object of its own filters
+  there itself; `visibleTable` gives it a table's rows as a `SELECT`.
 - **History.** Sync never sends a row that `history` matches. A query that
   reads such a table can't be sure the replica has every row, so the device
   code's `verdict` returns `history`, the query answers `local: false`, and

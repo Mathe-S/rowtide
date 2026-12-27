@@ -374,3 +374,47 @@ export function idsOnlyIn<Sql, Db extends AnyDb<Sql>>({ db, rules, build }: Sync
   const kept = new Set(ids(but));
   return found.filter((id) => !kept.has(id));
 }
+
+/** By rule, the table's columns, each with the SQL of what a role that isn't sent it reads: what a replica has there. */
+const allColumns = new WeakMap<object, { name: string; empty: string }[]>();
+
+function columnsOf(storage: SqlStorage, rule: { name: string }): { name: string; empty: string }[] {
+  let columns = allColumns.get(rule);
+  if (!columns) {
+    columns = storage
+      .exec<{ name: string; type: string; required: number; otherwise: string | null }>('SELECT name, type, "notnull" AS required, dflt_value AS otherwise FROM pragma_table_xinfo(?) WHERE hidden <> 1 ORDER BY cid', rule.name)
+      .toArray()
+      .map(({ name, type, required, otherwise }) => ({
+        name,
+        empty: otherwise !== null ? `(${otherwise})` : !required ? "NULL" : /INT/i.test(type) ? "0" : /CHAR|CLOB|TEXT/i.test(type) ? "''" : !type || /BLOB/i.test(type) ? "x''" : "0",
+      }));
+    allColumns.set(rule, columns);
+  }
+  return columns;
+}
+
+/**
+ * A table as the caller may see it, for a query that the server answers in a
+ * replica's place: a SELECT of their role's rows with every column, a masked
+ * one as its expression and one that isn't sent empty. Parts don't narrow
+ * it, and `history` rows are in it: what a replica lacks of those is why
+ * such a query comes here. No row for a role without an entry, or no role.
+ * Null when it is the table as it stands. Throws for a table without a rule.
+ */
+export function visibleTable<Sql, Db extends AnyDb<Sql>>({ db, sql: storage, rules, build }: SyncSource<Sql, Db>, caller: SyncCaller | null, table: string): Sql | null {
+  const { sql, raw, join, and } = build;
+  const rule = ruleOf(rules, table);
+  const role = caller ? rule.roles.get(caller.role) : undefined;
+  const asked = caller && asks(build, rule, caller, db);
+  const columns = columnsOf(storage, rule);
+  const sent = new Set(role?.columns);
+  const name = quote(rule.name);
+  const conditions = !asked || asked.rows === "none" ? [raw("0")] : [asked.scoped, asked.rows].filter((condition): condition is Sql & {} => condition !== null);
+  if (!conditions.length && !role?.masked.size && columns.every((column) => sent.has(column.name))) return null;
+  const list = columns.map((column) => {
+    const masked = role?.masked.get(column.name);
+    return sql`${masked === undefined ? raw(sent.has(column.name) ? `${name}.${quote(column.name)}` : column.empty) : sql`(${masked})`} AS ${raw(quote(column.name))}`;
+  });
+  const where = conditions.length ? sql` WHERE ${and(...conditions.map((condition) => sql`(${condition})`))}` : sql``;
+  return sql`SELECT ${join(list, raw(", "))} FROM main.${raw(name)} AS ${raw(name)}${where}`;
+}

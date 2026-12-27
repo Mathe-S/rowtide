@@ -24,7 +24,7 @@ export const REASONS: { [reason: string]: string } = {
   unruled: "it reads a table this role isn't sent",
   unscoped: "it reads a part it didn't name",
   history: "it reads a table with history",
-  "no-method": "the page's code has no such method",
+  "no-method": "the page's code has no such method, or only the server answers it",
 };
 
 export const count = (value: number | null | undefined): string => (value === null || value === undefined ? "unknown" : value.toLocaleString("en"));

@@ -48,7 +48,7 @@ export function ruleTexts<S extends Schema>(db: Db<S>, rules: { tables: SyncRule
 type SyncTable = Parameters<ReturnType<Db["select"]>["from"]>[0];
 
 /** A scope's made-up arguments: whatever is read of them is its own name. */
-const ANY_ARGS = new Proxy({}, { get: (_target, key) => (typeof key === "string" ? `~${key}` : undefined) }) as Json;
+export const ANY_ARGS = new Proxy({}, { get: (_target, key) => (typeof key === "string" ? `~${key}` : undefined) }) as Json;
 
 /** Numbers this near to now, in seconds or milliseconds, are taken for times. */
 const NEAR_MS = 3 * 366 * 24 * 60 * 60_000;

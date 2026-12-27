@@ -27,7 +27,7 @@ export const kitObject = ({ visible = "public", rulesRevision, columns = ["id", 
       list: query(({ db }) => db.select({ id: items.id, title: items.title }).from(items).orderBy(asc(items.id)).all()),
       whoami: query({ anyone: true, run: ({ role, caller }) => ({ role, user: caller.userId }) }),
       sneaky: query(({ db }) => (db.insert(audit).values({ id: "x" }).run(), null)),
-      audited: query(({ db }) => db.select().from(audit).all()),
+      audited: query({ server: true, run: ({ db }) => db.select().from(audit).all() }),
       add: mutation({
         instant: true,
         args: { id: text(10), title: text(20) },

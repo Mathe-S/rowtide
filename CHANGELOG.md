@@ -4,6 +4,15 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## Unreleased
+
+- **A query that the server answers follows `visibility`.** It reads the rows and columns the
+  caller's role may see, as in their replica, so a query needs no filter by role. One with
+  `server: true` reads every row, and only the server answers it. A query that reads a
+  `notSent` table or a view has to be one.
+- **`only: "owner"`** on a method refuses other roles, in the replica and on the server.
+- **The tables that a rule's SQL reads are found,** and needn't be named in `dependsOn`.
+
 ## 0.3.0-beta.3
 
 Under the npm tag `next`. Fixes rare faults in how a waiting write ends as a tab or the

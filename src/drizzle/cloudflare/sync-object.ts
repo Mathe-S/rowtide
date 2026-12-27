@@ -41,6 +41,7 @@ import {
   tokenOf,
   trackedStorage,
   wireError,
+  withDependencies,
   type Caller,
   type Db,
   type Method,
@@ -54,6 +55,7 @@ import { migrate } from "./migrate.js";
 import { rulesProblem } from "./rule-check.js";
 import { answered, isLocal, MAX_CALL_BYTES, MAX_CATCH_UP_BYTES, refused, routeOf, saysTooLarge, textWithin, TOO_LARGE } from "./routes.js";
 import { schemaProblem } from "./schema-check.js";
+import { visibleStatements, type RewriteStatement } from "./visible-statements.js";
 
 /**
  * The Durable Object of a described object (`defineObject`): the
@@ -67,6 +69,8 @@ import { schemaProblem } from "./schema-check.js";
  * - **Sockets.** The token comes in a subprotocol. The WebSocket hibernates;
  *   its attachment holds its ID, the verified caller and the path, which is
  *   what `SocketSync` reads.
+ * - **Queries.** One that a replica can't answer reads here what the caller's
+ *   role may see, as in the replica (`visibleStatements`).
  * - **Writes.** A mutation runs in one transaction: raise the version, run
  *   the handler, record the receipt. After the commit, `afterCommit` sends
  *   each synced socket what its role may see.
@@ -132,6 +136,8 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   readonly #tables: string[];
   readonly #schemaVersion: string;
   #tracked: Tracked | null = null;
+  /** While a query runs: makes its statements read only what the caller may see. */
+  #narrowed: RewriteStatement | null = null;
   /** While `roleOf` runs. */
   #derivingRole = false;
   /** Something async was called in a transaction: what is left of it still runs, and must not write. */
@@ -151,9 +157,18 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     this.#name = ctx.id.name ?? "";
     this.#tables = tableNames(definition.schema);
     this.#schemaVersion = schemaVersionOf(definition);
+    const storage = {
+      sql: {
+        exec: (query: string, ...given: unknown[]) => {
+          const { statement, bindings } = this.#narrowed?.(query, given) ?? { statement: query, bindings: given };
+          return ctx.storage.sql.exec(statement, ...bindings);
+        },
+      },
+      transactionSync: <T>(closure: () => T) => ctx.storage.transactionSync(closure),
+    } as DurableObjectStorage;
     this.#db = drizzle(
       trackedStorage(
-        ctx.storage,
+        storage,
         this.#tables,
         () => this.#tracked,
         (written) => this.#mayWrite(written),
@@ -175,7 +190,7 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       });
       if (this.#problem) this.#report(new Error(this.#problem), "definition");
     });
-    this.#source = { db: this.#db, sql: ctx.storage.sql, rules: definition.sync, build: drizzleSql };
+    this.#source = { db: this.#db, sql: ctx.storage.sql, rules: withDependencies(this.#db, definition.sync, this.#tables), build: drizzleSql };
     this.#sync = new SocketSync<SQL, Db<S>, Caller>({
       ctx,
       source: this.#source,
@@ -433,22 +448,27 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
 
   #context(method: Method<S>, caller: Caller, now: number): MethodContext<S> {
     const role = this.#withRole(caller)?.role ?? null;
-    if (role === null && !method.anyone) throw new Refusal("forbidden");
+    if (role === null ? !method.anyone : method.only && !method.only.includes(role)) throw new Refusal("forbidden");
     return { db: this.#db, caller, role: role as string, now, objectName: this.#name, onServer: true };
   }
 
-  /** Runs a query. One that writes is a mistake no device would hear of: it is undone and reported. */
-  #read(name: string, method: Method<S>, caller: Caller, args: Json): { value: Json; tables: string[] } {
+  /** Runs a query over what the caller may see, or over every row when it is the server's alone. One that writes is a mistake no device would hear of: it is undone and reported. */
+  #read(name: string, method: Extract<Method<S>, { type: "query" }>, caller: Caller, args: Json): { value: Json; tables: string[] } {
     const tracked: Tracked = { read: new Set(), written: new Set() };
     return this.ctx.storage.transactionSync(() => {
       this.#tracked = tracked;
       try {
         const context = this.#context(method, caller, Date.now());
+        const role = context.role as string | null;
+        if (!method.server) this.#narrowed = visibleStatements(this.#source, this.#tables, role === null ? null : { userId: caller.userId, identity: caller.identity, role }, name);
         const value = this.#inOneTurn(name, () => method.run(context, args));
         if (tracked.written.size) throw new Error(`${name} is a query, but it writes ${[...tracked.written].join(", ")}: make it a mutation`);
-        return { value, tables: [...tracked.read].sort() };
+        // A write to one of these can change which rows it is given.
+        const behind = method.server ? [] : [...tracked.read].flatMap((table) => this.#source.rules.tables.get(table)?.dependsOn ?? []);
+        return { value, tables: [...new Set([...tracked.read, ...behind])].sort() };
       } finally {
         this.#tracked = null;
+        this.#narrowed = null;
       }
     });
   }

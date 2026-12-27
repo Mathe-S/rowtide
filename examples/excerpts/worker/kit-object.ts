@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { asc, eq, isNull, sum } from "drizzle-orm";
 import { integer as integerColumn, sqliteTable, text as textColumn } from "drizzle-orm/sqlite-core";
 import { all, defineObject, flag, integer, notSent, oneOf, optional, Refusal, scope, text, type StandardSchema } from "@rowtide/sync/drizzle";
 
@@ -64,9 +64,13 @@ CREATE TABLE audit (id TEXT PRIMARY KEY NOT NULL, what TEXT NOT NULL)`,
       needs: ({ projectId }) => scope("project", projectId),
       run: ({ db }, { projectId }) =>
         db.select({ id: tasks.id, title: tasks.title, size: tasks.size }).from(tasks)
-          .where(and(eq(tasks.projectId, projectId), isNull(tasks.hiddenAt))).orderBy(asc(tasks.title)).all(),
+          .where(eq(tasks.projectId, projectId)).orderBy(asc(tasks.title)).all(),
     }),
     // #endregion scopes
+    // #region server
+    /** All there is to do, hidden tasks too. A member hears the number, and no more. */
+    load: query({ server: true, run: ({ db }) => db.select({ size: sum(tasks.size) }).from(tasks).get() ?? null }),
+    // #endregion server
     // #region args
     addTask: mutation({
       instant: true,
@@ -97,11 +101,9 @@ CREATE TABLE audit (id TEXT PRIMARY KEY NOT NULL, what TEXT NOT NULL)`,
       },
     }),
     addMember: mutation({
+      only: "owner",
       args: { user: text(60) },
-      run({ db, role }, { user }) {
-        if (role !== "owner") throw new Refusal("forbidden", "Only the owner adds people.");
-        db.insert(members).values({ userId: user, role: "member" }).onConflictDoNothing().run();
-      },
+      run: ({ db }, { user }) => void db.insert(members).values({ userId: user, role: "member" }).onConflictDoNothing().run(),
     }),
     // #endregion roles
   }),

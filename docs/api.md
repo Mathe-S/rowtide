@@ -120,7 +120,7 @@ The object's side, for a host that doesn't use the kit.
 `PAGE_SIZE`, `PartFilter`, `PRUNE_ROWS_PER_RUN`, `ranges`, `RowFilter`,
 `snapshotLines`, `SnapshotPages`, `split`, `splitList`, `SYNC_TABLES_SQL`,
 `tablesReachingRules`, `triggerName`, `triggerStatements`,
-`UnsentMessageError`, `VisibilityRules`, `writesRuledTable`.
+`UnsentMessageError`, `VisibilityRules`, `visibleTable`, `writesRuledTable`.
 
 ## `@rowtide/sync/react`
 
@@ -153,7 +153,7 @@ The kit: definitions both ends share.
 **Engine parts:**
 `AnyObject`, `deviceRunner`, `instantOf`, `replicaVerdict`, `rowsRead`,
 `ruleTexts`, `StatementTables`, `tableNames`, `tablesIn`, `Tracked`,
-`trackedStorage`.
+`trackedStorage`, `withDependencies`.
 
 ## `@rowtide/sync/drizzle/browser`
 
