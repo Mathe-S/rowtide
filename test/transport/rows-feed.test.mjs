@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { feedRows } from "../../src/browser/rows-feed.ts";
 import { scope } from "../../src/core/index.ts";
-import { runnerInParts } from "../support/transport/app.mjs";
+import { runner, runnerInParts } from "../support/transport/app.mjs";
 import { hubFixture } from "../support/transport/fixture.mjs";
 import { uncaughtIn } from "../support/uncaught.mjs";
 import { boardSpec, OTHER, PERSON, tabSync, testHolder, until } from "../support/transport/test-hub.mjs";
@@ -206,6 +206,90 @@ describe("what a tab says of itself", () => {
     expect(Math.abs(Date.now() - found.link.caughtUp.at)).toBeLessThan(60_000);
     replica.close();
     expect(sync.inspect().replicas).toEqual([]);
+    await sync.stop();
+  });
+
+  it("keeps what became of the writes this tab made, also while their object is closed", async () => {
+    f.hold(f.tab());
+    const sync = tabSync(f.hub, f.ports);
+    const open = () => sync.open({ ...boardSpec(), instant: runner.instant });
+    let replica = open();
+    await until(() => expect(replica.status.phase).toBe("current"));
+    const about = () => sync.inspect().replicas[0].writes;
+    expect(about()).toEqual({ counts: {}, unconfirmed: [] });
+    const setBody = async (id, body) => {
+      const made = await replica.write("cards.setBody", { id, body });
+      return made.settled;
+    };
+
+    expect(await setBody("a", "house!")).toEqual({ outcome: "confirmed" });
+    // The replica's own word: there is no such card.
+    await setBody("nowhere", "lost");
+    f.board.refuse.add("cards.setBody");
+    await setBody("b", "car!");
+    expect(about()).toEqual({
+      counts: { confirmed: 1, "refused-here": 1, refused: 1 },
+      unconfirmed: [
+        { id: expect.any(String), method: "cards.setBody", args: { id: "b", body: "car!" }, madeAt: expect.any(Number), endedAt: expect.any(Number), ending: "refused", error: { code: "forbidden" }, undone: true },
+        { id: expect.any(String), method: "cards.setBody", args: { id: "nowhere", body: "lost" }, madeAt: expect.any(Number), endedAt: expect.any(Number), ending: "refused-here", error: { code: "not_found", data: { message: "Card not found." } }, undone: null },
+      ],
+    });
+
+    // The page leaves the board with a write on its way, and comes back.
+    f.board.holdMutations = true;
+    const left = await replica.write("cards.setBody", { id: "b", body: "gone" });
+    replica.close();
+    f.board.release();
+    expect(await left.settled).toMatchObject({ outcome: "refused" });
+    replica = open();
+    expect(about().counts.refused).toBe(2);
+    expect(about().unconfirmed[0].args).toEqual({ id: "b", body: "gone" });
+
+    // What the page sent itself never showed in the replica.
+    replica.noteWrite({ method: "cards.add", args: { body: "x".repeat(5_000) }, madeAt: 1 }, { outcome: "unknown", error: { code: "unavailable" } });
+    expect(about().unconfirmed[0]).toMatchObject({ method: "cards.add", madeAt: 1, ending: "unknown", undone: null });
+    expect(about().unconfirmed[0].args.length).toBeLessThan(1_100);
+    // Not over yet.
+    replica.noteWrite({ method: "cards.add", args: null, madeAt: 1 }, { outcome: "kept" });
+    for (let at = 0; at < 60; at++) replica.noteWrite({ method: "cards.add", args: at, madeAt: at }, { outcome: "refused", error: { code: "conflict" } });
+    expect(about().counts).toEqual({ confirmed: 1, "refused-here": 1, refused: 62, unknown: 1 });
+    expect(about().unconfirmed.map(({ args }) => args)).toEqual(Array.from({ length: 50 }, (_, at) => 59 - at));
+    await sync.stop();
+  });
+
+  it("tells a write that the person took back from a refused one, and keeps nothing after a sign-out", async () => {
+    f.hold(f.tab());
+    const sync = tabSync(f.hub, f.ports);
+    const replica = sync.open({ ...boardSpec(), instant: runner.instant });
+    await until(() => expect(replica.status.phase).toBe("current"));
+    f.drop();
+    await until(() => expect(replica.status.phase).toBe("retrying"));
+    const made = await replica.write("cards.setBody", { id: "a", body: "offline" });
+    expect(await replica.cancelWrite(made.id)).toBe(true);
+    await made.settled;
+    const about = () => sync.inspect().replicas[0].writes;
+    expect(about()).toMatchObject({ counts: { cancelled: 1 }, unconfirmed: [{ id: made.id, ending: "cancelled", undone: true }] });
+    await sync.signOut();
+    replica.noteWrite({ method: "cards.add", args: null, madeAt: 1 }, { outcome: "unknown" });
+    expect(about()).toEqual({ counts: {}, unconfirmed: [] });
+  });
+
+  it("names the writes of a closed tab that were refused", async () => {
+    f.board.refuse.add("cards.setBody");
+    f.board.holdMutations = true;
+    const holding = f.tab();
+    f.hold(holding);
+    const sync = tabSync(f.hub, f.ports);
+    const replica = sync.open(boardSpec());
+    await until(() => expect(replica.status.phase).toBe("current"));
+    const closing = f.tab();
+    closing.open();
+    await until(() => expect(closing.status()?.phase).toBe("current"));
+    await closing.write("cards.setBody", { id: "a", body: "house!" }, "w1");
+    closing.send({ t: "bye" });
+    f.board.release();
+    await until(() => expect(sync.inspect().replicas[0].late).toMatchObject([{ id: "w1", method: "cards.setBody", outcome: "refused", error: { code: "forbidden" } }]));
+    expect(sync.inspect().replicas[0].writes.unconfirmed).toEqual([]);
     await sync.stop();
   });
 

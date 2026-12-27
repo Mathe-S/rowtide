@@ -4,6 +4,12 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## Unreleased
+
+- **The inspector lists the writes that didn't go through**: refused, too old, unknown or
+  taken back, of this tab and of earlier visits, with why. `ReplicaHandle.noteWrite` adds
+  those that a page sends with code of its own.
+
 ## 0.3.0-beta.3
 
 Under the npm tag `next`. Fixes rare faults in how a waiting write ends as a tab or the
