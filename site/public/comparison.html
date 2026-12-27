@@ -1,0 +1,72 @@
+<!doctype html>
+<!-- Made from docs/comparison.md by site/pages.mjs. Change the guide. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rowtide compared with Zero, Electric, PowerSync and LiveStore</title>
+<meta name="description" content="What each sync engine needs, keeps and allows, from its own documentation, and when to take another one than Rowtide.">
+<link rel="canonical" href="https://rowtide.dev/comparison">
+<meta name="theme-color" content="#121413">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Rowtide">
+<meta property="og:url" content="https://rowtide.dev/comparison">
+<meta property="og:title" content="Rowtide compared with Zero, Electric, PowerSync and LiveStore">
+<meta property="og:description" content="What each sync engine needs, keeps and allows, from its own documentation, and when to take another one than Rowtide.">
+<meta property="og:image" content="https://rowtide.dev/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="guide">
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <div class="wrap">
+    <a class="mark" href="/"><svg viewBox="0 0 26 24" width="26" height="24" aria-hidden="true"><rect class="mark-owner" x="6" width="20" height="6" rx="1.5"/><rect class="mark-object" y="9" width="20" height="6" rx="1.5"/><rect class="mark-member" x="4" y="18" width="20" height="6" rx="1.5"/></svg>Rowtide</a>
+    <nav aria-label="Main">
+      <a class="wide-only" href="/comparison">Comparison</a>
+      <a class="wide-only" href="/benchmarks">Benchmarks</a>
+      <a href="https://github.com/Mathe-S/rowtide#guides">Guides</a>
+      <a class="wide-only" href="https://github.com/Mathe-S/rowtide/tree/main/examples">Examples</a>
+      <a href="https://github.com/Mathe-S/rowtide">GitHub</a>
+    </nav>
+  </div>
+</header>
+<main id="main" tabindex="-1">
+<article class="wrap">
+<h1>Rowtide and other sync engines</h1>
+<p>Four others that people weigh against Rowtide, from their own documentation as it was on <strong>27 December 2026</strong>. We haven't used them in production and didn't measure them. They change quickly: follow the links, and <a href="https://github.com/Mathe-S/rowtide/issues">tell us</a> what is wrong here.</p>
+<h2>In short</h2>
+<p>Take <strong>Rowtide</strong> when all of this is true:</p>
+<ul><li>You are on Cloudflare, or fine with being there.</li><li>What people share falls into pieces of its own: a board, a team, a class, a document. Each becomes one Durable Object.</li><li>People in the same piece may see different rows or columns.</li><li>What they write offline has to survive a closed browser.</li></ul>
+<p>Take something else when one of these is:</p>
+<ul><li><strong>You have a Postgres database that stays the source of truth.</strong> Zero, Electric and PowerSync read from it. Rowtide holds the rows itself.</li><li><strong>You need native mobile applications.</strong> PowerSync has SDKs for Swift, Kotlin, Flutter and .NET. Rowtide is for browsers.</li><li><strong>You need something stable, with a company behind it.</strong> Zero and PowerSync are past their betas. Rowtide is in beta, has one maintainer and one application in production.</li><li><strong>You want a history of events rather than rows.</strong> That is what LiveStore is.</li><li><strong>Several people type in one text.</strong> That needs a type that merges, such as <a href="https://github.com/yjs/yjs">Yjs</a>. In Rowtide the last write wins.</li><li><strong>People ask questions over everything.</strong> One Rowtide query reads one object.</li></ul>
+<h2>Side by side</h2>
+<div class="scroll wide" tabindex="0" role="region" aria-label="Table"><table><thead><tr><td></td><th scope="col">Rowtide</th><th scope="col"><a href="https://zero.rocicorp.dev">Zero</a></th><th scope="col"><a href="https://electric.ax">Electric</a> with <a href="https://tanstack.com/db">TanStack DB</a></th><th scope="col"><a href="https://powersync.com">PowerSync</a></th><th scope="col"><a href="https://livestore.dev">LiveStore</a></th></tr></thead><tbody><tr><th scope="row">Rows live in</th><td>A Durable Object for each piece</td><td>Your Postgres</td><td>Your Postgres</td><td>Your Postgres, MongoDB, MySQL or SQL Server (<a href="https://docs.powersync.com/resources/feature-status">state of each</a>)</td><td>A log of events</td></tr><tr><th scope="row">You run</th><td>One Worker</td><td><a href="https://zero.rocicorp.dev/docs/self-host">zero-cache and an API server</a>, or their cloud</td><td><a href="https://electric.ax/docs/sync/guides/deployment">The Electric service</a>, a proxy that checks access, and an API for writes</td><td><a href="https://docs.powersync.com/architecture/powersync-service">The PowerSync Service with a database of its own</a>, or their cloud, and an API for writes</td><td><a href="https://docs.livestore.dev/llms.txt">A sync backend</a>: Cloudflare, Electric, S2 or yours</td></tr><tr><th scope="row">The browser keeps</th><td>A SQLite file with the rows the person's role may see</td><td><a href="https://zero.rocicorp.dev/docs/queries">IndexedDB</a> with the results of queries in use</td><td>Memory, or <a href="https://tanstack.com/db/latest/docs/guides/sqlite-persistence">a SQLite file</a></td><td><a href="https://docs.powersync.com/client-sdks/reference/javascript-web-storage">A SQLite database</a></td><td><a href="https://docs.livestore.dev/platform-adapters/web-adapter">A SQLite file</a></td></tr><tr><th scope="row">Which rows</th><td>A rule for each role</td><td><a href="https://zero.rocicorp.dev/docs/auth">Your query's code on the server</a></td><td><a href="https://electric.ax/docs/sync/guides/auth">A filter that your proxy sets</a></td><td><a href="https://docs.powersync.com/sync/streams/overview">Queries in the service's configuration</a></td><td><a href="https://docs.livestore.dev/patterns/auth">Access to a whole store</a>, checked by your code</td></tr><tr><th scope="row">Which columns</th><td>In the same rule, which can also mask one</td><td><a href="https://zero.rocicorp.dev/docs/status">Planned for 2026</a></td><td><a href="https://electric.ax/docs/sync/guides/shapes">A list that your proxy sets</a></td><td>In the same queries</td><td>Not described</td></tr><tr><th scope="row">Reading offline</th><td>Yes</td><td>Yes, what was synced</td><td>Yes, with the SQLite file</td><td>Yes</td><td>Yes</td></tr><tr><th scope="row">Writing offline</th><td>Yes, for up to 7 days or your own limit, also through a closed browser</td><td><a href="https://zero.rocicorp.dev/docs/when-to-use">Not supported</a>: writes queue while it reconnects, <a href="https://zero.rocicorp.dev/docs/connection">a minute by default</a>, and are then rejected</td><td>With <a href="https://tanstack.com/db/latest/docs/guides/offline-transactions">a package that keeps them</a></td><td>Yes, in an upload queue</td><td><a href="https://docs.livestore.dev/patterns/offline">Yes</a></td></tr><tr><th scope="row">The last word on a write</th><td>The same method, run again in the Durable Object</td><td><a href="https://zero.rocicorp.dev/docs/mutators">Your mutator on the server</a></td><td><a href="https://electric.ax/docs/sync/guides/writes">Your API</a></td><td><a href="https://docs.powersync.com/handling-writes/write-path/overview">Your API</a></td><td><a href="https://docs.livestore.dev/building-with-livestore/syncing">The order of events on the server</a></td></tr><tr><th scope="row">Looking inside</th><td><a href="https://github.com/Mathe-S/rowtide/blob/main/docs/inspector.md">A panel</a> in the page</td><td><a href="https://zero.rocicorp.dev/docs/debug/inspector">An API in the console</a></td><td>We found none described</td><td><a href="https://docs.powersync.com/tools/devtools-overview">A panel</a>, in development</td><td><a href="https://docs.livestore.dev/building-with-livestore/devtools">A panel</a></td></tr><tr><th scope="row">Pages in</th><td>React. Vue, Svelte and Solid <a href="https://github.com/Mathe-S/rowtide/blob/main/docs/tanstack-db.md">with TanStack DB</a></td><td>React, Solid, React Native</td><td>What TanStack DB supports</td><td>The common ones, and native applications</td><td>React, Solid, Svelte, Vue, Expo</td></tr><tr><th scope="row">State</th><td>Beta</td><td><a href="https://zero.rocicorp.dev/docs/status">Generally available</a> since March 2026</td><td>Electric 1.x, TanStack DB in release candidates. Electric's own cloud <a href="https://electric.ax/blog/2026/08/11/electric-joining-databricks">is winding down</a></td><td><a href="https://docs.powersync.com/resources/feature-status">Generally available</a> on the web and in native SDKs</td><td><a href="https://docs.livestore.dev/misc/state-of-the-project">Beta</a></td></tr><tr><th scope="row">Licence</th><td>Apache-2.0</td><td>Apache-2.0</td><td>Apache-2.0</td><td>Apache-2.0, a <a href="https://powersync.com/legal/licensing-terms">commercial licence</a> for its cloud</td><td>Apache-2.0</td></tr></tbody></table></div>
+<p>"Not described" and "none described" mean that we didn't find it in their guides, not that it can't be done.</p>
+<h2>What each does better</h2>
+<ul><li><strong>Zero</strong> answers a query from the device first and then from the whole database, and keeps the answer current without running it again. You don't cut your data into pieces.</li><li><strong>Electric</strong> sends the same rows to very many people through a cache, since what it sends is plain HTTP.</li><li><strong>PowerSync</strong> runs in the most places, and leaves your database and your API as they are.</li><li><strong>LiveStore</strong> can say how everything came to be, as it keeps every event, and its developer tools show it.</li></ul>
+<p>All four have been used by more applications than Rowtide has.</p>
+<h2>Others on Durable Objects</h2>
+<p>Rowtide isn't the only one there. <a href="https://docs.livestore.dev/sync-providers/cloudflare/">LiveStore</a> can keep its events in Durable Objects. <a href="https://tinybase.org/guides/integrations/cloudflare-durable-objects">TinyBase</a> syncs a store through one, <a href="https://tldraw.dev/docs/sync">tldraw sync</a> a whiteboard, and <a href="https://github.com/cloudflare/partykit/tree/main/packages/y-partyserver">y-partyserver</a> a Yjs document. Cloudflare's own <a href="https://github.com/cloudflare/partykit/tree/main/packages/partysync">PartySync</a> is an experiment.</p>
+<p>What Rowtide adds is the combination: SQLite on both sides, rows and columns by role, and your own methods run again on the server for what was written offline.</p>
+<h2>Their numbers</h2>
+<p>Each measured itself, on its own data and machines, so the numbers can't be set side by side: <a href="https://zero.rocicorp.dev/docs/release-notes/1.13">Zero</a>, <a href="https://electric.ax/docs/sync/reference/benchmarks">Electric</a>, <a href="https://docs.powersync.com/resources/performance-and-limits">PowerSync</a>, <a href="https://docs.livestore.dev/misc/performance">LiveStore</a>, and <a href="/benchmarks">Rowtide</a>.</p>
+</article>
+</main>
+<footer>
+  <div class="wrap">
+    <span>Rowtide, Apache-2.0</span>
+    <nav aria-label="Footer">
+      <a href="/benchmarks">Benchmarks</a>
+      <a href="/comparison">Comparison</a>
+      <a href="https://github.com/Mathe-S/rowtide/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/Mathe-S/rowtide/blob/main/ROADMAP.md">Roadmap</a>
+      <a href="https://github.com/Mathe-S/rowtide/blob/main/SECURITY.md">Security</a>
+      <a href="https://www.npmjs.com/package/@rowtide/sync">npm</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

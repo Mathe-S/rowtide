@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rowtide: a sync engine for web apps on Cloudflare</title>
-<meta name="description" content="Rowtide keeps a SQLite replica in each browser, with only the rows a person’s role may see, and a Durable Object keeps them in step. Open source, in beta.">
+<title>Rowtide: a sync engine for Cloudflare Durable Objects</title>
+<meta name="description" content="Rowtide keeps a SQLite replica in each browser, with only the rows a person’s role may see, and a Durable Object keeps them in step. Works offline. Open source, in beta.">
 <link rel="canonical" href="https://rowtide.dev/">
 <meta name="theme-color" content="#121413">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Rowtide">
 <meta property="og:url" content="https://rowtide.dev/">
-<meta property="og:title" content="A sync engine that sends each role its own rows">
-<meta property="og:description" content="For web apps on Cloudflare: a SQLite replica in each browser, kept in step by a Durable Object.">
+<meta property="og:title" content="A sync engine for Cloudflare Durable Objects">
+<meta property="og:description" content="A SQLite replica in each browser, with only the rows its role may see, kept in step by a Durable Object.">
 <meta property="og:image" content="https://rowtide.dev/share.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -39,6 +39,8 @@
   <div class="wrap">
     <a class="mark" href="/"><svg viewBox="0 0 26 24" width="26" height="24" aria-hidden="true"><rect class="mark-owner" x="6" width="20" height="6" rx="1.5"/><rect class="mark-object" y="9" width="20" height="6" rx="1.5"/><rect class="mark-member" x="4" y="18" width="20" height="6" rx="1.5"/></svg>Rowtide</a>
     <nav aria-label="Main">
+      <a class="wide-only" href="/comparison">Comparison</a>
+      <a class="wide-only" href="/benchmarks">Benchmarks</a>
       <a href="https://github.com/Mathe-S/rowtide#guides">Guides</a>
       <a class="wide-only" href="https://github.com/Mathe-S/rowtide/tree/main/examples">Examples</a>
       <a href="https://github.com/Mathe-S/rowtide">GitHub</a>
@@ -49,9 +51,9 @@
 <main id="main" tabindex="-1">
   <section class="hero">
     <div class="wrap">
-      <h1>A sync engine that sends each role its own rows</h1>
+      <h1>A sync engine for Cloudflare Durable Objects</h1>
       <div class="lead">
-        <p>For web apps on Cloudflare. Each browser reads and writes its own SQLite replica, and a Durable Object keeps them all in step.</p>
+        <p>Each browser reads and writes its own SQLite replica, with only the rows its role may see. A Durable Object keeps them all in step.</p>
         <div class="actions">
           <a class="button" href="https://github.com/Mathe-S/rowtide/blob/main/docs/quickstart.md">Read the quickstart</a>
           <a class="button quiet" href="https://github.com/Mathe-S/rowtide">View on GitHub</a>
@@ -131,6 +133,19 @@
       </div>
     </section>
 
+    <section class="proof">
+      <div class="wrap">
+        <h2>Cut off 391 times, and nothing was lost</h2>
+        <!-- The numbers are docs/benchmarks.md's. -->
+        <div>
+          <p>For 3 hours 26 minutes, four devices wrote to a deployed Worker while a script cut their connections and deployed new code. All 6,517 writes were accounted for, and every replica matched the server.</p>
+          <p>In a browser with 100,000 saved rows, the page shows its list 95 ms after a visit starts, and a click shows in 2 ms.</p>
+          <p class="more"><a href="/benchmarks">Read the numbers, or run them yourself</a></p>
+          <p class="more"><a href="/comparison">Compare with Zero, Electric, PowerSync and LiveStore</a></p>
+        </div>
+      </div>
+    </section>
+
     <section>
       <div class="wrap">
         <h2>What stays in your code</h2>
@@ -175,6 +190,8 @@
   <div class="wrap">
     <span>Rowtide, Apache-2.0</span>
     <nav aria-label="Footer">
+      <a href="/benchmarks">Benchmarks</a>
+      <a href="/comparison">Comparison</a>
       <a href="https://github.com/Mathe-S/rowtide/blob/main/CHANGELOG.md">Changelog</a>
       <a href="https://github.com/Mathe-S/rowtide/blob/main/ROADMAP.md">Roadmap</a>
       <a href="https://github.com/Mathe-S/rowtide/blob/main/SECURITY.md">Security</a>

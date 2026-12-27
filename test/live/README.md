@@ -112,8 +112,8 @@ write in twenty took up to 4 seconds to reach the last of 1,000 devices.
 
 Devices that wrote for eight minutes while the Worker was deployed three
 times lost nothing: 1,295 writes, 85 cut connections, and every replica the
-same as a new snapshot at each of seven stops. A whole day of it hasn't been
-run yet.
+same as a new snapshot at each of seven stops. The longer runs since then are in
+[the benchmarks](../../docs/benchmarks.md#is-anything-lost).
 
 The rows were one letter repeated, which compresses to almost nothing, so
 the times of the snapshots say nothing about real ones. What the object

@@ -11,7 +11,8 @@ export async function serve() {
   const policy = /Content-Security-Policy: (.+)/.exec(await readFile(path.join(root, "_headers"), "utf8"))[1];
   const server = createServer(async (request, response) => {
     const name = new URL(request.url, "http://site").pathname;
-    const file = path.join(root, name === "/" ? "index.html" : path.normalize(name));
+    // As Cloudflare does, a page is at its name without `.html`.
+    const file = path.join(root, name === "/" ? "index.html" : path.extname(name) ? path.normalize(name) : path.normalize(name) + ".html");
     const headers = { "content-security-policy": policy, "content-type": types[path.extname(file)] ?? "application/octet-stream" };
     const body = file.startsWith(root) ? await readFile(file).catch(() => null) : null;
     if (body) response.writeHead(200, headers).end(body);

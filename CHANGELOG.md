@@ -9,6 +9,8 @@ such change is listed here with what to do about it.
 - **The inspector lists the writes that didn't go through**: refused, too old, unknown or
   taken back, of this tab and of earlier visits, with why. `ReplicaHandle.noteWrite` adds
   those that a page sends with code of its own.
+- **[Benchmarks](docs/benchmarks.md) and [a comparison](docs/comparison.md)** with Zero,
+  Electric, PowerSync and LiveStore. `pnpm bench:browser` measures what a person waits.
 
 ## 0.3.0-beta.3
 

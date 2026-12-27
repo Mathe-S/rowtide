@@ -1,16 +1,18 @@
 # Rowtide
 
-[![Rowtide: a sync engine that sends each role its own rows](https://raw.githubusercontent.com/Mathe-S/rowtide/main/.github/images/header.jpg)](https://rowtide.dev)
+[![Rowtide: a sync engine for Cloudflare Durable Objects](https://raw.githubusercontent.com/Mathe-S/rowtide/main/.github/images/header.jpg)](https://rowtide.dev)
 
 [![npm](https://img.shields.io/npm/v/@rowtide/sync/next?label=npm&color=1f6feb)](https://www.npmjs.com/package/@rowtide/sync)
 [![CI](https://github.com/Mathe-S/rowtide/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mathe-S/rowtide/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-1f6feb)](LICENSE)
 
-Live, multi-user and offline data for web applications on Cloudflare. Each browser keeps
-a SQLite replica of the rows its person may see, reads it without a request and writes to
-it at once. A Durable Object holds every row and has the last word.
+A sync engine for Cloudflare Durable Objects: live, multi-user and offline data for web
+applications. Each browser keeps a SQLite replica of the rows its person may see, reads it
+without a request and writes to it at once. A Durable Object holds every row and has the
+last word.
 
 [**Try the demo**](https://demo.rowtide.dev) · [Quickstart](docs/quickstart.md) · [Guides](#guides) ·
+[Benchmarks](docs/benchmarks.md) · [Comparison](docs/comparison.md) ·
 [npm](https://www.npmjs.com/package/@rowtide/sync) · [rowtide.dev](https://rowtide.dev)
 
 [![One board on a laptop, up to date, and on a phone that is offline. The phone has a card more, and says that one change waits.](https://raw.githubusercontent.com/Mathe-S/rowtide/main/.github/images/demo.png)](https://demo.rowtide.dev)
@@ -167,6 +169,16 @@ and the rules that only it has, and [sync.ts](examples/notes/sync.ts), the brows
 No Drizzle, or a Durable Object of your own? [The low-level entries](docs/low-level.md) are the
 engine under the kit. For Vue, Svelte or Solid there is [TanStack DB](docs/tanstack-db.md).
 
+## Does it hold?
+
+On 26 December 2026 four devices wrote to a deployed Worker for 3 hours and 26 minutes, while a
+script cut their connections 391 times and deployed new code. All 6,517 writes were accounted
+for, and every replica matched the server. With 100,000 saved rows a page shows its list 95 ms
+after a visit starts, and a click shows in 2 ms.
+
+[The benchmarks](docs/benchmarks.md) say how that was measured, what hasn't been shown yet, and
+how to run it yourself.
+
 ## Is it for you?
 
 - **Cloudflare only.** The server half needs Durable Objects with SQLite storage.
@@ -176,6 +188,9 @@ engine under the kit. For Vue, Svelte or Solid there is [TanStack DB](docs/tanst
   late ([writes](docs/writes.md#days-later)).
 - **One maintainer,** and one application in production.
 
+[The comparison](docs/comparison.md) says when to take Zero, Electric, PowerSync or LiveStore
+instead.
+
 ## Guides
 
 | Guide | What it covers |
@@ -183,6 +198,7 @@ engine under the kit. For Vue, Svelte or Solid there is [TanStack DB](docs/tanst
 | **Start** | |
 | [Quickstart](docs/quickstart.md) | A new application: what is in it, and how to change it |
 | [An application you have](docs/existing-app.md) | Your sign-in, your roles and the rows you have |
+| [Comparison](docs/comparison.md) | Rowtide beside Zero, Electric, PowerSync and LiveStore |
 | [Setup](docs/setup.md) | React, Vite, Workers and browser storage |
 | [Examples](examples/README.md) | Applications that run, to copy from |
 | **Build** | |
@@ -196,6 +212,7 @@ engine under the kit. For Vue, Svelte or Solid there is [TanStack DB](docs/tanst
 | **Check and run** | |
 | [Test your application](docs/testing.md) | Two people in a browser, really offline, and what each received |
 | [The inspector](docs/inspector.md) | A panel that shows what sync is doing |
+| [Benchmarks](docs/benchmarks.md) | What it costs, what a cut connection does, and how to measure both |
 | [Recovery](docs/recovery.md) | What mends itself, and troubleshooting |
 | [Limitations](docs/limitations.md) | Limits, supported browsers, stability and upgrades |
 | **Under it** | |
