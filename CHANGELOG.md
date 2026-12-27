@@ -4,6 +4,11 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## Unreleased
+
+- **[Benchmarks](docs/benchmarks.md) and [a comparison](docs/comparison.md)** with Zero,
+  Electric, PowerSync and LiveStore. `pnpm bench:browser` measures what a person waits.
+
 ## 0.3.0-beta.3
 
 Under the npm tag `next`. Fixes rare faults in how a waiting write ends as a tab or the

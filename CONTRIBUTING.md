@@ -140,6 +140,10 @@ the engine slower, not how long a person waits. `--compare old.json` names
 what is 20% slower. A pull request is compared with its base branch in CI;
 the result is a note in the job's summary, not a failure.
 
+`pnpm bench:browser` measures what a person waits, in Chromium with a saved
+replica and a local Durable Object. [The benchmarks](docs/benchmarks.md) are
+its numbers: measure again when a release changes them.
+
 `pnpm live` asks a real server what these can't: billed rows, message and
 memory limits, and a long run with real hubs, sockets and replicas. It
 works without an account too ([test/live/](test/live/README.md)).
