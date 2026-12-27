@@ -40,18 +40,21 @@ Then set `ROWTIDE_LIVE_URL` and `ROWTIDE_LIVE_KEY` and run `pnpm live`.
 
 ## Run a whole day
 
-Once a week before 1.0, with a deploy every hour:
+Four times before 1.0, with a deploy every hour:
 
 ```sh
 mkdir -p test/live/runs
-caffeinate -is pnpm live --soak 1440 --deploy 60 --max-rows 400000 --out test/live/runs/day.json
+caffeinate -s pnpm live --soak 1440 --deploy 60 --max-rows 400000 --out test/live/runs/day.json
 ```
 
-`caffeinate` keeps a Mac awake, but only while its lid is open, and all day
-only on its charger. A deploy sends the code of this checkout, so leave the
-checkout alone until the run ends. A lost network doesn't fail the run
-unless it lasts an hour: `askedAgain` in the results counts the questions
-that had to be asked again.
+The 24 hours are those in which the machine is awake and the server answers.
+A laptop may sleep or lose its network meanwhile: the run goes on after it,
+and first checks that every device came back with nothing lost. So it may
+take a few days. Restarting the machine ends it.
+
+`caffeinate -s` keeps a Mac on its charger awake while its lid is open. A
+deploy sends the code of this checkout, so leave the checkout alone until
+the run ends.
 
 ## What it can cost
 

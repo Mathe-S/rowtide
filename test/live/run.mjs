@@ -91,17 +91,18 @@ const left = (stats) => (count(stats), maxRows - spent.written);
 const result = { url: new URL(url).hostname.replace(/\..*/, ""), at: new Date().toISOString(), build: started.build };
 let failed = false;
 if (options.soak) {
-  const deploys = options.deploy
-    ? setInterval(
-        () => {
-          // A deploy with nothing changed still starts every object anew.
-          execFile("pnpm", ["dlx", WRANGLER, "deploy", "--config", config], (error) => say(error ? `A deploy failed: ${error.message}` : "Deployed."));
-        },
-        Number(options.deploy) * 60_000,
-      )
-    : null;
-  result.soak = await soak({ client, object, say, minutes: Number(options.soak), everyMs: Number(options["every-ms"]), restMs: Number(options["rest-minutes"]) * 60_000, left });
-  clearInterval(deploys);
+  const deploy = options.deploy && {
+    everyMs: Number(options.deploy) * 60_000,
+    // One with nothing changed still starts every object anew.
+    run: () =>
+      new Promise((resolve) =>
+        execFile("pnpm", ["dlx", WRANGLER, "deploy", "--config", config], (error) => {
+          say(error ? `A deploy failed: ${error.message}` : "Deployed.");
+          resolve(!error);
+        }),
+      ),
+  };
+  result.soak = await soak({ client, object, say, minutes: Number(options.soak), everyMs: Number(options["every-ms"]), restMs: Number(options["rest-minutes"]) * 60_000, left, deploy });
   failed = result.soak.problems.length > 0;
   say(failed ? `Failed:\n${result.soak.problems.slice(0, 20).join("\n")}` : `Nothing lost: ${JSON.stringify(result.soak)}`);
 } else {
