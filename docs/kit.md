@@ -146,7 +146,18 @@ load: query({ server: true, run: ({ db }) => db.select({ size: sum(tasks.size) }
 
 A query has to be one of those, or it fails, when it reads what the rules can't be
 applied to: a `notSent` table, a view, a table that isn't in `schema` such as a
-full-text index, or a table named with its schema (`main.tasks`).
+full-text index, a table named with its schema (`main.tasks`), or several statements
+in one text.
+
+For a role that doesn't see all of a table, the server puts a query in the table's
+place. What follows from that:
+
+- SQL written by hand can't use the table's `rowid` or `INDEXED BY`, nor give a `WITH`
+  the name of a table.
+- The values in the rules count among the 100 that Cloudflare lets one statement
+  have. Ask for a long list of IDs in parts.
+- A `NOT NULL` column that isn't sent has its default, or else `0` or an empty text.
+  An empty text isn't JSON: give a column with `mode: "json"` a default in the migration.
 
 ### Arguments
 

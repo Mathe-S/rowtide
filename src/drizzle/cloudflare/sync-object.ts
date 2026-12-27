@@ -55,7 +55,7 @@ import { migrate } from "./migrate.js";
 import { rulesProblem } from "./rule-check.js";
 import { answered, isLocal, MAX_CALL_BYTES, MAX_CATCH_UP_BYTES, refused, routeOf, saysTooLarge, textWithin, TOO_LARGE } from "./routes.js";
 import { schemaProblem } from "./schema-check.js";
-import { visibleStatements, type RewriteStatement } from "./visible-statements.js";
+import { visibleStatements, type AskedStatements, type RewriteStatement } from "./visible-statements.js";
 
 /**
  * The Durable Object of a described object (`defineObject`): the
@@ -138,6 +138,7 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   #tracked: Tracked | null = null;
   /** While a query runs: makes its statements read only what the caller may see. */
   #narrowed: RewriteStatement | null = null;
+  readonly #asked: AskedStatements = new Map();
   /** While `roleOf` runs. */
   #derivingRole = false;
   /** Something async was called in a transaction: what is left of it still runs, and must not write. */
@@ -177,6 +178,7 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
     ) as unknown as Db<S>;
     // Answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+    const rules = withDependencies(this.#db, definition.sync, this.#tables, (error) => this.#report(error, "definition"));
     void ctx.blockConcurrencyWhile(async () => {
       // The name in its address, which a host may map to another ID; the same before the first request as after it.
       const kept = await ctx.storage.get<unknown>([NAME_KEY, "name"]);
@@ -186,11 +188,11 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
         migrate(ctx.storage.sql, definition.migrations);
         createSyncTables(ctx.storage.sql);
         reconcileTriggers(ctx.storage, definition.sync);
-        this.#problem = schemaProblem(ctx.storage.sql, definition.schema) ?? rulesProblem(ctx.storage, this.#db, definition.sync, this.#schemaVersion);
+        this.#problem = schemaProblem(ctx.storage.sql, definition.schema) ?? rulesProblem(ctx.storage, this.#db, rules, this.#schemaVersion);
       });
       if (this.#problem) this.#report(new Error(this.#problem), "definition");
     });
-    this.#source = { db: this.#db, sql: ctx.storage.sql, rules: withDependencies(this.#db, definition.sync, this.#tables), build: drizzleSql };
+    this.#source = { db: this.#db, sql: ctx.storage.sql, rules, build: drizzleSql };
     this.#sync = new SocketSync<SQL, Db<S>, Caller>({
       ctx,
       source: this.#source,
@@ -460,7 +462,7 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       try {
         const context = this.#context(method, caller, Date.now());
         const role = context.role as string | null;
-        if (!method.server) this.#narrowed = visibleStatements(this.#source, this.#tables, role === null ? null : { userId: caller.userId, identity: caller.identity, role }, name);
+        if (!method.server) this.#narrowed = visibleStatements(this.#source, this.#tables, role === null ? null : { userId: caller.userId, identity: caller.identity, role }, name, this.#asked);
         const value = this.#inOneTurn(name, () => method.run(context, args));
         if (tracked.written.size) throw new Error(`${name} is a query, but it writes ${[...tracked.written].join(", ")}: make it a mutation`);
         // A write to one of these can change which rows it is given.

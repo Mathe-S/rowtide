@@ -157,8 +157,11 @@ and, for the whole table:
   sees, or what a mask makes of them. The kit's object finds those that the SQL
   of a condition, a mask or a scope reads (`withDependencies`), so name one only to
   say more of it, or when a condition reads it for some people and not for others.
-  A host with an object of its own names them all. Wrap one in `own()` when its writes change visibility only for the
-  people its written rows belong to; that table needs a rule with a `scope`.
+  To find them it builds each condition for a made-up caller. One that fails on any
+  text for an ID is reported, with the phase `definition`, unless the rule names a table.
+  A host with an object of its own names them all. Wrap one in `own()` when its
+  writes change visibility only for the people its written rows belong to; that
+  table needs a rule with a `scope`.
   Wrap one in `on()` when each row depends on [one row](#dependencies-on-one-row)
   of it.
 - `history`: a condition for rows kept out of every role's replicas.

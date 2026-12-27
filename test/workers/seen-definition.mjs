@@ -5,7 +5,8 @@ import { all, defineObject, notSent, text, visibility } from "../../src/drizzle/
 /**
  * An object whose roles see different rows of it, for what a query answers
  * (visible-queries.workers.mjs). No `dependsOn` is written, and a rule reads
- * tables of which its role is sent nothing.
+ * tables of which its role is sent nothing. The migration writes one column
+ * in another case than the schema, which is the same to SQLite.
  *
  * | Table   | lead      | member                          | guest                |
  * |---------|-----------|---------------------------------|----------------------|
@@ -34,7 +35,7 @@ export const seen = defineObject({
       tag: "0000_seen",
       sql: `CREATE TABLE folders (id TEXT PRIMARY KEY NOT NULL, open INTEGER NOT NULL);
 --> statement-breakpoint
-CREATE TABLE pages (id TEXT PRIMARY KEY NOT NULL, folder_id TEXT NOT NULL, title TEXT NOT NULL, secret TEXT, rank INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'plain');
+CREATE TABLE pages (id TEXT PRIMARY KEY NOT NULL, folder_id TEXT NOT NULL, title TEXT NOT NULL, secret TEXT, rank INTEGER NOT NULL, Kind TEXT NOT NULL DEFAULT 'plain');
 --> statement-breakpoint
 CREATE INDEX pages_by_folder ON pages (folder_id);
 --> statement-breakpoint

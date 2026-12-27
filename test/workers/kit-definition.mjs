@@ -7,8 +7,8 @@ import { all, defineObject, notSent, Refusal, text } from "../../src/drizzle/ind
 const items = sqliteTable("items", { id: textColumn("id").primaryKey(), title: textColumn("title").notNull(), secret: textColumn("secret") });
 const audit = sqliteTable("audit", { id: textColumn("id").primaryKey() });
 
-/** `visible`: which titles a guest sees, for a rule that changes. */
-export const kitObject = ({ visible = "public", rulesRevision, columns = ["id", "title"] } = {}) =>
+/** `visible`: which titles a guest sees, for a rule that changes. `rule`: another rule for the items, made of the tables. */
+export const kitObject = ({ visible = "public", rulesRevision, columns = ["id", "title"], rule } = {}) =>
   defineObject({
     kind: "kit",
     schema: { items, audit },
@@ -19,7 +19,7 @@ export const kitObject = ({ visible = "public", rulesRevision, columns = ["id", 
     roles: ["owner", "guest"],
     roleOf: ({ caller }) => /^(owner|guest)/.exec(caller.userId)?.[1] ?? null,
     visibility: {
-      items: { owner: all, guest: { rows: () => eq(items.title, visible), columns } },
+      items: rule?.({ items, audit }) ?? { owner: all, guest: { rows: () => eq(items.title, visible), columns } },
       audit: notSent("only the server reads it"),
     },
     rulesRevision,

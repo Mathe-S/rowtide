@@ -6,12 +6,13 @@
  * compares them, and may be of anything: a table, a `WITH` name, a table
  * function. A written table counts as read too. `qualified`: one is named
  * with its schema (`main.card`), which no `WITH` name can stand in for.
+ * `several`: the text holds more than one statement.
  */
-export type StatementTables = { read: ReadonlySet<string>; written: ReadonlySet<string>; qualified: boolean };
+export type StatementTables = { read: ReadonlySet<string>; written: ReadonlySet<string>; qualified: boolean; several: boolean };
 
 const TOKEN = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|[\p{L}_][\p{L}\p{N}_$]*|[(),.;]/gu;
-/** Words after which a FROM's list of tables is over. */
-const ENDS_LIST = new Set(["select", "where", "group", "order", "having", "limit", "window", "union", "intersect", "except", "set", "returning", "values"]);
+/** Words after which a FROM's list of tables is over. Not `window`, which may also be a table's or a column's name. */
+const ENDS_LIST = new Set(["select", "where", "group", "order", "having", "limit", "union", "intersect", "except", "set", "returning", "values"]);
 const VERBS = new Set(["select", "values", "insert", "replace", "update", "delete"]);
 
 export function tablesIn(statement: string): StatementTables {
@@ -24,11 +25,15 @@ export function tablesIn(statement: string): StatementTables {
   let verb: string | null = null;
   let target = false;
   let qualified = false;
+  let ended = false;
+  let several = false;
   let before = "";
   for (const [token] of statement.matchAll(TOKEN)) {
     if (token.startsWith("--") || token.startsWith("/*")) continue;
     const last = before;
     before = token.toLowerCase();
+    if (token === ";") ended = true;
+    else if (ended) several = true;
     if (token === "(") {
       outer.push({ next: false, list: at.list });
       // `FROM (…)` holds a query, or more tables; `IN (…)` a query or values.
@@ -48,6 +53,8 @@ export function tablesIn(statement: string): StatementTables {
         verb = word;
         target = word !== "select" && word !== "values";
       }
+      // `IS DISTINCT FROM` compares two values.
+      if (word === "from" && last === "distinct") continue;
       if (word === "from" || word === "join") at = { next: true, list: true };
       else if (word === "into" || word === "in" || (word === "update" && last !== "do")) at.next = true;
       else if (word && ENDS_LIST.has(word)) at = { next: false, list: false };
@@ -61,5 +68,5 @@ export function tablesIn(statement: string): StatementTables {
       }
     }
   }
-  return { read, written, qualified };
+  return { read, written, qualified, several };
 }

@@ -106,7 +106,7 @@ describe("a query on the server", () => {
     const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const ids = async (text) => {
       const answer = await ask(name, MEMBER, "raw", { text });
-      return answer.ok ? answer.value.map(({ id }) => id) : (said.mock.lastCall[0].match(/reads .*?(?=[,.] )|syntax error|duplicate WITH/)?.[0] ?? said.mock.lastCall[0]);
+      return answer.ok ? answer.value.map(({ id }) => id) : (said.mock.lastCall[0].match(/(?:reads|writes) .*?(?=[,.:] )|syntax error|duplicate WITH/)?.[0] ?? said.mock.lastCall[0]);
     };
     for (const text of [
       "SELECT id FROM pages",
@@ -122,6 +122,12 @@ describe("a query on the server", () => {
       "SELECT (SELECT group_concat(id) FROM pages) AS id",
       "/* first */ WITH x AS (SELECT * FROM pages) SELECT id FROM x",
       "-- first\nWITH RECURSIVE x AS (SELECT id FROM pages) SELECT id FROM x",
+      "SELECT id FROM pages;",
+      "SELECT p.id FROM folders window, pages p",
+      "SELECT p.id FROM (SELECT 1 AS window) a JOIN (SELECT 1 AS window) b ON a.window = b.window, pages p",
+      "SELECT id FROM pages WHERE id IS DISTINCT FROM pages.folder_id",
+      "SELECT max(id) OVER w AS id FROM pages WINDOW w AS (ORDER BY id)",
+      "SELECT id FROM pages WHERE kind = 'plain'",
     ])
       expect([text, await ids(text)]).toEqual([text, ["a"]]);
     expect(await ids("SELECT 'x' AS id WHERE 'b' IN (SELECT id FROM pages)")).toEqual([]);
@@ -134,6 +140,31 @@ describe("a query on the server", () => {
     said.mockRestore();
   });
 
+  it("answers one statement that reads, and nothing it was not asked to look at", async () => {
+    const name = await filled();
+    await runInDurableObject(objectOf(name, "seen"), (object) => object.seed(["CREATE TABLE scratch (id TEXT)", 'CREATE VIEW "Årsplan" AS SELECT id FROM pages', "CREATE VIEW p🙂 AS SELECT id FROM pages"]));
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // The same for one who sees every row: a mistake shows whoever makes it.
+    for (const user of [MEMBER, LEAD])
+      for (const [text, why] of [
+        ["SELECT 1 AS id; SELECT page_id AS id FROM grants", "raw reads with several statements in one text"],
+        ["SELECT 1 AS id FROM pages; SELECT secret AS id FROM pages", "raw reads with several statements in one text"],
+        ["INSERT INTO scratch SELECT id FROM pages RETURNING id", "raw is a query, but it writes scratch: make it a mutation"],
+        ["WITH x AS (SELECT id FROM pages) INSERT INTO scratch SELECT id FROM x RETURNING id", "raw is a query, but it writes scratch: make it a mutation"],
+        // SQLite lowers only the letters of ASCII.
+        ['SELECT id FROM "Årsplan"', "raw reads Årsplan, which isn't in the definition's schema"],
+        // A name that the text's reader takes for another: SQLite says what it opens.
+        ["SELECT id FROM p🙂", "raw reads pages in a way that `visibility` can't be applied to"],
+        ["SELECT folders.id FROM folders, p🙂", "raw reads pages in a way that `visibility` can't be applied to"],
+      ]) {
+        said.mockClear();
+        expect([user, text, await ask(name, user, "raw", { text })]).toEqual([user, text, { ok: false, error: { code: "internal" } }]);
+        expect(said.mock.calls[0][0]).toContain(why);
+      }
+    said.mockRestore();
+    await runInDurableObject(objectOf(name, "seen"), (_object, { storage }) => expect(storage.sql.exec("SELECT * FROM scratch").toArray()).toEqual([]));
+  });
+
   it("names the tables behind its rows, so that a page asks again when one is written", async () => {
     const name = await filled();
     expect((await ask(name, MEMBER, "pages")).tables).toEqual(["folders", "grants", "pages"]);
@@ -142,9 +173,12 @@ describe("a query on the server", () => {
 
   it("still finds a row by its key, and the rows of a rule by an index", async () => {
     const name = await filled();
-    const plan = await runInDurableObject(objectOf(name, "seen"), (object) => object.planOf(MEMBER, "page", { id: "a" }));
-    expect(plan.join("\n")).toMatch(/SEARCH pages USING .*\(id=\?\)/);
-    expect(plan.join("\n")).not.toMatch(/SCAN pages|MATERIALIZE/);
+    const plan = (user) => runInDurableObject(objectOf(name, "seen"), (object) => object.planOf(user, "page", { id: "a" }));
+    const { steps, asked } = await plan(MEMBER);
+    expect(steps.join("\n")).toMatch(/SEARCH pages USING .*\(id=\?\)/);
+    expect(steps.join("\n")).not.toMatch(/SCAN pages|MATERIALIZE/);
+    // SQLite is asked what a statement opens the first time it comes, and again where other tables are narrowed.
+    expect([asked, (await plan("member2")).asked, (await plan(LEAD)).asked, (await plan(LEAD)).asked]).toEqual([1, 0, 1, 0]);
   });
 });
 

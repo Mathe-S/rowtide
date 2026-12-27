@@ -407,13 +407,15 @@ export function visibleTable<Sql, Db extends AnyDb<Sql>>({ db, sql: storage, rul
   const role = caller ? rule.roles.get(caller.role) : undefined;
   const asked = caller && asks(build, rule, caller, db);
   const columns = columnsOf(storage, rule);
-  const sent = new Set(role?.columns);
+  // By name in lower case, as SQLite compares them: the migration may write one otherwise than the schema.
+  const sent = new Set(role?.columns.map((column) => column.toLowerCase()));
+  const masks = new Map([...(role?.masked ?? [])].map(([column, expression]) => [column.toLowerCase(), expression]));
   const name = quote(rule.name);
   const conditions = !asked || asked.rows === "none" ? [raw("0")] : [asked.scoped, asked.rows].filter((condition): condition is Sql & {} => condition !== null);
-  if (!conditions.length && !role?.masked.size && columns.every((column) => sent.has(column.name))) return null;
+  if (!conditions.length && !masks.size && columns.every((column) => sent.has(column.name.toLowerCase()))) return null;
   const list = columns.map((column) => {
-    const masked = role?.masked.get(column.name);
-    return sql`${masked === undefined ? raw(sent.has(column.name) ? `${name}.${quote(column.name)}` : column.empty) : sql`(${masked})`} AS ${raw(quote(column.name))}`;
+    const masked = masks.get(column.name.toLowerCase());
+    return sql`${masked === undefined ? raw(sent.has(column.name.toLowerCase()) ? `${name}.${quote(column.name)}` : column.empty) : sql`(${masked})`} AS ${raw(quote(column.name))}`;
   });
   const where = conditions.length ? sql` WHERE ${and(...conditions.map((condition) => sql`(${condition})`))}` : sql``;
   return sql`SELECT ${join(list, raw(", "))} FROM main.${raw(name)} AS ${raw(name)}${where}`;

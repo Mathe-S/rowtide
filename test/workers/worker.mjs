@@ -44,13 +44,15 @@ export class SeenObject extends syncObject(seen, { verify }) {
     });
   }
 
-  /** How SQLite runs the last statement of a query for this person. */
+  /** How SQLite runs the last statement of a query for this person, and how often it was asked first what it opens. */
   async planOf(who, method, args) {
     const { sql: storage } = this.ctx.storage;
     const real = storage.exec;
     const steps = [];
+    let asked = 0;
     storage.exec = (statement, ...bindings) => {
-      if (/pages/.test(statement)) steps.splice(0, steps.length, ...real.call(storage, `EXPLAIN QUERY PLAN ${statement}`, ...bindings).toArray().map(({ detail }) => detail));
+      if (statement.startsWith("EXPLAIN ")) asked++;
+      else if (/pages/.test(statement)) steps.splice(0, steps.length, ...real.call(storage, `EXPLAIN QUERY PLAN ${statement}`, ...bindings).toArray().map(({ detail }) => detail));
       return real.call(storage, statement, ...bindings);
     };
     try {
@@ -58,7 +60,7 @@ export class SeenObject extends syncObject(seen, { verify }) {
     } finally {
       delete storage.exec;
     }
-    return steps;
+    return { steps, asked };
   }
 }
 
