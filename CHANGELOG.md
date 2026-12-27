@@ -4,7 +4,11 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
-## Unreleased
+## 0.3.0-beta.4
+
+Under the npm tag `next`. An application says who sees what once, for replicas and for
+the queries that the server answers. The protocol and the replica's format are those of
+0.3.0-beta.3.
 
 - **A query that the server answers follows `visibility`.** It reads the rows and columns the
   caller's role may see, as in their replica, so a query needs no filter by role. One with
