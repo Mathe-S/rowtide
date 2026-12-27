@@ -77,9 +77,10 @@ Tab, hub and holder, for a host that doesn't use the kit.
 `savedOrMemoryFiles`, `ScopeHandle`, `ScopeState`, `serveRpc`,
 `SignOutConfig`, `SignOuts`, `signOuts`, `SocketChannels`, `SocketHandlers`,
 `socketUrl`, `startDeviceSync`, `SyncDiagnostic`, `SyncHub`, `TabApp`,
-`TabHub`, `TabInspection`, `TableRows`, `TokenAsk`, `TokenClock`,
-`TokenSource`, `UndoConflictError`, `WaitingWrite`, `WatchedQuery`,
-`watchReplica`, `WriteAnswer`, `WriteLimits`, `WriteNotLocalReason`.
+`TabHub`, `TabInspection`, `TableRows`, `TabWrites`, `TokenAsk`,
+`TokenClock`, `TokenSource`, `UnconfirmedWrite`, `UndoConflictError`,
+`WaitingWrite`, `WatchedQuery`, `watchReplica`, `WriteAnswer`, `WriteEnding`,
+`WriteLimits`, `WriteMade`, `WriteNotLocalReason`.
 
 **Engine parts:**
 `Backoff`, `BEHIND_READS_MS`, `CaughtUp`, `CheckMismatch`, `CheckResult`,

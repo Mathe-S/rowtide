@@ -1,4 +1,4 @@
-import type { ReplicaPhase } from "../browser/index.js";
+import type { ReplicaPhase, TabWrites, WriteEnding } from "../browser/index.js";
 
 /** How the panel says things. */
 
@@ -26,6 +26,34 @@ export const REASONS: { [reason: string]: string } = {
   history: "it reads a table with history",
   "no-method": "the page's code has no such method, or only the server answers it",
 };
+
+/** How a write ended: `of` one write, and where they are `counted`. */
+const ENDINGS: { [ending in WriteEnding]: { of: string; counted: string } } = {
+  confirmed: { of: "went through", counted: "went through" },
+  refused: { of: "refused by the server", counted: "refused" },
+  "refused-here": { of: "refused on this device", counted: "refused" },
+  expired: { of: "too old to send", counted: "too old to send" },
+  unknown: { of: "unknown whether it ran", counted: "unknown" },
+  cancelled: { of: "taken back by the person", counted: "taken back" },
+};
+/** Refusals with these codes come from the server, or from this device for a write that never left it. */
+const NOT_RUN: { [code: string]: string } = {
+  unauthenticated: "not run: no one was signed in",
+  unavailable: "not run: the server wasn't available",
+  too_old_schema: "not sent: made with older code",
+  too_large: "not run: too large",
+};
+export const endedAs = (ending: WriteEnding, code?: string): string => (ending === "refused" && NOT_RUN[code ?? ""]) || ENDINGS[ending].of;
+
+/** How many of a tab's writes ended each way. */
+export function tally({ counts }: TabWrites): string {
+  const says = new Map([["went through", 0], ["refused", 0]]);
+  for (const [ending, { counted }] of Object.entries(ENDINGS)) {
+    const more = counts[ending as WriteEnding] ?? 0;
+    if (more) says.set(counted, (says.get(counted) ?? 0) + more);
+  }
+  return [...says].map(([counted, many]) => `${count(many)} ${counted}`).join(", ");
+}
 
 export const count = (value: number | null | undefined): string => (value === null || value === undefined ? "unknown" : value.toLocaleString("en"));
 export const plural = (value: number, one: string, many = `${one}s`): string => `${count(value)} ${value === 1 ? one : many}`;

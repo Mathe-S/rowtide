@@ -11,6 +11,7 @@ import type { ReplicaAnswer, ReplicaInspection, ReplicaPhase, ReplicaStatus, Dev
 import type { LateOutcome } from "./saved-writes.js";
 import { askHubToSignOut, type SignOuts } from "./sign-out.js";
 import { tell } from "./tell.js";
+import { WriteHistory, type TabWrites, type WriteMade } from "./write-history.js";
 
 /** The in-page hub a tab runs where there is no `SharedWorker`. */
 export type TabHub = { connect(port: MessagePort): void; close(): void };
@@ -206,6 +207,11 @@ export type ReplicaHandle = {
    */
   cancelWrite(id: string): Promise<boolean>;
   /**
+   * For diagnostics: says how a write ended that the page sent itself, and not
+   * through `write`. `DeviceSync.inspect` counts and lists it with this tab's others.
+   */
+  noteWrite(made: WriteMade, end: WriteOutcome): void;
+  /**
    * Whether the person's mutation with this ID ran, from the server's
    * receipt, for one whose answer was lost. `ran: false` says there is no
    * receipt: it was refused, hasn't arrived, or ran longer ago than receipts are
@@ -241,6 +247,10 @@ export type OpenReplica = {
   readonly queries: readonly WatchedQuery[];
   /** Changes this tab heard of. */
   readonly changes: number;
+  /** What became of the writes this tab made to it since the page loaded. */
+  readonly writes: TabWrites;
+  /** `ReplicaHandle.lateOutcomes`: those of earlier visits and closed tabs. */
+  readonly late: readonly LateOutcome[];
   /** What the hub and the holder know of it. */
   inspect(): Promise<ReplicaInspection>;
   waiting(): Promise<readonly WaitingWrite[]>;
@@ -307,7 +317,7 @@ type Entry = {
 /** A live client's channel on the hub (`liveSocket`): `resolve` until it opens or is refused. */
 type LiveChannel = { handlers: SocketHandlers; open: boolean; resolve: ((socket: LinkSocket | null) => void) | null };
 /** A write this tab made, kept until it settles so a restarted hub gets it again. */
-type Made = { spec: DeviceObjectSpec; write: MadeWrite; resolve(outcome: WriteOutcome): void };
+type Made = { spec: DeviceObjectSpec; write: MadeWrite; madeAt: number; resolve(outcome: WriteOutcome): void };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type Asked = DistributiveOmit<Extract<TabMessage, { t: "call" }>, "t" | "id">;
@@ -346,6 +356,7 @@ class TabSync implements DeviceSync {
   readonly #unanswered = new Map<string, ReplicaObject>();
   readonly #released = new Map<string, () => void>();
   readonly #made = new Map<string, Made>();
+  readonly #history = new WriteHistory();
   readonly #channels = new Map<number, LiveChannel>();
   #nextChannel = 1;
   readonly #started = Date.now();
@@ -456,6 +467,9 @@ class TabSync implements DeviceSync {
       write: (method, args) => this.#write(held, method, args),
       pendingWrites: () => this.#call<WaitingWrite[]>({ op: "waiting", object: { kind: spec.kind, name: spec.name } }).catch(() => []),
       cancelWrite: (id) => this.#call<boolean>({ op: "cancel", object: { kind: spec.kind, name: spec.name }, write: id }).catch(() => false),
+      noteWrite: (made, end) => {
+        if (!this.#signedOut) this.#history.note(key, made, end, false);
+      },
       outcome: (id) => this.#call<{ ran: boolean } | null>({ op: "outcome", object: { kind: spec.kind, name: spec.name }, write: id }).catch(() => null),
       instant: spec.instant ?? NO_INSTANT,
       close: () => {
@@ -501,6 +515,8 @@ class TabSync implements DeviceSync {
         uses: [...entry.uses.keys()].map((part) => ({ key: part, ...scopeStateOf(entry, part) })),
         queries: [...entry.queries].map(([query, since]) => ({ ...query, changes: entry.changes - since })),
         changes: entry.changes,
+        writes: this.#history.of(key),
+        late: entry.late,
         inspect: () => this.#call<ReplicaInspection>({ op: "inspect", object }),
         waiting: () => this.#call<WaitingWrite[]>({ op: "waiting", object }),
         rows: async (table) => {
@@ -636,10 +652,17 @@ class TabSync implements DeviceSync {
     this.#releaseTab?.();
     for (const call of this.#calls.values()) call.reject(new Error("Device sync stopped"));
     this.#calls.clear();
-    for (const made of this.#made.values()) made.resolve(this.#leftBehind);
+    for (const made of this.#made.values()) this.#ended(made, this.#leftBehind);
     this.#made.clear();
+    // It may hold what the person wrote.
+    if (this.#signedOut) this.#history.clear();
     this.#closeChannels(1000, "stopped");
     this.#update();
+  }
+
+  #ended({ spec, write: { id, method, args }, madeAt, resolve }: Made, outcome: WriteOutcome) {
+    this.#history.note(objectKeyOf(spec), { id, method, args, madeAt }, outcome, true);
+    resolve(outcome);
   }
 
   /** How a write that still waits ends for a tab that stops: the replica has it, or a hub other tabs keep. */
@@ -1028,7 +1051,7 @@ class TabSync implements DeviceSync {
         if (!made) return;
         this.#made.delete(message.id);
         const { t: _t, object: _object, id: _id, ...outcome } = message;
-        return made.resolve(outcome);
+        return this.#ended(made, outcome);
       }
       case "writes": {
         const entry = this.#entries.get(message.object);
@@ -1128,6 +1151,7 @@ class TabSync implements DeviceSync {
     if (entry.writes.lost) return { local: false, reason: "lost" };
     if (this.#state.status !== "ready" || entry.status.version === null || this.#entries.get(key) !== entry) return { local: false, reason: "not-ready" };
     const write: TabWrite = { id: crypto.randomUUID(), method, args };
+    const madeAt = Date.now();
     let answer: WriteAnswer;
     try {
       answer = await this.#call<WriteAnswer>({ op: "write", object: { kind: entry.spec.kind, name: entry.spec.name }, write });
@@ -1137,9 +1161,13 @@ class TabSync implements DeviceSync {
       this.#forgetUnanswered();
       return { local: false, reason: "unavailable" };
     }
-    if (!answer.local || !("value" in answer)) return answer;
+    if (!answer.local) return answer;
+    if ("error" in answer) {
+      this.#history.note(key, { ...write, madeAt }, { outcome: "refused-here", error: answer.error }, false);
+      return answer;
+    }
     // The hub answers before it can settle (the object hasn't seen the write yet), so the record is in place in time.
-    const settled = new Promise<WriteOutcome>((resolve) => this.#made.set(write.id, { spec: entry.spec, write: { ...write, now: answer.now, life: answer.life }, resolve }));
+    const settled = new Promise<WriteOutcome>((resolve) => this.#made.set(write.id, { spec: entry.spec, write: { ...write, now: answer.now, life: answer.life }, madeAt, resolve }));
     if (this.#stopped) this.#made.get(write.id)?.resolve(this.#leftBehind);
     return { local: true, id: write.id, value: answer.value, settled };
   }

@@ -18,7 +18,8 @@ Rowtide is in beta, and 0.3 is meant to become 1.0. What it can do is in
 
 ## Not planned
 
-- **Another backend.** Durable Objects are part of the design.
+- **Another backend.** Rowtide is for Cloudflare Durable Objects, until people who use it
+  ask for more.
 - **Merge semantics.** Writes replay in server order; the last one wins.
 - **Transactions across objects.** Each object is one database with one
   order of writes.

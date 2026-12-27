@@ -59,6 +59,7 @@ export { UndoConflictError, UndoLog } from "./undo-log.js";
 export { createSqliteLoader } from "./engine.js";
 export { ReplicaWrites, type DrainResult, type ReplaceOptions, type ReplaceResult } from "./instant-writes.js";
 export { MAX_ENDED_WRITES, SavedWrites, type LateOutcome } from "./saved-writes.js";
+export type { TabWrites, UnconfirmedWrite, WriteEnding, WriteMade } from "./write-history.js";
 export { PendingWrites, type PendingWrite } from "./pending-writes.js";
 export {
   DEFAULT_MAX_WRITE_BYTES,

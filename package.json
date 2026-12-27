@@ -1,7 +1,7 @@
 {
   "name": "@rowtide/sync",
   "version": "0.3.0-beta.3",
-  "description": "A sync engine: SQLite replicas in the browser, kept current from Cloudflare Durable Objects, with optimistic writes and per-role visibility.",
+  "description": "A sync engine for Cloudflare Durable Objects: each browser reads and writes its own SQLite replica, with only the rows its role may see, also offline.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -113,6 +113,7 @@
     "test": "vitest run",
     "sim": "node test/simulation/sim.mjs",
     "bench": "node test/bench/run.mjs",
+    "bench:browser": "node test/bench/browser.mjs",
     "live": "node test/live/run.mjs",
     "test:workers": "vitest run --config test/workers/vitest.config.mjs",
     "test:browser": "node test/browser/run.mjs",

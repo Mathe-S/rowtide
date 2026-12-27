@@ -131,7 +131,7 @@ yet"): the other phases come and go by themselves.
 | A write shows, then goes | The server refused it: show `refusalText(end.error)` from `useWrite` |
 | `internal` | The Worker's log has the reason. Your page never does. |
 
-More in `docs/recovery.md`. For a panel that shows what sync does: `docs/inspector.md`.
+More in `docs/recovery.md`. For a panel that shows what sync does and which writes were refused: `docs/inspector.md`.
 
 ## Where to read on
 

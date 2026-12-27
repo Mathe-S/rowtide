@@ -1,12 +1,12 @@
-import type { DeviceSync, OpenReplica, ReplicaInspection, TableRows, TabInspection, WaitingWrite } from "../browser/index.js";
+import type { DeviceSync, LateOutcome, OpenReplica, ReplicaInspection, TableRows, TabInspection, TabWrites, UnconfirmedWrite, WaitingWrite } from "../browser/index.js";
 import { el, patch } from "./dom.js";
 import { STYLE } from "./style.js";
-import { ago, count, PHASES, plural, REASONS, size, took, value } from "./words.js";
+import { ago, count, endedAs, PHASES, plural, REASONS, size, tally, took, value } from "./words.js";
 
 /**
  * A panel at the foot of the page that shows what sync is doing: the
- * connection, versions, parts, waiting writes, queries with their reruns,
- * tabs and the size of the file.
+ * connection, versions, parts, writes that wait and those that didn't go
+ * through, queries with their reruns, tabs and the size of the file.
  *
  * ```ts
  * const { openInspector } = await import("@rowtide/sync/inspector");
@@ -16,8 +16,8 @@ import { ago, count, PHASES, plural, REASONS, size, took, value } from "./words.
  * - **Loaded when asked.** Import it with `import()`, as above, and a page
  *   carries nothing of it until then.
  * - **No contents.** It names tables, columns, methods and parts, and counts
- *   rows. What rows hold, and what methods were called with, it shows only
- *   once "Show contents" is on.
+ *   rows. What rows hold, what methods were called with, and what a refusal
+ *   says beyond its code, it shows only once "Show contents" is on.
  * - **Reads only.** Nothing in it writes, sends or deletes.
  * - **Keys.** Arrows, Home and End go between its tabs, Escape closes it
  *   and gives the focus back. The page's own single-key shortcuts don't hear
@@ -43,6 +43,7 @@ const ASK_AGAIN_MS = 5_000;
 /** A holder that hasn't answered by then may be frozen. */
 const ANSWER_MS = 3_000;
 const MOST_ROWS = 50;
+const MOST_ENDED = 50;
 
 /** One panel for each sync: asked to open again, it takes the focus. */
 const open = new WeakMap<DeviceSync, Panel>();
@@ -201,6 +202,7 @@ class Panel implements Inspector {
       writes: read?.waiting.length ?? 0,
       tables: read?.replica ? Object.keys(read.replica.tables).length : 0,
     };
+    const failed = replica ? failures(replica) : 0;
     const phase = replica && PHASES[replica.status.phase];
     patch(this.#panel, [
       el(
@@ -223,6 +225,7 @@ class Panel implements Inspector {
             "button",
             { type: "button", role: "tab", id: `tab-${view}`, "data-view": view, "aria-controls": "view", "aria-selected": String(view === this.#view), tabindex: view === this.#view ? 0 : -1 },
             counts[view] === null ? TITLES[view] : `${TITLES[view]} (${count(counts[view])})`,
+            ...(view === "writes" && failed ? [", ", el("span", { class: "bad" }, `${count(failed)} failed`)] : []),
           ),
         ),
       ),
@@ -239,12 +242,12 @@ class Panel implements Inspector {
 
   #viewOf(tab: TabInspection, replica: OpenReplica, read: Read | null): HTMLElement[] {
     if (this.#view === "queries") return this.#queries(replica);
-    if (this.#view === "writes") return this.#writes(read);
+    if (this.#view === "writes") return this.#writes(tab, replica, read);
     if (this.#view === "tables") return this.#tables(read);
     return this.#replica(tab, replica, read);
   }
 
-  #replica({ tabs, sharedWorker }: TabInspection, { status, uses }: OpenReplica, read: Read | null): HTMLElement[] {
+  #replica({ tabs, sharedWorker }: TabInspection, { status, uses, writes }: OpenReplica, read: Read | null): HTMLElement[] {
     const { holding, saved, fallback, lost } = this.#sync.state;
     const found = read?.replica ?? null;
     const link = found?.link;
@@ -264,6 +267,7 @@ class Panel implements Inspector {
           ["Socket", link ? `${link.socketOpen ? "open" : "closed"}, ${plural(link.sockets, "opened", "opened")} so far` : "unknown"],
           ["Last caught up", caughtUp ? `${ago(caughtUp.at, Date.now())}, in ${took(caughtUp.ms)}, by ${caughtUp.by === "snapshot" ? "a snapshot" : "changes"}` : caughtUp === null ? "not yet" : "unknown"],
           ["Writes", lost ? "too many wait: new ones go to the server" : `${plural(link?.pending.length ?? 0, "write")} waiting`],
+          ["This tab's writes", tally(writes)],
           ["Syncs asked for", counters ? `${count(counters.syncs)}, ${count(counters.outOfStep)} out of step` : null],
           ["Snapshots", counters ? count(counters.snapshots) : null],
           ["Failures", counters ? `${count(counters.failures)}, emptied ${count(counters.resets)} times` : null],
@@ -303,15 +307,43 @@ class Panel implements Inspector {
     ];
   }
 
-  #writes(read: Read | null): HTMLElement[] {
-    if (!read) return [el("p", { class: "quiet" }, "Reading.")];
-    if (!read.waiting.length) return [el("p", { class: "quiet" }, "No write waits for the server.")];
+  #writes({ tabs }: TabInspection, replica: OpenReplica, read: Read | null): HTMLElement[] {
+    const { unconfirmed, counts } = replica.writes;
+    const late = lateOf(replica);
     return [
-      grid(
-        ["Write", "Made", "State", ...(this.#contents ? ["Arguments"] : [])],
-        read.waiting.map(({ method, args, madeAt, sent }) => [el("code", {}, method), ago(madeAt, Date.now()), sent ? "sent, not answered" : "not sent yet", ...(this.#contents ? [el("code", {}, value(args))] : [])]),
-      ),
+      part("Waiting for the server"),
+      this.#waiting(read),
+      part("Didn't go through, since this page loaded"),
+      ...(unconfirmed.length ? [this.#ended(unconfirmed), ...newest(unconfirmed.length, sum(counts) - (counts.confirmed ?? 0))] : [el("p", { class: "quiet" }, `None of this tab's.${tabs === 1 ? "" : " Another open tab's show in that tab."}`)]),
+      ...(late.length ? [part("Didn't go through, from earlier visits and closed tabs"), this.#ended(late.slice(0, MOST_ENDED)), ...newest(MOST_ENDED, late.length)] : []),
+      ...((unconfirmed.length || late.length) && !this.#contents ? [el("p", { class: "quiet under" }, "Switch on Show contents to read what was said of them and what they were called with.")] : []),
     ];
+  }
+
+  #waiting(read: Read | null): HTMLElement {
+    if (!read) return el("p", { class: "quiet" }, "Reading.");
+    if (!read.waiting.length) return el("p", { class: "quiet" }, "No write waits for the server.");
+    return grid(
+      ["Write", "Made", "State", ...(this.#contents ? ["Arguments"] : [])],
+      read.waiting.map(({ method, args, madeAt, sent }) => [el("code", {}, method), ago(madeAt, Date.now()), sent ? "sent, not answered" : "not sent yet", ...(this.#contents ? [el("code", { class: "long" }, value(args))] : [])]),
+      "writes",
+    );
+  }
+
+  #ended(writes: readonly Ended[]): HTMLElement {
+    const quiet = (says: string) => el("span", { class: "quiet long" }, says);
+    return grid(
+      ["Write", "Made", "Ended", "How it ended", "Undone here", ...(this.#contents ? ["What was said", "Arguments"] : [])],
+      writes.map(({ method, args, madeAt, endedAt, ending, error, undone }) => [
+        el("code", {}, method),
+        ago(madeAt, Date.now()),
+        ago(endedAt, Date.now()),
+        el("span", {}, endedAs(ending, error?.code), ...(error ? [" ", el("code", { class: "quiet" }, error.code)] : [])),
+        undone === null ? "it never showed" : undone ? "yes" : "no",
+        ...(this.#contents ? [error?.data === undefined ? quiet("nothing") : el("span", { class: "long" }, value(error.data)), args === undefined ? quiet("not kept") : el("code", { class: "long" }, value(args))] : []),
+      ]),
+      "writes",
+    );
   }
 
   #tables(read: Read | null): HTMLElement[] {
@@ -332,6 +364,26 @@ class Panel implements Inspector {
     return [names, ...rowsOf(this.#table, rows)];
   }
 }
+
+/** A write that didn't go through. The device keeps no arguments of one from an earlier visit. */
+type Ended = Omit<UnconfirmedWrite, "args"> & { args?: UnconfirmedWrite["args"] };
+
+/** Those of earlier visits, newest first. One that this tab heard of itself is among its own. */
+function lateOf({ late, writes }: OpenReplica): Ended[] {
+  const own = new Set(writes.unconfirmed.map(({ id }) => id));
+  const ended = ({ outcome, ...write }: LateOutcome): Ended => ({ ...write, ending: write.error?.code === "cancelled" ? "cancelled" : outcome, undone: true });
+  return late.filter(({ id }) => !own.has(id)).map(ended).sort((one, other) => other.endedAt - one.endedAt);
+}
+
+/** How many didn't go through, but for those the person took back. */
+function failures(replica: OpenReplica): number {
+  const { confirmed: _, cancelled: __, ...failed } = replica.writes.counts;
+  return sum(failed) + lateOf(replica).filter(({ ending }) => ending !== "cancelled").length;
+}
+
+const sum = (counts: TabWrites["counts"]): number => Object.values(counts).reduce((all, some) => all + some, 0);
+const part = (title: string) => el("h3", { class: "part" }, title);
+const newest = (shown: number, all: number) => (shown < all ? [el("p", { class: "quiet under" }, `The newest ${count(shown)} of ${count(all)}.`)] : []);
 
 function rowsOf(table: string, rows: TableRows | { reason: string } | null): HTMLElement[] {
   if (!rows) return [el("p", { class: "quiet under" }, `Reading ${table}.`)];

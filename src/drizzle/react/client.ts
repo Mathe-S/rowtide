@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReplicaHandle, ReplicaPhase, ScopeState } from "../../browser/index.js";
-import type { Json, WireError } from "../../core/index.js";
+import type { Json, WireError, WriteOutcome } from "../../core/index.js";
 import { replicaReader, useReplicaQuery, useReplicaStatus, useScope as useReplicaScope, useSyncState, type ReplicaReader } from "../../react/index.js";
 import { onWake } from "../browser/wake.js";
 import type { AnyObject } from "../object.js";
@@ -273,9 +273,10 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
     return shown;
   }
 
-  async function write({ name, reader, session: its }: LiveReplica, method: string, args: Json, onShown?: () => void): Promise<WriteEnd<Json>> {
+  async function write({ name, reader, handle, session: its }: LiveReplica, method: string, args: Json, onShown?: () => void): Promise<WriteEnd<Json>> {
     // Whoever is signed in once the replica has answered may be someone else.
     const session = its ?? sync.session();
+    const madeAt = Date.now();
     const result = reader ? await reader.write(method, args) : ({ local: false, reason: "not-ready" } as const);
     if (result.local) {
       if ("error" in result) return { ok: false, error: result.error, undone: false };
@@ -286,12 +287,19 @@ export function createClient<D extends AnyObject>(object: D | (() => Promise<D>)
       if (end.outcome === "unknown") return { ok: false, error: MAYBE_SAVED, undone: false };
       return { ok: false, error: end.outcome === "refused" ? end.error : { code: "conflict", data: "That was made too long ago to save." }, undone: true };
     }
+    /** The replica's side doesn't see how these end, which the inspector shows. */
+    const ended = (end: WriteOutcome) => handle?.noteWrite({ method, args, madeAt }, end);
+    const failed = (error: WireError): WriteEnd<Json> => {
+      ended({ outcome: error === MAYBE_SAVED ? "unknown" : "refused", error });
+      return { ok: false, error, undone: false };
+    };
     // Past the limits for waiting writes: the connection has been down too long.
-    if (result.reason === "lost") return { ok: false, error: UNAVAILABLE, undone: false };
+    if (result.reason === "lost") return failed(UNAVAILABLE);
     // The replica was asked and its sync stopped before it answered: its hub may have sent the write.
-    if (session?.ended && result.reason === "unavailable") return { ok: false, error: MAYBE_SAVED, undone: false };
+    if (session?.ended && result.reason === "unavailable") return failed(MAYBE_SAVED);
     const answer = await callServer(session, name, method, args, crypto.randomUUID());
-    if (!answer.ok) return { ok: false, error: answer.error, undone: false };
+    if (!answer.ok) return failed(answer.error);
+    ended({ outcome: "confirmed" });
     await reader?.reached(answer.version);
     for (const again of askedAgain) again(name);
     onShown?.();
