@@ -593,7 +593,7 @@ export class SyncHub<Caller> {
     if (!session) return;
     this.#session = null;
     this.#tokens.forget();
-    for (const link of this.#links.values()) link.close("unauthenticated");
+    for (const link of [...this.#links.values(), ...this.#owing.values()]) link.close("unauthenticated");
     this.#dropLinks();
     for (const tab of this.#tabs) {
       if (tab.person !== session.person) continue;
@@ -619,7 +619,7 @@ export class SyncHub<Caller> {
   #switchMode(mode: ReplicaMode) {
     const session = this.#session;
     if (!session || session.mode === mode) return;
-    for (const link of this.#links.values()) link.close("unavailable");
+    for (const link of [...this.#links.values(), ...this.#owing.values()]) link.close("unavailable");
     this.#dropLinks();
     this.#session = { ...session, mode };
     // What was asked before the switch is refused (`#askToken`): the new links ask for themselves.

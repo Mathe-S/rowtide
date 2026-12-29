@@ -415,10 +415,28 @@ describe("a write that waits as the versions change", () => {
     const older = f.tab();
     older.open();
     older.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "waits" }, now: Date.now() } });
-    await until(() => expect(older.settled("w1")).toMatchObject({ outcome: "kept" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Only this hub has it: should it restart, the tab has to send it again.
+    expect(older.settled("w1")).toBeUndefined();
     f.hold(newer, testHolder(f.sqlite3, f.disk, f.server, undefined, next));
+    await until(() => expect(older.settled("w1")).toMatchObject({ outcome: "kept" }));
     await until(() => expect(f.board.ran).toEqual(["w1"]));
     expect(f.muts().map(({ args }) => args.body)).toEqual(["waits (moved)"]);
+  });
+
+  it("isn't said to be kept when the versions change before a replica has it, and may have run when its person signs out", async () => {
+    const older = f.tab();
+    older.open();
+    await until(() => expect(older.status()?.phase).toBe("waiting"));
+    older.send({ t: "resend", object: { kind: "board", name: "home" }, write: { id: "w1", method: "cards.setBody", args: { id: "a", body: "waits" }, now: Date.now() } });
+    await until(async () => expect(await older.waiting()).toMatchObject([{ id: "w1" }]));
+    const newer = f.tab();
+    newer.open(nextSpec);
+    await until(() => expect(newer.status(nextSpec)).toBeTruthy());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(older.settled("w1")).toBeUndefined();
+    newer.send({ t: "sign-out", id: 1, person: PERSON });
+    await until(() => expect(older.settled("w1")).toMatchObject({ outcome: "unknown", error: { code: "unauthenticated" } }));
   });
 
   it("goes out ahead of one that a tab of the newer build made later, as it closed", async () => {

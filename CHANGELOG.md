@@ -18,6 +18,9 @@ the queries that the server answers. The protocol and the replica's format are t
 - **The tables that a rule's SQL reads are found,** and needn't be named in `dependsOn`.
 - **A person could hear late that a write of an earlier visit didn't run,** when the object
   took more than ten seconds to say so and nothing else changed. The device now asks again.
+- **A person could never hear that a write was refused,** when the browser restarted the
+  shared worker twice before the tab had read so, with tabs of two versions open. A tab now
+  hears `kept` only once a replica has the write.
 - **The inspector lists the writes that didn't go through**: refused, too old, unknown or
   taken back, of this tab and of earlier visits, with why. `ReplicaHandle.noteWrite` adds
   those that a page sends with code of its own.

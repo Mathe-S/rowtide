@@ -37,7 +37,9 @@ import type { LateOutcome } from "./saved-writes.js";
  *   can't be, one that was never sent ends `refused` and one that was,
  *   `unknown`; those a tab heard of are taken off the replica's list. As the
  *   person's access ends the two halves come apart (`end`, `tell`): the tabs
- *   hear once the replica, which could still send them, is gone.
+ *   hear once the replica, which could still send them, is gone. The tab of one
+ *   that no replica is known to have hears `kept` only once one does: until then a
+ *   hub that restarts gets it from that tab alone.
  */
 
 /** Instant writes that may wait while the socket is down... */
@@ -299,11 +301,11 @@ export class LinkWrites<Caller> {
    * next opens; else one that was never sent is refused with `error`, and
    * one that was may have run. With `kept`, one that the object refused is
    * kept too, since no replica has recorded that yet: told now, it would go
-   * out again should the browser close first.
+   * out again should the browser close first. `saved`: whether a replica has it.
    */
-  drop(error: WireError, kept: boolean): DroppedWrites<Caller> {
+  drop(error: WireError, kept: boolean, saved?: (id: string) => boolean): DroppedWrites<Caller> {
     const ends = this.end(error, kept);
-    const { forget, untold } = this.tell(ends);
+    const { forget, untold } = this.tell(ends, saved);
     const unheard = new Set(kept ? untold.map(({ id }) => id) : []);
     const again = [...ends.filter(({ end }) => end.outcome === "kept"), ...ends.filter(({ write }) => unheard.has(write.id))];
     return { forget, untold, kept: again.map(({ write }) => write) };
@@ -328,10 +330,11 @@ export class LinkWrites<Caller> {
   }
 
   /** The second half: the tabs hear how their writes ended, and all of them that these wait no more. */
-  tell(ends: readonly EndedWrite<Caller>[]): Omit<DroppedWrites, "kept"> {
+  tell(ends: readonly EndedWrite<Caller>[], saved: (id: string) => boolean = () => true): Omit<DroppedWrites, "kept"> {
     const forget: string[] = [];
     const untold: LateOutcome[] = [];
     for (const { write, end } of ends) {
+      if (end.outcome === "kept" && !saved(write.id)) continue;
       const heard = this.#tell(write, end);
       if (end.outcome === "kept") continue;
       if (heard) forget.push(write.id);

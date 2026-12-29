@@ -1445,4 +1445,12 @@ export const MUTANTS = [
     caught: ["told"],
     seed: 263351368717,
   },
+  {
+    name: "a write is said to be kept while only the hub has it",
+    file: "src/browser/link-writes.ts",
+    from: 'if (end.outcome === "kept" && !saved(write.id)) continue;',
+    to: "",
+    caught: ["told"],
+    seed: 222468362674,
+  },
 ];
