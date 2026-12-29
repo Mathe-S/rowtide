@@ -6,7 +6,7 @@ type Kept = { by: string; schema: string; revision: string | null; texts: Record
 
 const KEY = "rule_texts";
 /** What wrote the texts: another Drizzle, or another way to write them, words the same rules differently. */
-const BY = `drizzle ${npmVersion}, 1`;
+const BY = `drizzle ${npmVersion}, 2`;
 
 /**
  * Notices a rule that changed while `rulesRevision` didn't: devices would

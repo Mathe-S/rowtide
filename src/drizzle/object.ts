@@ -10,6 +10,7 @@ import {
 } from "../core/index.js";
 import { parseArgs, type ArgsInput, type ArgsOf } from "./args.js";
 import type { Caller } from "./caller.js";
+import { Refusal } from "./refusal.js";
 import { defineSync, visibility, type Db, type RoleRule, type RowCondition, type Rule, type Schema, type Scopes, type SyncRules, type TableKeys } from "./rules.js";
 
 /**
@@ -36,11 +37,13 @@ type Needs = { needs?(args: Json): ScopeRef | readonly ScopeRef[] };
 /**
  * A method as the engine runs it, over arguments it hasn't checked.
  * `anyone`: it also runs for a signed-in caller without a role, on the
- * server; every other method refuses them (`forbidden`). `check`: the
- * arguments as its handler gets them, or a refusal.
+ * server; every other method refuses them (`forbidden`). `only`: the roles
+ * it runs for, when not all of them. `check`: the arguments as its handler
+ * gets them, or a refusal.
  */
-export type Method<S extends Schema = Schema> = Needs & { anyone?: boolean; check?(args: Json): Json } & (
-    | { type: "query"; run(ctx: MethodContext<S>, args: Json): Json }
+export type Method<S extends Schema = Schema> = Needs & { anyone?: boolean; only?: readonly string[]; check?(args: Json): Json } & (
+    /** `server`: only the server runs it, over every row. */
+    | { type: "query"; server?: boolean; run(ctx: MethodContext<S>, args: Json): Json }
     /** `instant`: a tab runs it in its replica first and the server confirms or refuses it. */
     | { type: "mutation"; instant?: boolean; run(ctx: MethodContext<S>, args: Json): Json }
   );
@@ -57,19 +60,31 @@ export type Mutation<S extends Schema, A, V> = Extract<Method<S>, { type: "mutat
 type Role<R extends string, Anyone> = Anyone extends true ? R | null : R;
 type Context<S extends Schema, R extends string, Anyone> = Omit<MethodContext<S, R>, "role"> & { role: Role<R, Anyone> };
 
-type Described<S extends Schema, R extends string, A extends ArgsInput, V, Anyone extends boolean> = {
+/** `O`: the roles a method is for. */
+type For<O extends string, Anyone> = {
+  /** Also for a signed-in caller without a role here, whose `role` is null. */
+  anyone?: Anyone;
+  /** The role or roles that may call it; every other caller is refused (`forbidden`). All of them when left out. */
+  only?: O | readonly O[];
+};
+type Described<S extends Schema, O extends string, A extends ArgsInput, V, Anyone extends boolean> = For<O, Anyone> & {
   args: A;
   /** The parts it reads and writes, for tables sent in parts (`scopes`). */
   needs?(args: ArgsOf<A>): ScopeRef | readonly ScopeRef[];
-  /** Also for a signed-in caller without a role here, whose `role` is null. */
-  anyone?: Anyone;
-  run(ctx: Context<S, R, Anyone>, args: ArgsOf<A>): V;
+  run(ctx: Context<S, NoInfer<O>, Anyone>, args: ArgsOf<A>): V;
 };
-type Plain<S extends Schema, R extends string, V, Anyone extends boolean> = {
+type Plain<S extends Schema, O extends string, V, Anyone extends boolean> = For<O, Anyone> & {
   args?: undefined;
   needs?(): ScopeRef | readonly ScopeRef[];
-  anyone?: Anyone;
-  run(ctx: Context<S, R, Anyone>): V;
+  run(ctx: Context<S, NoInfer<O>, Anyone>): V;
+};
+type OnServer = {
+  /**
+   * Only the server answers it, and it reads every row of every table: it
+   * decides itself what the caller may know. Without this, a query reads what
+   * the caller's role may see, in the replica and on the server alike.
+   */
+  server?: boolean;
 };
 type Instant = {
   /** Runs in the person's replica first: it shows at once, works offline, and the server confirms or refuses it. */
@@ -78,27 +93,34 @@ type Instant = {
 
 /** Makes an object's methods; `defineObject` hands it to `methods`, typed for the object's tables and roles. */
 export type MethodKit<S extends Schema, R extends string> = {
-  /** Reads. A tab runs it over its replica when the replica has all it reads, else the server does. */
+  /** Reads what the caller's role may see. A tab runs it over its replica when the replica has all it reads, else the server does. */
   query<V extends Json>(run: (ctx: MethodContext<S, R>) => V): Query<S, void, V>;
-  query<const A extends ArgsInput, V extends Json, Anyone extends boolean = false>(method: Described<S, R, A, V, Anyone>): Query<S, ArgsOf<A>, V>;
-  query<V extends Json, Anyone extends boolean = false>(method: Plain<S, R, V, Anyone>): Query<S, void, V>;
-  /** Writes, in one transaction. */
-  mutation<const A extends ArgsInput, V extends Returned, Anyone extends boolean = false>(method: Described<S, R, A, V, Anyone> & Instant): Mutation<S, ArgsOf<A>, Answered<V>>;
-  mutation<V extends Returned, Anyone extends boolean = false>(method: Plain<S, R, V, Anyone> & Instant): Mutation<S, void, Answered<V>>;
+  query<const A extends ArgsInput, V extends Json, Anyone extends boolean = false, O extends R = R>(method: Described<S, O, A, V, Anyone> & OnServer): Query<S, ArgsOf<A>, V>;
+  query<V extends Json, Anyone extends boolean = false, O extends R = R>(method: Plain<S, O, V, Anyone> & OnServer): Query<S, void, V>;
+  /** Writes, in one transaction. On the server it reads every row. */
+  mutation<const A extends ArgsInput, V extends Returned, Anyone extends boolean = false, O extends R = R>(method: Described<S, O, A, V, Anyone> & Instant): Mutation<S, ArgsOf<A>, Answered<V>>;
+  mutation<V extends Returned, Anyone extends boolean = false, O extends R = R>(method: Plain<S, O, V, Anyone> & Instant): Mutation<S, void, Answered<V>>;
 };
 
-type LooseMethod = { args?: ArgsInput; needs?(args: unknown): ScopeRef | readonly ScopeRef[]; anyone?: boolean; instant?: boolean; run(ctx: unknown, args: unknown): Returned };
+type LooseMethod = { args?: ArgsInput; needs?(args: unknown): ScopeRef | readonly ScopeRef[]; anyone?: boolean; only?: string | readonly string[]; server?: boolean; instant?: boolean; run(ctx: unknown, args: unknown): Returned };
 
 function method(type: "query" | "mutation", input: LooseMethod | LooseMethod["run"]) {
-  const { args: description, needs, anyone, instant, run } = typeof input === "function" ? { run: input } : (input as Partial<LooseMethod> & Pick<LooseMethod, "run">);
+  const { args: description, needs, anyone, only: named, server, instant, run } = typeof input === "function" ? { run: input } : (input as Partial<LooseMethod> & Pick<LooseMethod, "run">);
+  const only = typeof named === "string" ? [named] : named;
+  if (anyone && only) throw new Error("A method for anyone can't be for some roles only");
   const checked = (args: Json) => (description ? parseArgs(description, args) : undefined);
   return {
     type,
     ...(anyone ? { anyone } : {}),
+    ...(only ? { only } : {}),
+    ...(type === "query" && server ? { server } : {}),
     check: (args: Json) => (checked(args) ?? null) as Json,
     ...(type === "mutation" ? { instant: instant === true } : {}),
     ...(needs ? { needs: (args: Json) => needs(checked(args)) } : {}),
-    run: (ctx: unknown, args: Json): Json => run(ctx, checked(args)) ?? null,
+    run(ctx: Pick<MethodContext, "role">, args: Json): Json {
+      if (only && !only.includes(ctx.role)) throw new Refusal("forbidden");
+      return run(ctx, checked(args)) ?? null;
+    },
   };
 }
 

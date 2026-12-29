@@ -6,6 +6,12 @@ such change is listed here with what to do about it.
 
 ## Unreleased
 
+- **A query that the server answers follows `visibility`.** It reads the rows and columns the
+  caller's role may see, as in their replica, so a query needs no filter by role. One with
+  `server: true` reads every row, and only the server answers it. A query that reads a
+  `notSent` table or a view has to be one ([what else](docs/kit.md#who-sees-what)).
+- **`only: "owner"`** on a method refuses other roles, in the replica and on the server.
+- **The tables that a rule's SQL reads are found,** and needn't be named in `dependsOn`.
 - **The inspector lists the writes that didn't go through**: refused, too old, unknown or
   taken back, of this tab and of earlier visits, with why. `ReplicaHandle.noteWrite` adds
   those that a page sends with code of its own.

@@ -1,10 +1,10 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { describe, expect, it, vi } from "vitest";
 import { migrate, rulesProblem, schemaProblem, syncObject } from "../../src/drizzle/cloudflare/index.ts";
-import { migrations, schemaVersionOf, SOCKET_PROTOCOL, TOKEN_PROTOCOL_PREFIX } from "../../src/drizzle/index.ts";
+import { all, migrations, schemaVersionOf, SOCKET_PROTOCOL, TOKEN_PROTOCOL_PREFIX, visibility } from "../../src/drizzle/index.ts";
 import { kitDefinition, kitObject } from "./kit-definition.mjs";
 import { call, drain, label, objectOf, openSocket, TestSocket, tokenFor, value, versionOf } from "./support.mjs";
 
@@ -228,6 +228,31 @@ describe("the rule check", () => {
     await runInDurableObject(objectOf(fresh(), "kit"), (_instance, state) => {
       expect(check(state, kitObject({ visible: "shared", columns: ["id"] }))).toBeNull();
     });
+  });
+
+  /** What objects with these rules for the items report, each started over the storage of the one before. */
+  const started = (...rules) =>
+    runInDurableObject(objectOf(fresh(), "kit"), async (_instance, state) => {
+      const said = [];
+      for (const rule of rules) {
+        new (syncObject(kitObject({ rule, rulesRevision: "r" }), { verify: () => null, report: (error, phase) => said.push([phase, error.message]) }))(state, env);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return said;
+    });
+
+  it("takes a dependency that is named for the same as one that is found", async () => {
+    const rule = (more) => ({ items, audit }) => visibility(items, { roles: { owner: { rows: (_caller, db) => inArray(items.id, db.select({ id: audit.id }).from(audit)) } }, ...(more && { dependsOn: [audit] }) });
+    expect(await started(rule(true), rule(false))).toEqual([]);
+    // Another rule under the same revision is told.
+    expect(await started(rule(true), ({ items }) => visibility(items, { roles: { owner: { rows: all } } }))).toEqual([["definition", expect.stringContaining("The rule of items, what it depends on, items for owner changed")]]);
+  });
+
+  it("reports a rule that only a real caller can build, unless it names what it reads", async () => {
+    const rule = (more) => ({ items, audit }) => visibility(items, { roles: { owner: { rows: (caller) => eq(items.title, caller.identity.split(":")[1].toLowerCase()) } }, ...(more && { dependsOn: more(audit) }) });
+    expect(await started(rule(null))).toEqual([["definition", expect.stringContaining("The rule of items for owner can't be built for a made-up caller, so what it reads isn't known")]]);
+    expect(await started(rule((audit) => [audit]))).toEqual([]);
+    expect(await started(rule(() => []))).toEqual([]);
   });
 
   it("stops a developer's machine and only reports elsewhere", async () => {

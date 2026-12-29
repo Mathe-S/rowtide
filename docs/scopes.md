@@ -62,11 +62,12 @@ export const rules = defineSync(schema, {
   a page with tasks and, seemingly, no comments.
 - **The condition asks only its arguments and the rows.** Not the clock, and not
   who is asking: Rowtide would not notice when the answer changes.
-- **A condition that reads another table needs that table in `dependsOn`** of
-  the rule. Use [`on()`](auth-and-visibility.md#dependencies-on-one-row) when
-  each row hangs on one row of it. Don't wrap it in `own()` unless the scope
-  only ever has the person's own rows: someone else's task that moves also
-  moves its comments between parts.
+- **A condition that reads another table depends on it.** The kit's object finds
+  that; a host with one of its own names the table in the rule's `dependsOn`. Use
+  [`on()`](auth-and-visibility.md#dependencies-on-one-row) when each row hangs on
+  one row of it. Don't wrap it in `own()` unless the scope only ever has the
+  person's own rows: someone else's task that moves also moves its comments
+  between parts.
 - **Index what the condition asks for.** The object runs it when a device
   follows the part, and for the rows of each commit. Without an index on
   `tasks.project_id` it reads the whole table each time, and Cloudflare bills

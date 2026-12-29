@@ -109,8 +109,9 @@ your origin and under your prefix.
   Until the person signs out, whoever opens that browser profile can read them.
 - **What rules don't hide**: the schema, table names, that something changed,
   and some row IDs ([the list](auth-and-visibility.md#what-rules-dont-hide)).
-- **Your own routes and queries.** Rules filter replicas. A method on the
-  server returns what its code returns.
+- **What your own code returns.** Rules filter replicas and the kit's queries. A
+  mutation, a query with `server: true`, a route of yours and every method of an
+  object without the kit return what their code returns.
 - **A person who opens many sockets or calls very often**, without a rate limit
   of yours.
 - **Cloudflare**, or anyone who gets into your account.

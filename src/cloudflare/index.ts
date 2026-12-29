@@ -19,6 +19,7 @@ export {
 export {
   visibleIds,
   visibleRows,
+  visibleTable,
   type PartFilter,
   type Parts,
   type RowFilter,

@@ -34,6 +34,7 @@ export {
 } from "./object.js";
 export { Refusal, refusalOf, refusalText, wireError } from "./refusal.js";
 export { rowsOf, type RowsOf } from "./rows-of.js";
+export { withDependencies } from "./dependencies.js";
 export { ruleTexts } from "./rule-text.js";
 export {
   defineSync,

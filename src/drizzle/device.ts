@@ -66,7 +66,7 @@ export function deviceRunner<S extends Schema>(definition: ObjectDefinition<S>):
     columns: (role, table) => rules.tables.get(table)?.roles.get(role)?.columns,
     query(name) {
       const method = methodOf(definition, name);
-      if (method?.type !== "query") return undefined;
+      if (method?.type !== "query" || method.server) return undefined;
       return (storage, input) => {
         const { outcome, read, rows } = run(storage, input, Date.now(), method.run);
         return { outcome, tables: read, rows };

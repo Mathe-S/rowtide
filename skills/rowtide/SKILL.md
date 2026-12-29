@@ -52,8 +52,8 @@ In a method:
 - **It runs more than once,** in the replica and on the server, maybe days later. Take IDs
   from the arguments (the page makes them with `crypto.randomUUID()`), the time from `now`,
   the person from `caller.userId`. No `Date.now()`, no `Math.random()`.
-- **It decides who may write.** Having a role is all that the kit checks. Throw
-  `new Refusal("forbidden", "What the person reads")`.
+- **It decides who may write.** `only: "owner"`, or a list, keeps other roles out. For
+  anything finer throw `new Refusal("forbidden", "What the person reads")`.
 - **`text(max)` refuses empty text.** To let someone clear a field, take
   `optional(text(max))` and leave it out.
 - `instant: true` makes a write show at once. Without it the page waits for the server.
@@ -78,8 +78,9 @@ In the setup:
 3. **`allow` says who may open an object of that name.** Without it, anyone with a token can
    make as many as they like. Whom it refuses loses the replica on their device, so throw when
    you can't tell.
-4. **`visibility` filters replicas, not queries.** The server answers a query as well, when a
-   replica can't. So a method for a role that must not see a row or a column leaves it out itself.
+4. **`visibility` says who sees what, for replicas and queries alike.** Don't filter by role in
+   a query again. A mutation, and a query with `server: true`, read every row on the server:
+   what they answer, they decide.
 5. **Nothing in the definition is secret.** The browser has its code, its conditions and
    its migrations. What must stay on the server goes into `guard`.
 6. **`signOut()` before you end the session,** or the person's rows stay on the device.

@@ -1,7 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { integer, sqliteTable, text as textColumn } from "drizzle-orm/sqlite-core";
-import { all, defineObject, flag, notSent, optional, Refusal, text } from "@rowtide/sync/drizzle";
+import { all, defineObject, flag, notSent, optional, text } from "@rowtide/sync/drizzle";
 import { routeSync, signedTokens, syncObject, type Verify } from "@rowtide/sync/drizzle/cloudflare";
 
 /** Compiled for docs/existing-app.md, and run by test/workers/existing-app.workers.mjs. */
@@ -32,7 +32,7 @@ const tasks = sqliteTable("tasks", {
   createdAt: integer("created_at").notNull(),
 });
 export type Role = typeof members.$inferSelect.role;
-export type Task = Omit<typeof tasks.$inferSelect, "leadNote"> & { leadNote?: string | null };
+export type Task = typeof tasks.$inferSelect;
 const id = text(36, /^[a-z0-9-]{8,36}$/);
 
 export const team = defineObject({
@@ -53,12 +53,7 @@ CREATE TABLE tasks (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, done INTE
     tasks: { lead: all, member: { rows: all, columns: ["id", "title", "done", "createdAt"] } },
   },
   methods: ({ query, mutation }) => ({
-    list: query(({ db, role }): Task[] => {
-      const { leadNote, ...shown } = { id: tasks.id, title: tasks.title, done: tasks.done, createdAt: tasks.createdAt, leadNote: tasks.leadNote };
-      // `visibility` filters replicas. The server answers this query too, so it leaves the note out itself.
-      const rows = role === "lead" ? db.select({ ...shown, leadNote }).from(tasks) : db.select(shown).from(tasks);
-      return rows.orderBy(asc(tasks.createdAt), asc(tasks.id)).all();
-    }),
+    list: query(({ db }): Task[] => db.select().from(tasks).orderBy(asc(tasks.createdAt), asc(tasks.id)).all()),
     add: mutation({
       instant: true,
       args: { id, title: text(200) },
@@ -71,11 +66,9 @@ CREATE TABLE tasks (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, done INTE
     }),
     note: mutation({
       instant: true,
+      only: "lead",
       args: { id, text: optional(text(2_000)) }, // Left out, it clears the note: `text` refuses "".
-      run({ db, role }, { id, text }) {
-        if (role !== "lead") throw new Refusal("forbidden", "Only a lead writes this.");
-        db.update(tasks).set({ leadNote: text ?? null }).where(eq(tasks.id, id)).run();
-      },
+      run: ({ db }, { id, text }) => void db.update(tasks).set({ leadNote: text ?? null }).where(eq(tasks.id, id)).run(),
     }),
   }),
 });

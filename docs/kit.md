@@ -90,11 +90,9 @@ claim: mutation({
   },
 }),
 addMember: mutation({
+  only: "owner",
   args: { user: text(60) },
-  run({ db, role }, { user }) {
-    if (role !== "owner") throw new Refusal("forbidden", "Only the owner adds people.");
-    db.insert(members).values({ userId: user, role: "member" }).onConflictDoNothing().run();
-  },
+  run: ({ db }, { user }) => void db.insert(members).values({ userId: user, role: "member" }).onConflictDoNothing().run(),
 }),
 ```
 
@@ -102,8 +100,11 @@ When your own database knows the roles, copy them into the object from your Work
 ([how](./existing-app.md#4-the-object-and-who-gets-in)).
 
 In a method for `anyone`, `role` may be null, and TypeScript says so. In every
-other method it is one of `roles`. Having a role is all that the kit checks:
-what a role may do, the method decides.
+other method it is one of `roles`.
+
+`only` names the role that may call a method, or several in a list. Any other caller
+is refused with `forbidden`, in their replica as on the server. What else a person
+may do, the method decides.
 
 ### Who sees what
 
@@ -124,13 +125,39 @@ visibility: {
 rulesRevision: "2: members don't see hidden tasks",
 ```
 
-For a rule that depends on another table, belongs to one person or keeps
+A condition may read other tables. When one of those is written, each device hears
+again which rows it may hold. For a rule that belongs to one person or keeps
 history out, write `visibility(table, { … })` instead
 ([all it can say](./auth-and-visibility.md#visibility-rules)).
 
-**These rules filter replicas, not queries.** The server answers a query too, when a
-replica can't, and there the method sees every row. Filter in the method as
-well, as `inProject` [below](#parts-of-a-large-object) does with `hiddenAt`.
+**A query follows these rules wherever it runs.** A replica holds only what its
+person may see. When it can't answer, the server does, over the same rows: a
+column that isn't sent is empty there too, and a masked one is masked. So a query
+needs no filter for what a role may see.
+
+Two things read every row on the server: a mutation, and a query with `server: true`.
+No replica answers such a query. It decides itself what the caller may know:
+
+<!-- excerpt: examples/excerpts/worker/kit-object.ts#server -->
+```ts
+/** All there is to do, hidden tasks too. A member hears the number, and no more. */
+load: query({ server: true, run: ({ db }) => db.select({ size: sum(tasks.size) }).from(tasks).get() ?? null }),
+```
+
+A query has to be one of those, or it fails, when it reads what the rules can't be
+applied to: a `notSent` table, a view, a table that isn't in `schema` such as a
+full-text index, a table named with its schema (`main.tasks`), or several statements
+in one text.
+
+For a role that doesn't see all of a table, the server puts a query in the table's
+place. What follows from that:
+
+- SQL written by hand can't use the table's `rowid` or `INDEXED BY`, nor give a `WITH`
+  the name of a table.
+- The values in the rules count among the 100 that Cloudflare lets one statement
+  have. Ask for a long list of IDs in parts.
+- A `NOT NULL` column that isn't sent has its default, or else `0` or an empty text.
+  An empty text isn't JSON: give a column with `mode: "json"` a default in the migration.
 
 ### Arguments
 
@@ -193,7 +220,7 @@ inProject: query({
   needs: ({ projectId }) => scope("project", projectId),
   run: ({ db }, { projectId }) =>
     db.select({ id: tasks.id, title: tasks.title, size: tasks.size }).from(tasks)
-      .where(and(eq(tasks.projectId, projectId), isNull(tasks.hiddenAt))).orderBy(asc(tasks.title)).all(),
+      .where(eq(tasks.projectId, projectId)).orderBy(asc(tasks.title)).all(),
 }),
 ```
 
