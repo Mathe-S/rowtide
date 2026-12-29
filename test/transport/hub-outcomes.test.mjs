@@ -238,8 +238,8 @@ describe("offline past the token", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(on.status()?.phase).toBe("forbidden");
     });
-    // The object's own refusals, not a guess: they came right behind its answer to `sync`.
-    for (const id of ["w1", "w2"]) expect(on.settled(id)).toMatchObject({ outcome: "refused", error: { code: "forbidden" } });
+    // Told once the replica is gone. The object's own refusals, not a guess: they came right behind its answer to `sync`.
+    for (const id of ["w1", "w2"]) await until(() => expect(on.settled(id)).toMatchObject({ outcome: "refused", error: { code: "forbidden" } }));
     await until(() => expect(f.disk.disk.size).toBe(0));
   });
 
