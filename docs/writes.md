@@ -239,7 +239,8 @@ closes first, the write goes out again on the next visit.
 
 `kept` is what a tab hears when it stops (`DeviceSync.stop()`), is asked to
 reload, or when the replica stops for a schema or a row it can't hold. Also when
-the shared worker starts again after the tab closed the write's object. The
+the shared worker starts again after the tab closed the write's object. A tab that
+stays hears it once a replica has the write. The
 write ends later, and then shows among the
 [late outcomes](#late-outcomes) if it wasn't confirmed.
 

@@ -738,22 +738,22 @@ describe("a write whose answer was lost", () => {
     expect(f.muts().map(({ id }) => id)).toEqual(["w-ran", "w-lost"]);
   });
 
-  it("isn't told of while the object says nothing, until it was asked a few times", async () => {
+  // A quiet object sends nothing else that would have it asked again.
+  it.each([[3, "unknown"], [1, "expired"]])("isn't told of while the object says nothing, until it was asked a few times: %i in vain", async (silent, outcome) => {
     const before = await f.ready();
     f.board.holdMutations = true;
     await setBody(before, "w1", "a", "ran?");
     await until(() => expect(f.board.held).toHaveLength(1));
-    f.board.silent = 3;
+    f.board.silent = silent;
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const on = await nextVisit({ deps: { app: { savedWrites: { maxAgeMs: -1 } } } });
-    for (const left of [2, 1, 0]) {
+    for (let left = silent - 1; left >= 0; left--) {
       await until(() => expect(f.board.silent).toBe(left));
       expect(on.late() ?? []).toEqual([]);
       await vi.advanceTimersByTimeAsync(10_000);
-      // The next message has it asked again.
-      if (left) f.board.commit({ upsert: [["b", PERSON, `car ${left}`, 0]] });
     }
-    await until(() => expect(on.late()).toMatchObject([{ id: "w1", outcome: "unknown" }]));
+    await until(() => expect(on.late()).toMatchObject([{ id: "w1", outcome }]));
+    expect(f.asked()).toHaveLength(Math.min(silent + 1, 3));
   });
 
   it("isn't told of while the object is still of the release before", async () => {

@@ -75,7 +75,8 @@ import { TokenRefresh } from "./session-tokens.js";
  *   new one takes its place over the same file: the writes this one had stay
  *   saved there, and the holder of the other build brings them over. A write no
  *   replica is known to have, and a refusal none has recorded, are handed to the
- *   next link (`#handed`, `#heldRefusals`). One made for a newer version waits
+ *   next link (`#handed`, `#heldRefusals`), and its tab hears that it is `kept` once
+ *   a replica has it. One made for a newer version waits
  *   there until the object has said that it is of this one.
  * - **Socket**: the
  *   token in the subprotocol list only, a keepalive every 30 s and as a tab
@@ -397,7 +398,7 @@ export class ObjectLink<Caller> {
   /** Writes that no replica is known to list, in the order they came here: those this link sends, and those handed on. */
   readonly #unlisted: Set<string> = new Set();
   /** Those that this link doesn't send, or no longer since it stopped or closed: the next replica to open is given them. */
-  readonly #handed: ReplicaWrite<Caller>[] = [];
+  readonly #handed: PendingWrite<Caller>[] = [];
   /** The link that took over from this one. */
   #next: ObjectLink<Caller> | null = null;
   /** The session's caller, as of the last replica opened: a link serves one person. */
@@ -745,7 +746,9 @@ export class ObjectLink<Caller> {
     this.#idleWithWrites = false;
     this.#stalled = this.#behind = this.#broken = false;
     this.#holdRefusals();
-    const { forget, kept } = this.#writes.drop({ code: ended ?? "unavailable" }, this.#keeps && ended === undefined);
+    const { forget, kept } = this.#writes.drop({ code: ended ?? "unavailable" }, this.#keeps && ended === undefined, this.#listed);
+    // No replica of this session takes these up any more.
+    if (ended !== undefined) for (const write of this.#handed) if (write.tab !== null) this.#host.tell(write.tab, { t: "settled", object: this.key, id: write.id, outcome: "unknown", error: { code: ended } });
     this.#forget(forget);
     this.#handOn(kept);
     this.#closeSocket(1000, "closed");
@@ -755,9 +758,12 @@ export class ObjectLink<Caller> {
     this.#restartTimer = null;
   }
 
+  /** A replica is known to have the write. */
+  readonly #listed = (id: string) => !this.#unlisted.has(id);
+
   /** These writes wait in the replica from now on; those it may not list are kept for the next one that opens. */
   #handOn(kept: readonly PendingWrite<Caller>[]) {
-    this.#handed.push(...kept.filter((write) => this.#unlisted.has(write.id)).map(replicaWrite));
+    this.#handed.push(...kept.filter((write) => !this.#listed(write.id)));
     this.#handed.splice(0, this.#handed.length, ...this.#asTheyCame(this.#handed));
   }
 
@@ -770,7 +776,7 @@ export class ObjectLink<Caller> {
   /**
    * A write that no link of its `schemaVersion` could take, since its tab
    * closed or the versions changed: the replica is given it when it opens
-   * next, as one it saved. `tab`, if it is there, hears that it is `kept`, or
+   * next, as one it saved. `tab`, if it is there, hears then that it is `kept`, or
    * how it ended.
    */
   handOver(write: MadeWrite | TabWrite, caller: Caller | null, schemaVersion: string, tab: string | null = null): void {
@@ -778,7 +784,9 @@ export class ObjectLink<Caller> {
     if (link.#closed) return this.#host.handOver?.(write, caller, schemaVersion, tab);
     const tell = (end: WriteOutcome) => tab !== null && link.#host.tell(tab, { t: "settled", object: link.key, id: write.id, ...end });
     if (link.#refusedBefore(write.id, tab)) return;
-    if (link.pending.has(write.id)) return void tell({ outcome: "kept" });
+    if (link.pending.has(write.id)) return void (link.#listed(write.id) ? tell({ outcome: "kept" }) : link.pending.claim(write.id, tab));
+    const held = link.#handed.find(({ id }) => id === write.id);
+    if (held) return void (held.tab ??= tab);
     // What a replica may have saved of it isn't known here.
     const { sent: _sent, ...made } = { ...link.#writes.stamp(write, caller ?? link.#caller, null), ...write } as PendingWrite<Caller>;
     // No replica takes it up any more, and its tab may have sent it on a socket that went.
@@ -787,9 +795,8 @@ export class ObjectLink<Caller> {
       if (!tell(end)) link.#unrecorded([{ id: made.id, method: made.method, madeAt: made.now, endedAt: Date.now(), ...end }]);
       return;
     }
-    link.#handed.push(replicaWrite({ ...made, schemaVersion }));
+    link.#handed.push({ ...made, schemaVersion, tab });
     link.#unlisted.add(made.id);
-    tell({ outcome: "kept" });
     link.#takeHanded();
     // One of a newer build waits for the object's word, and the socket may have dropped with nothing left that needed it.
     link.#drive();
@@ -806,15 +813,15 @@ export class ObjectLink<Caller> {
    * newer build only once the object has said that it went back to this
    * version: until then the newer code may still bring the write to it.
    */
-  get #takeable(): ReplicaWrite<Caller>[] {
+  get #takeable(): PendingWrite<Caller>[] {
     return this.#handed.filter(({ schemaVersion }) => this.agreed || schemaVersion === undefined || !isNewer(schemaVersion, this.spec.schemaVersion));
   }
 
   /** What waits here and these, in the order they were made: after what a replica has listed, as they came. */
-  #withHanded(handed: readonly ReplicaWrite<Caller>[]): ReplicaWrite<Caller>[] {
+  #withHanded(handed: readonly PendingWrite<Caller>[]): ReplicaWrite<Caller>[] {
     const waiting = this.pending.forReplica();
     const at = waiting.map(({ id }) => !this.#unlisted.has(id)).lastIndexOf(true) + 1;
-    return [...waiting.slice(0, at), ...this.#asTheyCame([...handed.filter((write) => !this.pending.has(write.id)), ...waiting.slice(at)])];
+    return [...waiting.slice(0, at), ...this.#asTheyCame([...handed.filter((write) => !this.pending.has(write.id)).map(replicaWrite), ...waiting.slice(at)])];
   }
 
   /** Takes up the writes handed on. A replica that is open opens again for them. */
@@ -847,7 +854,7 @@ export class ObjectLink<Caller> {
     if (this.#admitted) void this.#writes.flush();
   }
 
-  get #ownHanded(): ReplicaWrite<Caller>[] {
+  get #ownHanded(): PendingWrite<Caller>[] {
     return this.#handed.filter(({ schemaVersion }) => schemaVersion === this.spec.schemaVersion);
   }
 
@@ -856,7 +863,7 @@ export class ObjectLink<Caller> {
     const own = this.#ownHanded;
     if (!own.length) return;
     this.#handed.splice(0, this.#handed.length, ...this.#handed.filter((write) => !own.includes(write)));
-    for (const write of own) if (!this.pending.has(write.id)) void this.resend(write, write.caller, null);
+    for (const write of own) if (!this.pending.has(write.id)) void this.resend(write, write.caller, write.tab);
     // Ahead of what has come since.
     this.pending.arrange(this.#withHanded([]).map(({ id }) => id));
   }
@@ -1062,13 +1069,19 @@ export class ObjectLink<Caller> {
     if (this.#askingUnsure || this.#unsure.length === 0) return;
     this.#askingUnsure = true;
     const socket = this.#socket;
+    const began = Date.now();
+    let again = false;
     try {
       const asked = [...this.#unsure];
       const answers = await Promise.all(asked.map((outcome) => this.outcome(outcome.id)));
       // Lost meanwhile: the next socket is asked.
       if (this.#socket !== socket || this.#stopped || this.#closed) return;
-      // No word on a socket that seems open: asked again with the next message, a few times. An object of 0.2 never says.
-      if (this.#speaks === SYNC_PROTOCOL && answers.includes(null) && ++this.#vainAsks < MAX_VAIN_ASKS) return;
+      // No word on a socket that seems open: asked again, a few times. An object of 0.2 never says.
+      if (this.#speaks === SYNC_PROTOCOL && answers.includes(null) && ++this.#vainAsks < MAX_VAIN_ASKS) {
+        // At once after a wait, as a quiet object sends nothing more and a slow answer may be on its way; else with the next message.
+        again = Date.now() - began >= OUTCOME_WAIT_MS;
+        return;
+      }
       this.#vainAsks = 0;
       const told: LateOutcome[] = [];
       asked.forEach((outcome, index) => {
@@ -1082,6 +1095,7 @@ export class ObjectLink<Caller> {
       if (told.length) this.#setLate([...this.#late, ...told]);
     } finally {
       this.#askingUnsure = false;
+      if (again) void this.#askUnsure();
     }
   }
 
@@ -1342,7 +1356,7 @@ export class ObjectLink<Caller> {
   #letGo() {
     if (this.#stopped === "forbidden") return this.#endAll();
     this.#holdRefusals();
-    const { forget, kept } = this.#writes.drop({ code: "unavailable" }, this.#keeps);
+    const { forget, kept } = this.#writes.drop({ code: "unavailable" }, this.#keeps, this.#listed);
     this.#forget(forget);
     this.#handOn(kept);
   }
@@ -1436,8 +1450,14 @@ export class ObjectLink<Caller> {
       this.#opened = true;
       this.#writes.limitsChanged();
       this.#handed.splice(0, this.#handed.length, ...this.#handed.filter((write) => !handed.includes(write)));
-      // It lists them, or has given them up.
-      for (const { id } of handed) if (!this.pending.has(id)) this.#unlisted.delete(id);
+      // It lists them, or has given them up and recorded that.
+      for (const { id, tab } of handed) {
+        if (this.pending.has(id)) this.pending.claim(id, tab);
+        else {
+          this.#unlisted.delete(id);
+          if (tab !== null) this.#host.tell(tab, { t: "settled", object: this.key, id, outcome: "kept" });
+        }
+      }
       this.#takeUp(opened);
       // Stopped while it opened: its writes wait in the replica, as they would had it stopped now. Held here, they would keep the link from ever making way for another version.
       if (this.#stopped && !this.#closed) this.#letGo();
@@ -1925,7 +1945,7 @@ export class ObjectLink<Caller> {
     const [ran] = await Promise.all([asked ?? new Map<string, boolean>(), this.#lastWord()]);
     if (this.#stopped || this.#closed) return;
     // No replica takes these up any more: how they end is told with the others.
-    for (const write of this.#handed.splice(0)) this.pending.add({ ...write, tab: null });
+    for (const write of this.#handed.splice(0)) this.pending.add(write);
     for (const { id, now } of this.pending.all()) {
       if (this.pending.word(id)) continue;
       if (ran.get(id)) this.pending.answered(id, 0);
