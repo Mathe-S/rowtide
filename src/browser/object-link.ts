@@ -1062,13 +1062,19 @@ export class ObjectLink<Caller> {
     if (this.#askingUnsure || this.#unsure.length === 0) return;
     this.#askingUnsure = true;
     const socket = this.#socket;
+    const began = Date.now();
+    let again = false;
     try {
       const asked = [...this.#unsure];
       const answers = await Promise.all(asked.map((outcome) => this.outcome(outcome.id)));
       // Lost meanwhile: the next socket is asked.
       if (this.#socket !== socket || this.#stopped || this.#closed) return;
-      // No word on a socket that seems open: asked again with the next message, a few times. An object of 0.2 never says.
-      if (this.#speaks === SYNC_PROTOCOL && answers.includes(null) && ++this.#vainAsks < MAX_VAIN_ASKS) return;
+      // No word on a socket that seems open: asked again, a few times. An object of 0.2 never says.
+      if (this.#speaks === SYNC_PROTOCOL && answers.includes(null) && ++this.#vainAsks < MAX_VAIN_ASKS) {
+        // At once after a wait, as a quiet object sends nothing more and a slow answer may be on its way; else with the next message.
+        again = Date.now() - began >= OUTCOME_WAIT_MS;
+        return;
+      }
       this.#vainAsks = 0;
       const told: LateOutcome[] = [];
       asked.forEach((outcome, index) => {
@@ -1082,6 +1088,7 @@ export class ObjectLink<Caller> {
       if (told.length) this.#setLate([...this.#late, ...told]);
     } finally {
       this.#askingUnsure = false;
+      if (again) void this.#askUnsure();
     }
   }
 

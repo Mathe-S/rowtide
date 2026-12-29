@@ -1437,4 +1437,12 @@ export const MUTANTS = [
     caught: ["order"],
     seed: 642528932421,
   },
+  {
+    name: "a slow answer about a write of an earlier visit isn't waited for on a quiet object",
+    file: "src/browser/object-link.ts",
+    from: "again = Date.now() - began >= OUTCOME_WAIT_MS;",
+    to: "",
+    caught: ["told"],
+    seed: 263351368717,
+  },
 ];
