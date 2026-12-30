@@ -86,11 +86,12 @@ connections and deploys new code:
 | 24 December 2026, 0.3.0-beta.1 | 8 minutes | 1,295 | 85 | 3 | Nothing |
 | 26 December 2026, 0.3.0-beta.3 | 3 h 26 min | 6,517 | 391 | 3 | Nothing |
 | 27 to 29 December 2026, 0.3.0-beta.3 | 12 h 29 min | 23,137 | 1,416 | 12 | Nothing |
+| 29 to 30 December 2026, 0.3.0-beta.4 | 24 h | 44,683 | 2,752 | 23 | Nothing |
 
-The last two were meant to last 24 hours. One ended when the laptop that ran it went to sleep,
-and the other was stopped for the next version. Time that the laptop slept isn't counted.
-**No run of 24 hours has finished yet.** Four of them have to, before 1.0, and each will be
-in this table however it ends.
+The last is the first to finish its 24 hours. The two before it were meant to as well: one
+ended when the laptop that ran it went to sleep, and the other was stopped for the next
+version. Time that the laptop slept isn't counted. **Four runs of 24 hours have to pass before
+1.0**, and each will be in this table however it ends.
 
 ```sh
 pnpm live --local --soak 5 --every-ms 300 --rest-minutes 0.5
