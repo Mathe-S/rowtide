@@ -4,6 +4,12 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
+## Unreleased
+
+- **A person could hear that a write of an earlier visit may have run,** though the object
+  could have said, when the connection went silent as the device asked. It now asks the next
+  connection.
+
 ## 0.3.0-beta.4
 
 Under the npm tag `next`. An application says who sees what once, for replicas and for

@@ -738,8 +738,8 @@ describe("a write whose answer was lost", () => {
     expect(f.muts().map(({ id }) => id)).toEqual(["w-ran", "w-lost"]);
   });
 
-  // A quiet object sends nothing else that would have it asked again.
-  it.each([[3, "unknown"], [1, "expired"]])("isn't told of while the object says nothing, until it was asked a few times: %i in vain", async (silent, outcome) => {
+  /** A write that may have run, and the next visit's tab, which gives it up and asks. The object says nothing to the first `silent` questions. */
+  async function askedInVain(silent) {
     const before = await f.ready();
     f.board.holdMutations = true;
     await setBody(before, "w1", "a", "ran?");
@@ -747,13 +747,40 @@ describe("a write whose answer was lost", () => {
     f.board.silent = silent;
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const on = await nextVisit({ deps: { app: { savedWrites: { maxAgeMs: -1 } } } });
+    await until(() => expect(f.asked()).toHaveLength(1));
+    return on;
+  }
+
+  // A quiet object sends nothing else that would have it asked again.
+  it.each([1, 3])("isn't told of while the object says nothing, and it is asked again: %i in vain", async (silent) => {
+    const on = await askedInVain(silent);
     for (let left = silent - 1; left >= 0; left--) {
       await until(() => expect(f.board.silent).toBe(left));
       expect(on.late() ?? []).toEqual([]);
       await vi.advanceTimersByTimeAsync(10_000);
     }
-    await until(() => expect(on.late()).toMatchObject([{ id: "w1", outcome }]));
-    expect(f.asked()).toHaveLength(Math.min(silent + 1, 3));
+    await until(() => expect(on.late()).toMatchObject([{ id: "w1", outcome: "expired" }]));
+    expect(f.asked()).toHaveLength(silent + 1);
+  });
+
+  it("is unknown once an object that answers pings was asked a few times", async () => {
+    const on = await askedInVain(Number.POSITIVE_INFINITY);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(on.late() ?? []).toEqual([]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await until(() => expect(on.late()).toMatchObject([{ id: "w1", outcome: "unknown" }]));
+  });
+
+  it("isn't told of while the connection is silent: the next one is asked", async () => {
+    const on = await askedInVain(1);
+    f.server.openSockets(f.board)[0].silent = true;
+    for (let waited = 0; waited < 50_000; waited += 10_000) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(on.late() ?? []).toEqual([]);
+    }
+    // Its keepalive finds it dead.
+    await until(() => vi.advanceTimersByTimeAsync(1_000).then(() => expect(on.late()).toMatchObject([{ id: "w1", outcome: "expired" }])), 60_000);
+    expect(f.server.sockets.length).toBeGreaterThan(2);
   });
 
   it("isn't told of while the object is still of the release before", async () => {

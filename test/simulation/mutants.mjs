@@ -1446,6 +1446,14 @@ export const MUTANTS = [
     seed: 263351368717,
   },
   {
+    name: "a write of an earlier visit is given up as unknown on a connection that went silent",
+    file: "src/browser/object-link.ts",
+    from: "(++this.#vainAsks < MAX_VAIN_ASKS || this.#heard === heard)",
+    to: "++this.#vainAsks < MAX_VAIN_ASKS",
+    caught: ["told"],
+    seed: 433144296080,
+  },
+  {
     name: "a write is said to be kept while only the hub has it",
     file: "src/browser/link-writes.ts",
     from: 'if (end.outcome === "kept" && !saved(write.id)) continue;',
