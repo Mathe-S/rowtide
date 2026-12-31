@@ -446,10 +446,10 @@ export class SimDevice {
     return this.tabs.filter((tab) => tab.statuses.has(key) && code[tab.release].spec.schemaVersion === replica?.schemaVersion);
   }
 
-  /** The replica, if the tab's link reads it: not once that stopped for its schema version, though the replica may be open yet. */
+  /** The replica, if the tab's link reads it: not once that stopped for its schema version, though the replica may be open yet, nor while it waits behind a tab of another. */
   #readBy(tab) {
     const { replica } = this;
-    return replica && !replica.closed && this.#ofReplica().includes(tab) && !["schema-mismatch", "reload"].includes(tab.status?.phase) ? replica : null;
+    return replica && !replica.closed && this.#ofReplica().includes(tab) && !["schema-mismatch", "reload", "waiting"].includes(tab.status?.phase) ? replica : null;
   }
 
   /** The hub let the replicas go (`DeviceSync.#queueAgain`): the tab waits for the lock behind the others, and the first of them gets it. */
