@@ -663,6 +663,21 @@ describe("a write of the older build that waits in the file since an earlier vis
       await until(() => expect(f.board.ran).toEqual(["w0", "w1"]), 4_000);
     });
 
+  it("goes out ahead of the last one of a tab that closed, though its own tab sends it again only after that", async () => {
+    const id = crypto.randomUUID();
+    await savedFirst(id);
+    const [closing, older] = [f.tab(), f.tab()];
+    closing.open();
+    older.open();
+    await until(() => expect(older.status()).toBeTruthy());
+    await f.locks.letGo(`${TAB_LOCK_PREFIX}${closing.id}`);
+    closing.send({ t: "call", id: 900, op: "write", object, write: edits(id) });
+    const [method, args, w0] = create(id);
+    older.send({ t: "resend", object, write: { id: w0, method, args, now: Date.now() } });
+    olderTakesOver();
+    await until(() => expect(f.board.ran).toEqual(["w0", "w1"]), 4_000);
+  });
+
   it("goes out from the hub, in the file's order, once the tabs have sent all of them again", async () => {
     const id = crypto.randomUUID();
     await savedFirst(id);

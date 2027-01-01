@@ -22,6 +22,7 @@ export const PONG = "pong";
 export const CLOSE_NO_KEEPALIVE = 4000;
 export const CLOSE_TOKEN_EXPIRED = 4001;
 export const CLOSE_OTHER_PERSON = 4003;
+export const CLOSE_TRY_LATER = 4004;
 /** The object's message ID rule: what a channel's IDs must still meet once prefixed. */
 export const MESSAGE_ID = /^[\w-]{1,64}$/;
 
@@ -123,7 +124,7 @@ export const wire = {
   ping: PING,
   pong: PONG,
   keepalive,
-  close: { noKeepalive: CLOSE_NO_KEEPALIVE, otherPerson: CLOSE_OTHER_PERSON, tokenExpired: CLOSE_TOKEN_EXPIRED },
+  close: { noKeepalive: CLOSE_NO_KEEPALIVE, otherPerson: CLOSE_OTHER_PERSON, tokenExpired: CLOSE_TOKEN_EXPIRED, tryLater: CLOSE_TRY_LATER },
   expiryOf: tokenExpiry,
   refreshBeforeExpiryMs: 60_000,
   refreshAtLeastAfterMs: 1_000,

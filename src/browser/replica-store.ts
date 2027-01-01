@@ -1,7 +1,7 @@
 import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
-import { replicaPath, memoryFiles, personFolder, savedOrMemoryFiles, type ReplicaFiles, type ReplicaLocation } from "./replica-files.js";
+import { replicaPath, memoryFiles, NoMoreFilesError, personFolder, readyFolder, savedOrMemoryFiles, type ReplicaFiles, type ReplicaLocation } from "./replica-files.js";
 import { createReplica, isLater, rebuildReplica, Replica, objectKey, readHeader, upgradeReplica, type ReplicaHeader, type ReplicaMigrations, type ReplicaObject } from "./replica.js";
-import { readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
+import { holdsWrites, readEndedWrites, readSavedWrites, SavedWrites, type LateOutcome } from "./saved-writes.js";
 import { setHostRules } from "./undo-log.js";
 import type { ReplicaWrite } from "../core/index.js";
 import type { Clock } from "../core/index.js";
@@ -50,11 +50,15 @@ export class ReplicaStore {
   /** Why a `saved` store holds its replicas in memory, or null. */
   readonly fallback: string | null;
   readonly #open = new Map<string, Replica>();
+  /** When each closed replica was last used. One that couldn't be read isn't here, and makes no room for another. */
+  readonly #usedAt = new Map<string, number>();
   readonly #opening = new Map<string, Promise<Replica>>();
   /** Files read without being opened as a replica (`writesSaved`). */
   readonly #reading = new Map<string, Promise<string[]>>();
   /** How often the disk failed to read each file, since it last could. */
   readonly #unread = new Map<string, number>();
+  /** Files are opened one at a time. */
+  #turn: Promise<unknown> = Promise.resolve();
   #closed = false;
 
   readonly #config: ReplicaStoreConfig;
@@ -68,13 +72,14 @@ export class ReplicaStore {
   }
 
   static async open(options: ReplicaStoreOptions, config: ReplicaStoreConfig): Promise<ReplicaStore> {
+    const ready = options.mode === "saved" && !options.files ? readyFolder(config.location) : undefined;
     const sqlite3 = options.sqlite3 ?? (await config.loadSqlite());
     const now = options.now ?? Date.now;
     let files = options.files;
     let fallback: string | null = null;
     if (!files) {
       if (options.mode === "memory") files = memoryFiles(sqlite3);
-      else ({ files, fallback } = await savedOrMemoryFiles(sqlite3, config.location));
+      else ({ files, fallback } = await savedOrMemoryFiles(sqlite3, config.location, ready));
     }
     const store = new this(config, sqlite3, files, now, fallback);
     await store.wipeUnused();
@@ -93,6 +98,7 @@ export class ReplicaStore {
     const open = this.#open.get(path);
     if (open && open.schemaVersion === input.schemaVersion) {
       open.touch();
+      open.leftAt = null;
       return open;
     }
     open?.close();
@@ -125,7 +131,7 @@ export class ReplicaStore {
     await this.#settle(path);
     this.#open.get(path)?.close();
     const held = this.#files.list().includes(path);
-    if (held) this.#files.remove(path);
+    if (held) this.#remove(path);
     return held;
   }
 
@@ -152,8 +158,9 @@ export class ReplicaStore {
       let header: ReplicaHeader | null = null;
       let db: Database | null = null;
       try {
-        db = await this.#files.open(path);
+        db = this.#files.peek?.(path) ?? (await this.#openFile(path));
         header = readHeader(db);
+        if (header) this.#usedAt.set(path, header.usedAt);
       } catch (error) {
         // One that can't be read now may hold writes no server has.
         if (!notAReplica(error)) continue;
@@ -161,7 +168,7 @@ export class ReplicaStore {
         if (db) this.#closeQuietly(path, db);
       }
       if (header && header.usedAt >= oldest) continue;
-      this.#files.remove(path);
+      this.#remove(path);
       wiped++;
     }
     return wiped;
@@ -190,8 +197,65 @@ export class ReplicaStore {
     for (let busy = this.#busy(path); busy; busy = this.#busy(path)) await busy.catch(() => undefined);
   }
 
+  /**
+   * Opens a file, each in its turn. When the browser gives no more of them,
+   * others make room: a replica that no link uses any more is closed, which
+   * takes its WAL, and then those used least recently are deleted. Not one
+   * that is open, nor one with writes that are nowhere else. When none can,
+   * it opens all the same if it has such writes itself.
+   */
+  #openFile(path: string): Promise<Database> {
+    const opened = this.#turn.then(async () => {
+      this.#assertOpen();
+      for (let urgent = false; ; ) {
+        try {
+          return await this.#files.open(path, urgent);
+        } catch (error) {
+          if (!(error instanceof NoMoreFilesError) || this.#closed || urgent) throw error;
+          if (this.#makeRoom()) continue;
+          if (!this.#holdsWrites(path)) throw error;
+          urgent = true;
+        }
+      }
+    });
+    this.#turn = opened.catch(() => undefined);
+    return opened;
+  }
+
+  #makeRoom(): boolean {
+    const [idle] = [...this.#open.values()].filter(({ leftAt }) => leftAt !== null).sort((a, b) => a.leftAt! - b.leftAt!);
+    if (idle) {
+      idle.close();
+      return true;
+    }
+    for (const [path] of [...this.#usedAt].sort(([, a], [, b]) => a - b)) {
+      if (this.#busy(path) || this.#holdsWrites(path) !== false) continue;
+      this.#remove(path);
+      return true;
+    }
+    return false;
+  }
+
+  /** Whether a closed replica has writes that are nowhere else. Null when it can't be read now. */
+  #holdsWrites(path: string): boolean | null {
+    let db: Database | null = null;
+    try {
+      db = this.#files.peek?.(path) ?? null;
+      return db && holdsWrites(db);
+    } catch {
+      return null;
+    } finally {
+      if (db) this.#closeQuietly(path, db);
+    }
+  }
+
+  #remove(path: string) {
+    this.#usedAt.delete(path);
+    this.#files.remove(path);
+  }
+
   async #readsWrites(path: string, person: string, object: string): Promise<string[]> {
-    const db = await this.#files.open(path);
+    const db = this.#files.peek?.(path) ?? (await this.#openFile(path));
     try {
       const header = readHeader(db);
       // One of someone else, or that isn't a replica, is built again without them.
@@ -217,7 +281,7 @@ export class ReplicaStore {
     await Promise.all([...this.#opening.keys(), ...this.#reading.keys()].filter(matches).map((path) => this.#settle(path)));
     for (const replica of [...this.#open.values()]) if (matches(replica.path)) replica.close();
     const paths = this.#files.list().filter(matches);
-    for (const path of paths) this.#files.remove(path);
+    for (const path of paths) this.#remove(path);
     return paths.length;
   }
 
@@ -231,7 +295,8 @@ export class ReplicaStore {
     // The writes a replica of this person and object saved: they go into one built in its place. Read before anything is written to the file.
     let carried: { writes: ReplicaWrite<unknown>[]; ended: LateOutcome[] } | null = null;
     try {
-      db = await this.#files.open(path);
+      db = await this.#openFile(path);
+      this.#usedAt.delete(path);
       header = readHeader(db);
       later = header !== null && isLater(db);
       empty = !header && Number(db.selectValue("SELECT count(*) FROM sqlite_schema")) === 0;
@@ -287,8 +352,9 @@ export class ReplicaStore {
       // Anything but a new, empty file is deleted first: no migration runs over another replica.
       if (!empty || !db) {
         if (db) this.#closeQuietly(path, db);
-        this.#files.remove(path);
-        db = await this.#files.open(path);
+        this.#remove(path);
+        // At once, where the files can: what waited in the old one is nowhere else until it is in this one.
+        db = this.#files.openAnew?.(path) ?? (await this.#openFile(path));
       }
       try {
         db.exec(foreignKeysOff);
@@ -315,6 +381,7 @@ export class ReplicaStore {
         now: this.#now,
         onClose: (closing) => {
           if (this.#open.get(path) === closing) this.#open.delete(path);
+          this.#usedAt.set(path, this.#now());
           this.#files.close(path, opened);
         },
       });

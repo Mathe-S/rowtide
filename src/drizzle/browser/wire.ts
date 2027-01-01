@@ -1,5 +1,5 @@
 import type { LinkKeepalive, LinkWire, OpenSocket } from "../../browser/index.js";
-import { CLOSE_NO_KEEPALIVE, CLOSE_OTHER_PERSON, CLOSE_TOKEN_EXPIRED, PING, PONG, socketProtocols, type Caller } from "../caller.js";
+import { CLOSE_NO_KEEPALIVE, CLOSE_OTHER_PERSON, CLOSE_TOKEN_EXPIRED, CLOSE_TRY_LATER, PING, PONG, socketProtocols, type Caller } from "../caller.js";
 
 /** The kit's socket: how it opens, carries its token and is kept alive. */
 const OPEN_WITHIN_MS = 10_000;
@@ -70,7 +70,7 @@ export const kitWire = (readToken: ReadToken): LinkWire => ({
   ping: PING,
   pong: PONG,
   keepalive,
-  close: { noKeepalive: CLOSE_NO_KEEPALIVE, otherPerson: CLOSE_OTHER_PERSON, tokenExpired: CLOSE_TOKEN_EXPIRED },
+  close: { noKeepalive: CLOSE_NO_KEEPALIVE, otherPerson: CLOSE_OTHER_PERSON, tokenExpired: CLOSE_TOKEN_EXPIRED, tryLater: CLOSE_TRY_LATER },
   expiryOf: expiryOf(readToken),
   refreshBeforeExpiryMs: 60_000,
   refreshAtLeastAfterMs: 30_000,

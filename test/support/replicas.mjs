@@ -4,6 +4,8 @@
 // for the private file system in Node. Two roles read it: a reader is sent
 // fewer columns than an editor.
 
+import { NoMoreFilesError } from "../../src/browser/index.ts";
+
 export const SCHEMA = "2.00000000000000aa";
 export const OTHER_SCHEMA = "3.00000000000000bb";
 export const label = (role, schema = SCHEMA) => `${schema}:${role}`;
@@ -45,41 +47,65 @@ export function rowsOf(db, table) {
 /**
  * Saved files in memory: a database's bytes are written to `disk` when it
  * closes and read back when it opens. Opening an open file throws, as the
- * SAH pool's exclusive handles do.
+ * SAH pool's exclusive handles do. It gives `most` files, and two more that
+ * are the page's. A database that is open takes two: itself and its WAL. A
+ * worker that ends (`release`) leaves both, and one alone can't be read then
+ * (replica-files.ts).
  */
 export function diskFiles(sqlite3) {
   const disk = new Map();
+  const given = { most: Number.POSITIVE_INFINITY };
   const open = new Map();
   const opened = [];
+  /** Those whose WAL is still there. */
+  const left = new Set();
+  const read = (bytes) => {
+    const db = new sqlite3.oo1.DB(":memory:", "c");
+    if (!bytes?.byteLength) return db;
+    const pointer = sqlite3.wasm.allocFromTypedArray(bytes);
+    const flags = sqlite3.capi.SQLITE_DESERIALIZE_FREEONCLOSE | sqlite3.capi.SQLITE_DESERIALIZE_RESIZEABLE;
+    db.checkRc(sqlite3.capi.sqlite3_deserialize(db.pointer, "main", pointer, bytes.byteLength, bytes.byteLength, flags));
+    return db;
+  };
+  const openNow = (path) => {
+    left.delete(path);
+    const bytes = disk.get(path);
+    const db = read(bytes);
+    if (!bytes) disk.set(path, new Uint8Array());
+    open.set(path, db);
+    opened.push(path);
+    return db;
+  };
   const files = {
     kind: "opfs",
-    async open(path) {
+    async open(path, urgent = false) {
       if (open.has(path)) throw new Error(`${path} is open`);
-      const db = new sqlite3.oo1.DB(":memory:", "c");
-      const bytes = disk.get(path);
-      if (bytes?.byteLength) {
-        const pointer = sqlite3.wasm.allocFromTypedArray(bytes);
-        const flags = sqlite3.capi.SQLITE_DESERIALIZE_FREEONCLOSE | sqlite3.capi.SQLITE_DESERIALIZE_RESIZEABLE;
-        db.checkRc(sqlite3.capi.sqlite3_deserialize(db.pointer, "main", pointer, bytes.byteLength, bytes.byteLength, flags));
-      }
-      if (!bytes) disk.set(path, new Uint8Array());
-      open.set(path, db);
-      opened.push(path);
-      return db;
+      const more = (disk.has(path) ? 0 : 1) + (left.has(path) ? 0 : 1);
+      if (more && disk.size + open.size + left.size + more > given.most + (urgent ? 2 : 0)) throw new NoMoreFilesError();
+      return openNow(path);
     },
+    openAnew: openNow,
+    peek: (path) => (disk.get(path)?.byteLength && !open.has(path) && !left.has(path) ? read(disk.get(path)) : null),
     close(path, db) {
-      disk.set(path, sqlite3.capi.sqlite3_js_db_export(db));
+      // One that was only read changes nothing.
+      if (open.get(path) === db) {
+        disk.set(path, sqlite3.capi.sqlite3_js_db_export(db));
+        open.delete(path);
+      }
       db.close();
-      open.delete(path);
     },
     list: () => [...disk.keys()],
     remove(path) {
       if (open.has(path)) throw new Error(`${path} is open`);
+      left.delete(path);
       disk.delete(path);
     },
     release() {
-      for (const [path, db] of [...open]) files.close(path, db);
+      for (const [path, db] of [...open]) {
+        files.close(path, db);
+        left.add(path);
+      }
     },
   };
-  return { files, disk, opened, openNow: () => [...open.keys()] };
+  return { files, disk, opened, given, openNow: () => [...open.keys()] };
 }

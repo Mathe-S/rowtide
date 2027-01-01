@@ -130,6 +130,7 @@ yet"): the other phases come and go by themselves.
 | It works, but never at once | Is the method `instant`, and does the role get every table it touches in `visibility`? |
 | A write shows, then goes | The server refused it: show `refusalText(end.error)` from `useWrite` |
 | `internal` | The Worker's log has the reason. Your page never does. |
+| `retrying` for long, and calls answer `unavailable` | The Worker's log. Past a spending limit at Cloudflare an object can't use its storage: the page goes on as if offline, and what waits goes out afterwards. |
 
 More in `docs/recovery.md`. For a panel that shows what sync does and which writes were refused: `docs/inspector.md`.
 

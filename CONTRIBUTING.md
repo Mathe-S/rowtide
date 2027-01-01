@@ -68,8 +68,8 @@ pnpm test:two-builds
   Object storage, and replays simulated runs there.
 - `test:browser` runs the workers in real browsers against a fake object:
   the shared worker, Web Locks, the private file system, hand-over, later
-  visits and the fallbacks. `--chromium`, `--webkit` or `--firefox` picks
-  one.
+  visits, more replicas than WebKit on macOS has files for, and the fallbacks.
+  `--chromium`, `--webkit` or `--firefox` picks one.
 - `test:two-builds` serves two builds of the harness in turn, with tabs of
   both open: a deploy and a rollback, and which build has the replicas. It
   runs twice: with two builds of this source, and with the release before
@@ -88,8 +88,9 @@ WebKit and Firefox, and packs the tarball (`pnpm pack:candidate`). A nightly run
 server code in one process, under a clock, timers, random IDs and a network
 of its own: they stand in for the globals, so the engine's source knows
 nothing of it. A seed decides who writes what, and which faults happen:
-dropped and silent connections, closed tabs and browsers, failing disks, messages
-too large to send, a server that sleeps, is pruned, wiped or restored, expired tokens, changed
+dropped and silent connections, closed tabs and browsers, failing disks, a browser that
+gives few files, messages too large to send, a server that sleeps, is pruned, wiped or
+restored, or whose storage refuses everything for a while, expired tokens, changed
 roles. In some runs the server or a page is of the release before
 (`rowtide-0.2` in `package.json`), and a deploy or a rollback comes in the
 middle. In some the application itself has a next release with another schema,
@@ -100,7 +101,8 @@ that:
 - a replica that says it is current holds exactly the rows its person may
   see at that version;
 - no message carries a row to a person who may not see it;
-- a write runs once, or ended refused or expired, and someone was told which;
+- a write runs once, or ended refused or expired, and someone was told which; none
+  ends because the storage refused;
 - no write goes to a server of another schema than it was made for;
 - a write never runs in another life of the object than it was made in;
 - no tab of the newest release is told to reload;

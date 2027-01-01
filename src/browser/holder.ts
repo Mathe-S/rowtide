@@ -178,11 +178,18 @@ export class ReplicaHolder<Caller> {
         created = opened.created;
       },
     });
-    // Writes made for another schema mustn't go out before the code that brings them over is here: the hub opens again later.
-    if (failed && adopt && [...replica.savedWrites.all(), ...writes].some((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion))
-      throw (failed as { error: unknown }).error;
-    // Leftover undo entries first, then the hub's writes, all before anything can read the replica.
-    const listed = this.#writesOf(replica).replace(runner, writes, { adopt, oldest, maxBytes, sent, caller });
+    let listed: ReturnType<ReplicaWrites<Caller>["replace"]>;
+    try {
+      // Writes made for another schema mustn't go out before the code that brings them over is here: the hub opens again later.
+      if (failed && adopt && [...replica.savedWrites.all(), ...writes].some((write) => write.schemaVersion !== undefined && write.schemaVersion !== replica.schemaVersion))
+        throw (failed as { error: unknown }).error;
+      // Leftover undo entries first, then the hub's writes, all before anything can read the replica.
+      listed = this.#writesOf(replica).replace(runner, writes, { adopt, oldest, maxBytes, sent, caller });
+    } catch (error) {
+      // No link has it, until one opens it again.
+      replica.leftAt = Date.now();
+      throw error;
+    }
     // A hub that went may have left it waiting for rows that come no more: nothing would tell the pages when it can be read again.
     replica.toSaved();
     // Each opening has an ID of its own: a download that a hub has left behind ends with the one before, and the hub that opened it now is told of every row.
@@ -362,6 +369,12 @@ export class ReplicaHolder<Caller> {
     return { local: true, version, point: rowChanges.point, tables };
   }
 
+  /** No link uses it any more, unless it was opened again since. It stays open for the next one that does, until another replica needs the room. */
+  leave({ id }: ReplicaArgs) {
+    const replica = this.#replicas.get(id);
+    if (replica) replica.leftAt = Date.now();
+  }
+
   /** Deletes one person's replica of one object in the given stores (the object answered `forbidden`). Rejects while the saved files are out of reach. */
   async wipeReplica({ person, object, modes }: WipeReplicaArgs): Promise<boolean> {
     let wiped = false;
@@ -391,6 +404,8 @@ export class ReplicaHolder<Caller> {
 
   /** The operations the hub calls. */
   handlers(): Record<string, RpcHandler> {
+    // For a hub that has just got this holder, and has opened nothing yet: what the one before it left open, no link uses.
+    for (const replica of this.#replicas.values()) replica.leftAt ??= Date.now();
     return {
       prepare: (args: { mode: ReplicaMode }) => this.prepare(args),
       open: (args: OpenArgs<Caller>) => this.open(args),
@@ -409,6 +424,7 @@ export class ReplicaHolder<Caller> {
       inspect: (args: ReplicaArgs) => this.inspect(args),
       query: (args: ReplicaQueryArgs<Caller>) => this.query(args),
       rows: (args: RowsArgs) => this.rows(args),
+      leave: (args: ReplicaArgs) => this.leave(args),
       wipeReplica: (args: WipeReplicaArgs) => this.wipeReplica(args),
       wipePerson: (args: WipePersonArgs) => this.wipePerson(args),
       // Answered in turn, so once the calls before it have ended.

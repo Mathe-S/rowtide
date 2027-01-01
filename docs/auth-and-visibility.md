@@ -459,8 +459,11 @@ socket's token goes to that host.
   `getToken` fails for another reason, such as the network, throw instead.
 - The close codes are yours, in `LinkWire.close`. `tokenExpired` reconnects
   at once with a forced fresh token. `otherPerson` ends the session and
-  deletes that person's replicas. `noKeepalive` is a dropped socket. The
-  kit uses 4001, 4002 and 4000
+  deletes that person's replicas. `noKeepalive` is a dropped socket. So is
+  `tryLater`, which you may leave out: the server
+  [can't use its storage](./writes.md#when-the-storage-refuses-everything), and until a
+  socket stays open the replica goes on as if offline. The
+  kit uses 4001, 4002, 4000 and 4003
   ([caller.ts](../src/drizzle/caller.ts)).
 - A `token_expired` error on the socket reconnects the same way, at most once
   every 10 seconds. A second one sooner is handled as any other error, so

@@ -121,9 +121,8 @@ export class SimDevice {
 
   #disk() {
     const disk = diskFiles(this.sqlite3);
-    const open = disk.files.open;
-    disk.files.open = async (path) => {
-      const db = await open(path);
+    const { open, openAnew } = disk.files;
+    const failing = (db) => {
       const exec = db.exec.bind(db);
       db.exec = (...args) => {
         const text = typeof args[0] === "string" ? args[0] : (args[0]?.sql ?? "");
@@ -137,6 +136,14 @@ export class SimDevice {
       };
       return db;
     };
+    disk.files.open = async (path, urgent) =>
+      failing(
+        await open(path, urgent).catch((error) => {
+          if (error.name === "NoMoreFilesError") this.counts.crowded++;
+          throw error;
+        }),
+      );
+    disk.files.openAnew = (path) => failing(openAnew(path));
     return disk;
   }
 
@@ -479,11 +486,12 @@ export class SimDevice {
     const { files: all } = this.disk;
     const files = {
       ...all,
-      open: (path) => (gone ? new Promise(() => undefined) : all.open(path)),
+      open: (path, urgent) => (gone ? new Promise(() => undefined) : all.open(path, urgent)),
       remove: (path) => {
         if (gone) return;
         // As the store opens, it deletes those unused.
         if (!store) this.#unused(path);
+        else if (this.disk.given.most < Number.POSITIVE_INFINITY) this.counts.madeRoom++;
         all.remove(path);
       },
     };
@@ -936,6 +944,7 @@ export class SimDevice {
             close: () => connection.cut(false),
           });
         });
+        if (ws) object.opened(ws);
       });
     });
   }

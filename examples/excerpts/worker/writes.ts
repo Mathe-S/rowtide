@@ -2,10 +2,14 @@ import type { SQL } from "drizzle-orm";
 // #region writes-receipt
 import { raiseVersion, readReceipt, RECEIPT_KEEP_MS, recordReceipt, syncState, writeOfAnotherLife, writeTooOld } from "@rowtide/sync/cloudflare";
 // #endregion
+// #region writes-later
+import { storageRefuses } from "@rowtide/sync/cloudflare";
+// #endregion
 import type { SocketSync } from "@rowtide/sync/cloudflare";
 import type { Json } from "@rowtide/sync/core";
-import { Refusal, type Caller, type Db, type Method, type MethodContext, type Schema } from "@rowtide/sync/drizzle";
+import { CLOSE_TRY_LATER, Refusal, wireError, type Caller, type Db, type Method, type MethodContext, type Schema } from "@rowtide/sync/drizzle";
 import type { Answer } from "@rowtide/sync/drizzle/cloudflare";
+import { DurableObject } from "cloudflare:workers";
 
 /** docs/writes.md: the kit's object's `#mutate`, without its tracking of written tables and its error handling. */
 export function mutate<S extends Schema>(
@@ -36,5 +40,26 @@ export function mutate<S extends Schema>(
   // After the commit, before the answer.
   socketSync.afterCommit(tables.written, version, tables.changed);
   return { ok: true, value, version };
+  // #endregion
+}
+
+/** docs/writes.md: how an object that a host writes itself answers a `mut`. */
+export abstract class OwnObject extends DurableObject {
+  abstract mutate(ws: WebSocket, write: unknown): { value: Json; version: number };
+
+  // #region writes-later
+  override async webSocketMessage(ws: WebSocket, data: string) {
+    // What was on its way as the object closed the socket still comes. It mustn't run ahead of a write without an answer.
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) return;
+    const { id, ...write } = JSON.parse(data) as { id: string };
+    try {
+      ws.send(JSON.stringify({ t: "mutResult", id, ...this.mutate(ws, write) }));
+    } catch (error) {
+      const wire = wireError(error);
+      // Nothing is wrong with the write, and any answer would end it on its device.
+      if (wire.code === "internal" && storageRefuses(this.ctx.storage.sql)) return ws.close(CLOSE_TRY_LATER, "try again later");
+      ws.send(JSON.stringify({ t: "error", id, error: wire }));
+    }
+  }
   // #endregion
 }

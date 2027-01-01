@@ -74,3 +74,23 @@ export function objectLife(sql: SqlStorage): string {
 export function writeOfAnotherLife(sql: SqlStorage, life: unknown): boolean {
   return typeof life === "string" && life !== objectLife(sql);
 }
+
+/**
+ * Whether the object's storage refuses everything now, as Cloudflare's does
+ * past the account's spending limit, while messages on an open socket still
+ * arrive. Ask it about a write that failed for a reason that isn't the
+ * host's own: if so, nothing is wrong with the write, and any answer would
+ * end it on its device. Close the socket instead
+ * (`SocketSyncHost.closeTryLater`), and the device sends it again.
+ *
+ * It asks with a write that changes nothing and needs no room, so the
+ * storage of an object that is full isn't one that refuses.
+ */
+export function storageRefuses(sql: SqlStorage): boolean {
+  try {
+    sql.exec("UPDATE _sync_version SET v = v");
+    return false;
+  } catch {
+    return true;
+  }
+}

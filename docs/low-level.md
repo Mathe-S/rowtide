@@ -49,6 +49,14 @@ trailing slashes. Use memory mode for sessions that must never save data.
 Call `store.wipePerson(person)` on sign-out and await it before closing.
 Call `store.close()` to release the worker's file handles.
 
+`opfsFiles` throws `NoMoreFilesError` when the browser gives no more files
+([how many](./limitations.md#local-retention)). The store then closes a replica that no link
+uses (the holder's `leave`), or deletes the one used longest ago that has no writes, and
+tries again. It looks for those with `peek`, which reads a closed file without opening it. Files of
+your own (`ReplicaFiles`) may leave `peek` out: then the store deletes none to make room. They
+may leave `openAnew` out too. It opens the file of a damaged replica anew, at once: without it,
+writes that waited in that one are lost if the new file doesn't open.
+
 ## Optimistic writes
 
 The application keeps its method registry, argument parsing and access
@@ -145,7 +153,8 @@ import { readReceipt, recordReceipt, SocketSync, writeTooOld } from "@rowtide/sy
 
 `SocketSyncHost` supplies the Durable Object state, the row source, the
 schema version, the object's kind and name, the role lookup (`callerOf`),
-token expiry, the wire form of the host's errors and a `report` function. A
+token expiry, the wire form of the host's errors and a `report` function, and may
+have `closeTryLater` for [a storage that refuses everything](./writes.md#when-the-storage-refuses-everything). A
 socket's attachment must hold `socketId` and `caller`, and the socket must
 be accepted with `socketId` as a tag. Rowtide adds `sync: { v, role }` and
 leaves other fields alone, so hibernation needs nothing else. A failure in
@@ -216,8 +225,8 @@ the server. Give it a `HubApp`:
 - `transportVersion`, `hubLockPrefix`, `tabLockPrefix`: your names. Tabs
   and a hub with different versions don't talk.
 - `wire`: how your socket opens, carries its token in subprotocols, stays
-  alive, and which close codes mean a dead connection, an expired token or
-  another person.
+  alive, and which close codes mean a dead connection, an expired token,
+  another person or a server to try later.
 - `channels`: your own traffic on the same socket, or `() => noChannels`.
 - `socketUrl`, `snapshotUrl`: where an object is. Return null from
   `snapshotUrl` for any path a token must not go to.

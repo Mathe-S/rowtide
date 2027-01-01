@@ -198,6 +198,43 @@ kit, do the same in the code both sides run, with `toWellFormed()` on every
 string before the method sees it. A method that cuts text itself, with or without
 the kit, must do so on what it cut.
 
+### When the storage refuses everything
+
+Past an account's [spending limit](https://developers.cloudflare.com/durable-objects/platform/spend-management/)
+every statement in an object fails, while messages on its open sockets still arrive.
+Nothing is wrong with a write that comes then. But an answer with its ID, `internal`
+too, ends it on its device. So give none, and close the socket:
+
+<!-- excerpt: examples/excerpts/worker/writes.ts#writes-later -->
+```ts
+import { storageRefuses } from "@rowtide/sync/cloudflare";
+
+override async webSocketMessage(ws: WebSocket, data: string) {
+  // What was on its way as the object closed the socket still comes. It mustn't run ahead of a write without an answer.
+  if (ws.readyState !== WebSocket.READY_STATE_OPEN) return;
+  const { id, ...write } = JSON.parse(data) as { id: string };
+  try {
+    ws.send(JSON.stringify({ t: "mutResult", id, ...this.mutate(ws, write) }));
+  } catch (error) {
+    const wire = wireError(error);
+    // Nothing is wrong with the write, and any answer would end it on its device.
+    if (wire.code === "internal" && storageRefuses(this.ctx.storage.sql)) return ws.close(CLOSE_TRY_LATER, "try again later");
+    ws.send(JSON.stringify({ t: "error", id, error: wire }));
+  }
+}
+```
+
+Name the code in the device's `LinkWire.close.tryLater`, and have
+`SocketSyncHost.closeTryLater` close with it too. The device then keeps its writes,
+connects again after a backoff and sends them in order, and its replica answers as it
+does offline. The kit's object does all this, and does it also when the look for the
+receipt fails, before anything of yours has run. Over HTTP it answers `unavailable`.
+
+An object that is full isn't one that refuses everything: it answers, and a write that
+needs room ends with `internal`.
+
+### How a device learns of a commit
+
 A device learns that a write was committed in one of two ways:
 
 - A delta's `applied` lists the caller's mutation IDs committed in its
@@ -406,6 +443,11 @@ A confirmed write leaves no record: the person sees its rows.
   without them. A full disk or a write that fails deletes nothing.
 - **`unusedMs` without use** deletes the replica (30 days in the kit). Opening
   it, a write in it and a change from the server are uses.
+- **More than `maxAgeMs` before the server takes them**, also when it was reached and
+  [its storage refused](#when-the-storage-refuses-everything).
+
+A replica that [makes room for another](./limitations.md#local-retention) is never one
+with writes in it.
 
 A schema change does keep them
 ([how](./schema-and-migrations.md#writes-that-wait-across-a-deploy)).

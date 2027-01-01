@@ -59,6 +59,14 @@ device sends no `mut` on a socket before the object has answered its `sync`
 with the schema version of the device's code: the arguments may be of another
 release.
 
+Any answer with its `id` ends a write. So an object whose storage refuses every
+statement answers nothing: it closes the socket with a code of the host's
+(`LinkWire.close.tryLater`; the kit's is 4003), and drops what still comes on it. The
+device sends its writes again on the next socket, in order. One that doesn't know the
+code takes it for a dropped connection, and does the same. An object from before this
+answers `internal`, which ends the write
+([why](decisions/0010-no-answer-from-a-refused-storage.md)).
+
 ### From the object
 
 Each carries the `n` of the socket's last `sync`.
@@ -201,6 +209,10 @@ migrations make the object's tables; beside them:
 | `_pending_ended` | Writes that ended without being applied and that no tab has shown. |
 | `_undo`, `_undo_state` | How to take the waiting writes back, filled by triggers. |
 | `_scopes` | The [parts of the object](#parts-of-an-object) it holds, by key, and when each was last used. |
+
+Past 112 files, one beside those of SQLite's pool says how many the browser has given at
+once: `gave-<files>-<time>`, or `gave-only-<files>-<time>` where it gave no more, which
+holds for 30 days ([why](decisions/0011-a-replica-makes-way.md)).
 
 `PRAGMA user_version` holds the format, `REPLICA_FORMAT`:
 

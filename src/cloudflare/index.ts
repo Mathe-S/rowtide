@@ -48,4 +48,4 @@ export {
   type SyncLimits,
   type SyncReply,
 } from "./socket-sync.js";
-export { createSyncTables, LIFE_SQL, objectLife, SYNC_TABLES_SQL, writeOfAnotherLife } from "./sync-tables.js";
+export { createSyncTables, LIFE_SQL, objectLife, storageRefuses, SYNC_TABLES_SQL, writeOfAnotherLife } from "./sync-tables.js";

@@ -15,3 +15,5 @@ isn't edited when the choice changes; a new one replaces it and says so.
 | [0007](0007-waiting-writes-cross-a-schema.md) | A waiting write is brought over on the device, and waits for the schema |
 | [0008](0008-parts-of-an-object.md) | A replica's rows are those of its scopes, at one version |
 | [0009](0009-the-log-keeps-every-entry.md) | The change log keeps every entry for a week |
+| [0010](0010-no-answer-from-a-refused-storage.md) | An object whose storage refuses gives no answer |
+| [0011](0011-a-replica-makes-way.md) | A replica makes way when the browser gives no more files |

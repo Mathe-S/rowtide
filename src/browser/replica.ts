@@ -397,6 +397,9 @@ export class Replica {
     this.db.exec({ sql: "UPDATE _replica SET used_at = ? WHERE id = 1", bind: [this.#now()] });
   }
 
+  /** When the last link that used it closed, or null while one may use it. A store that needs room for another closes such a replica first. */
+  leftAt: number | null = null;
+
   /** These parts are in use now. */
   touchScopes(keys: Iterable<string>, at: number = this.#now()) {
     this.#assertOpen();

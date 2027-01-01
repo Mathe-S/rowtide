@@ -5,7 +5,7 @@ import * as core from "../../src/core/index.ts";
 import { migrate } from "../../src/drizzle/cloudflare/migrate.ts";
 import { schemaProblem } from "../../src/drizzle/cloudflare/schema-check.ts";
 import { drizzleSql, Refusal, syncCallerFor, tableNames, trackedStorage } from "../../src/drizzle/index.ts";
-import { CLOSE_TOKEN_EXPIRED, PING, PONG, readToken, TOKEN_PROTOCOL_PREFIX } from "../support/transport/app.mjs";
+import { CLOSE_TOKEN_EXPIRED, CLOSE_TRY_LATER, PING, PONG, readToken, TOKEN_PROTOCOL_PREFIX } from "../support/transport/app.mjs";
 import * as previous from "../support/previous.mjs";
 import { cardsSchema } from "../workers/definitions.mjs";
 import { argsIn, identityOf, inParts, MAY_SEE, RELEASES, RELEASES_IN_PARTS, syncBefore } from "./definition.mjs";
@@ -14,9 +14,9 @@ import { argsIn, identityOf, inParts, MAY_SEE, RELEASES, RELEASES_IN_PARTS, sync
  * The object of a simulated run: the package's server code and the
  * kit's parts over SQLite WebAssembly, in the order the kit's object uses it
  * (src/drizzle/cloudflare/sync-object.ts), with its sockets on lanes. It can sleep,
- * be wiped, go back to a backup and be deployed with the release before this
- * one, and checks every message as it is sent: a device gets nothing its
- * person may not see.
+ * be wiped, go back to a backup, be deployed with the release before this
+ * one and have a storage that refuses, and checks every message as it is sent:
+ * a device gets nothing its person may not see.
  */
 
 /** Its server code: this one's, and the release's before (test/support/previous.mjs). */
@@ -26,6 +26,10 @@ const NAMES = tableNames(cardsSchema);
 const CLOCK_TRUST_MS = 2 * 60_000;
 /** Another host's object may run these; the example's doesn't. */
 const CLOSE_RESTORED = 1012;
+const WRITES = /^\s*(insert|update|delete|replace|create|drop|alter)\b/i;
+
+/** What the storage throws past its account's limits. */
+class StorageRefused extends Error {}
 
 const keysOf = (scopes = []) => new Set(scopes.map(core.scopeKey));
 
@@ -51,6 +55,11 @@ export class SimObject {
   #messages = 0;
   /** Rises when the rows change without a new version (a restore, a wipe). */
   life = 0;
+  /** Its storage refuses every statement, or those that write, once `after` more of them have run; null while it works. */
+  refusing = null;
+  /** Its storage as it is and a Drizzle over it, for the run to look through: those refuse nothing. */
+  #whole = null;
+  #looks = null;
   /** What was asked of the object, in order, and what it sent for each: for a real one to answer the same (trace.mjs). */
   trace = [];
 
@@ -125,7 +134,17 @@ export class SimObject {
       this.db.checkRc(sqlite3.capi.sqlite3_deserialize(this.db.pointer, "main", pointer, bytes.byteLength, bytes.byteLength, flags));
     }
     this.db.exec("PRAGMA foreign_keys = ON");
-    this.storage = deviceStorage(sqlite3, this.db);
+    this.#whole = deviceStorage(sqlite3, this.db);
+    this.#looks = drizzle(this.#whole, { schema: cardsSchema });
+    this.storage = {
+      transactionSync: this.#whole.transactionSync,
+      sql: {
+        exec: (statement, ...bindings) => {
+          this.#mayRefuse(statement);
+          return this.#whole.sql.exec(statement, ...bindings);
+        },
+      },
+    };
     this.life++;
     this.#visible.clear();
     this.start();
@@ -153,14 +172,15 @@ export class SimObject {
         schemaVersion: () => this.schemaVersion,
         kind: this.kind,
         objectName: () => this.name,
-        callerOf: (caller) => this.callerOf(caller),
+        callerOf: (caller) => this.callerOf(caller, db),
         isExpired: (caller) => this.#expired(caller),
         closeExpired: (ws) => ws.end(CLOSE_TOKEN_EXPIRED, "token expired"),
+        closeTryLater: (ws) => this.#tryLater(ws),
         wireError: (error) => ({ code: error?.code ?? "internal" }),
         checks: this.checks,
         random: () => 0,
         limits: this.#limitsOf(this.build),
-        report: (error, phase) => error instanceof UnsentMessageError || this.problems.push(["object", `${phase}: ${error?.stack ?? error}`]),
+        report: (error, phase) => error instanceof UnsentMessageError || this.refusing || this.problems.push(["object", `${phase}: ${error?.stack ?? error}`]),
       });
     });
   }
@@ -178,11 +198,50 @@ export class SimObject {
   }
 
   get version() {
-    return cloudflare.syncState(this.storage.sql).version;
+    return cloudflare.syncState(this.#whole.sql).version;
   }
 
-  callerOf(caller) {
-    return syncCallerFor(this.rules, { db: this.source.db, caller, objectName: this.name });
+  /** `db`: the object's own when it is the object that asks. */
+  callerOf(caller, db = this.#looks) {
+    return syncCallerFor(this.rules, { db, caller, objectName: this.name });
+  }
+
+  // ---- Its account's limits ----------------------------------------------------
+
+  /** Past them from some statement on. False for the build before, which ends the writes of that time as `internal`. */
+  refuse(refusing) {
+    if (this.build !== "now" || this.refusing) return false;
+    this.refusing = refusing;
+    return true;
+  }
+
+  recover() {
+    const refused = this.refusing;
+    this.refusing = null;
+    return refused !== null;
+  }
+
+  #mayRefuse(statement) {
+    const { refusing } = this;
+    if (!refusing || (refusing.writes && !WRITES.test(statement)) || refusing.after-- > 0) return;
+    refusing.after = 0;
+    this.counts.refusedStatements++;
+    throw new StorageRefused("Past the account's limits (simulated)");
+  }
+
+  /** The platform lets no new request or socket through to an object that may not even read. */
+  get outOfReach() {
+    return this.refusing !== null && !this.refusing.writes && this.refusing.after <= 0;
+  }
+
+  #tryLater(ws) {
+    this.counts.triedLater++;
+    ws.end(CLOSE_TRY_LATER, "try again later");
+  }
+
+  /** The Worker opens a socket in the place of an object that is out of reach, and closes it (`routeSync`). */
+  opened(ws) {
+    if (this.outOfReach) this.#tryLater(ws);
   }
 
   #expired(caller) {
@@ -191,7 +250,7 @@ export class SimObject {
 
   // ---- Writes ----------------------------------------------------------------
 
-  /** `deviceNow` and `life` as the example's object takes them. */
+  /** `deviceNow` and `life` as the example's object takes them. Null when the storage refused: no answer then. */
   mutate(caller, name, given, id, deviceNow, life) {
     // A plan's own commits; a device's come as its code wrote them.
     const args = deviceNow === undefined ? argsIn(this.releases[this.release].form, name, given) : given;
@@ -199,15 +258,18 @@ export class SimObject {
     if (deviceNow === undefined) this.#asks({ do: "commit", person: caller.userId, method: name, args, id });
     return this.now(() => {
       const { sql } = this.storage;
-      const recorded = readReceipt(sql, caller.identity, id);
-      if (recorded) {
-        this.counts.repeated++;
-        return { value: recorded.value, version: syncState(sql).version };
-      }
       const serverNow = Date.now();
       const tracked = { read: new Set(), written: new Set() };
+      let looked = false;
       let done;
       try {
+        const recorded = readReceipt(sql, caller.identity, id);
+        looked = true;
+        if (recorded) {
+          const { version } = syncState(sql);
+          this.counts.repeated++;
+          return { value: recorded.value, version };
+        }
         if (writeTooOld(deviceNow, serverNow, RECEIPT_KEEP_MS)) {
           this.tooOld.add(id);
           throw new Refusal("conflict");
@@ -234,12 +296,13 @@ export class SimObject {
         });
       } catch (error) {
         if (error instanceof Refusal) this.counts.refused++;
+        else if (!looked || this.engine.storageRefuses?.(sql)) return null;
         // A key taken or a card gone, which the test's methods leave to SQLite.
-        return { error: { code: error instanceof Refusal ? error.code : "conflict" } };
+        return { error: { code: error instanceof Refusal ? error.code : error instanceof StorageRefused ? "internal" : "conflict" } };
       }
       this.ran.set(id, (this.ran.get(id) ?? 0) + 1);
       this.everRan.add(id);
-      if (writeOfAnotherLife) this.ranIn.set(id, cloudflare.objectLife(sql));
+      if (writeOfAnotherLife) this.ranIn.set(id, cloudflare.objectLife(this.#whole.sql));
       if (this.ran.get(id) > 1) this.problems.push(["ran-twice", `${name} ${id} ran ${this.ran.get(id)} times`]);
       this.#committed(done.version, [...tracked.written]);
       return done;
@@ -260,12 +323,13 @@ export class SimObject {
 
   #committed(version, written) {
     this.counts.commits++;
-    for (const { id, owner } of this.storage.sql.exec("SELECT id, owner FROM cards").toArray()) {
+    const { sql } = this.#whole;
+    for (const { id, owner } of sql.exec("SELECT id, owner FROM cards").toArray()) {
       if (!this.#owned.has(owner)) this.#owned.set(owner, new Set());
       this.#owned.get(owner).add(id);
     }
     // Those a foreign key wrote too, which no statement names.
-    const logged = this.storage.sql.exec("SELECT DISTINCT tbl FROM _changes WHERE version = ?", version).toArray().map(({ tbl }) => tbl);
+    const logged = sql.exec("SELECT DISTINCT tbl FROM _changes WHERE version = ?", version).toArray().map(({ tbl }) => tbl);
     const changed = [...new Set([...written, ...logged])].sort();
     this.sync.afterCommit(new Map(changed.map((table) => [table, { table }])), version, changed);
   }
@@ -305,8 +369,9 @@ export class SimObject {
     return true;
   }
 
-  /** It leaves memory, and comes back at the next message. */
+  /** It leaves memory, and comes back at the next message: to a storage that works, or it couldn't. */
   sleep() {
+    this.recover();
     this.#asks({ do: "sleep" });
     this.start();
   }
@@ -334,6 +399,7 @@ export class SimObject {
   }
 
   #endAll() {
+    this.recover();
     for (const ws of [...this.sockets]) ws.end(CLOSE_RESTORED, "starting over");
   }
 
@@ -418,6 +484,7 @@ export class SimObject {
         const answer = this.mutate(caller, message.method, message.args, message.id, message.now, message.life);
         // The commit may have closed it (a token that ran out).
         if (!this.sockets.has(ws)) return;
+        if (!answer) return this.#tryLater(ws);
         return ws.send(
           JSON.stringify(
             answer.error ? { t: "error", id: message.id, error: answer.error } : { t: "mutResult", id: message.id, value: answer.value, version: answer.version },
@@ -444,12 +511,14 @@ export class SimObject {
   /** `GET …/snapshot` and `POST …/catch-up`: `{ status, body }`, or `{ status, next }` for a snapshot in pages. */
   request(pathname, token, body, accept) {
     return this.now(() => {
+      // The platform's own page.
+      if (this.outOfReach) return { status: 500, body: "error code: 1101" };
       const caller = this.#tokenCaller(token);
       if (!caller) return { status: 401, body: { error: { code: "unauthenticated" } } };
       try {
         if (pathname === `${this.path}/snapshot`) {
           if (this.pages && this.engine.acceptsPages?.(accept)) return this.#paged(caller);
-          const snapshot = this.engine.readSnapshot(this.source, this.callerOf(caller), () => this.schemaVersion);
+          const snapshot = this.engine.readSnapshot(this.source, this.callerOf(caller, this.source.db), () => this.schemaVersion);
           this.counts.snapshots++;
           this.#check(caller, { t: "delta", tables: snapshot.tables.map(({ table, ...upsert }) => ({ table, upsert, remove: [] })) });
           this.#asks({ do: "snapshot", person: caller.userId, answer: JSON.stringify(snapshot) });
@@ -461,7 +530,7 @@ export class SimObject {
         this.#asks({ do: "catch-up", person: caller.userId, body, answer: JSON.stringify(messages) });
         return { status: 200, body: messages };
       } catch (error) {
-        return { status: 403, body: { error: { code: error?.code ?? "internal" } } };
+        return error?.code ? { status: 403, body: { error: { code: error.code } } } : { status: 503, body: { error: { code: "unavailable" } } };
       }
     });
   }
@@ -469,7 +538,7 @@ export class SimObject {
   /** `next()` reads the next line's text, "" once there is none; throws when the object it was asked of is gone. */
   #paged(caller) {
     const { source } = this;
-    const lines = this.engine.snapshotLines(source, { caller: () => this.callerOf(caller), schemaVersion: () => this.schemaVersion, limits: this.pages });
+    const lines = this.engine.snapshotLines(source, { caller: () => this.callerOf(caller, source.db), schemaVersion: () => this.schemaVersion, limits: this.pages });
     let ahead = lines.next();
     let text = "[";
     this.counts.paged++;

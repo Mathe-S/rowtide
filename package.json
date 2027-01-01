@@ -1,6 +1,6 @@
 {
   "name": "@rowtide/sync",
-  "version": "0.3.0-beta.5",
+  "version": "0.3.0-beta.6",
   "description": "A sync engine for Cloudflare Durable Objects: each browser reads and writes its own SQLite replica, with only the rows its role may see, also offline.",
   "license": "Apache-2.0",
   "repository": {

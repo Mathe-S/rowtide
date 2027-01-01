@@ -67,7 +67,8 @@ IDs from the arguments and the time from `now`.
 
 Throw a `Refusal(code, message)` to turn a call down. The person may be shown its
 message. Anything else that is thrown reaches them as `internal`, without a
-detail, and reaches you through [`report`](#the-durable-object).
+detail, and reaches you through [`report`](#the-durable-object). Not when the object
+[can't use its storage](./recovery.md#an-object-that-cant-use-its-storage): then the write waits.
 
 ### Roles
 
@@ -629,7 +630,9 @@ answer after 30 seconds is given up.
 Without a network, or with the server down, the replica goes on: it answers, and
 instant writes wait in it. A browser that says it is online may still not reach
 you, so five seconds after the connection went the kit asks your Worker, without a
-token, whether it is there, and again until the connection is back.
+token, whether it is there, and again until the connection is back. The replica goes on
+too while the object [can't use its storage](./recovery.md#an-object-that-cant-use-its-storage),
+as past a spending limit.
 
 ### How a write ends
 

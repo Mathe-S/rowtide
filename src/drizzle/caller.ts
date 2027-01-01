@@ -19,6 +19,8 @@ export const PONG = "pong";
 export const CLOSE_NO_KEEPALIVE = 4000;
 export const CLOSE_TOKEN_EXPIRED = 4001;
 export const CLOSE_OTHER_PERSON = 4002;
+/** The object can't do anything now, past a spending limit, say: its device keeps what it has and connects again. */
+export const CLOSE_TRY_LATER = 4003;
 
 /** The subprotocols a socket is opened with. A subprotocol takes few characters, so any other in the token is escaped. */
 export const socketProtocols = (token: string): string[] => [

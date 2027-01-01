@@ -23,7 +23,7 @@ import {
 } from "../core/index.js";
 import { changedRows, changedScopes, countChangedRows, logReaches, personKey, syncState, tablesReachingRules, type ChangedRows } from "./change-log.js";
 import { readReceipt, receiptsBetween } from "./receipts.js";
-import { objectLife } from "./sync-tables.js";
+import { objectLife, storageRefuses } from "./sync-tables.js";
 import { idsOnlyIn, masksRead, seesWholeTable, visibleIds, visibleRows, type Parts, type SyncSource, type VisibleIds } from "./visible-rows.js";
 
 /**
@@ -158,6 +158,13 @@ export type SocketSyncHost<Sql, D extends Db<Sql>, C extends SyncIdentity> = {
   isExpired: (caller: C) => boolean;
   /** Closes a socket whose token expired as the object does, forgetting its marks and presence. */
   closeExpired: (ws: WebSocket) => void;
+  /**
+   * Closes a socket that the object can't serve now because its storage
+   * refuses everything (`storageRefuses`), with the code that the device's
+   * `LinkWire.close.tryLater` names. Left out, the device hears `internal`
+   * and asks again on the same socket.
+   */
+  closeTryLater?: (ws: WebSocket) => void;
   /** The wire form of a thrown value: the host's refusals keep their code, anything else is `internal`. */
   wireError: (error: unknown) => WireError;
   /** Reports a failure the device only hears as an error. Keep row data out of it. */
@@ -202,6 +209,8 @@ type Peer<C> = {
   send(message: SyncReply): void;
   attachment(): SyncAttachment<C> | null;
   store(attachment: SyncAttachment<C>): void;
+  /** Closes the socket for now, for a host that does. */
+  tryLater?(): void;
 };
 
 /** The scopes a device holds, and as one text to know the same ones by. */
@@ -320,13 +329,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
     const sockets = this.#syncedSockets();
     if (sockets.length === 0) return;
     const pass = newPass();
-    let unlogged: Set<string>;
-    try {
-      unlogged = this.#unloggedWritten(writes);
-    } catch (error) {
-      // The commit stands; its devices catch up when they next sync.
-      return this.#host.report(error, "sync.delta");
-    }
+    let unlogged: Set<string> | null = null;
     for (const ws of sockets) {
       const attachment = attachmentOf<C>(ws);
       if (!attachment?.sync) continue;
@@ -337,6 +340,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       }
       const peer = this.#peerOf(ws, attachment);
       this.#guarded(peer, "delta", () => {
+        unlogged ??= this.#unloggedWritten(writes);
         const caller = this.#callerOf(attachment.caller, pass);
         if (!caller || caller.role !== attachment.sync!.role) return this.#replace(peer, attachment, caller);
         this.#catchUp(peer, caller, attachment.sync!.v, unlogged, pass, false, { changed });
@@ -384,7 +388,8 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
    * Runs one socket's sync work. A failure (a bug, or a rule that can't be
    * read) never fails the commit before it: it is reported, the socket stops
    * getting deltas, and its device hears the error without an `id` and syncs
-   * again.
+   * again. When it is the storage that refuses, it is told by the close code
+   * that there is no one to ask.
    */
   #guarded(peer: Peer<C>, phase: string, run: () => void) {
     try {
@@ -394,6 +399,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       const wire = this.#wireError(error);
       if (wire.code === "internal") this.#host.report(error, `sync.${phase}`);
       this.#unsync(peer);
+      if (wire.code === "internal" && peer.tryLater && storageRefuses(this.#source.sql)) return peer.tryLater();
       peer.send({ t: "error", error: wire });
     }
   }
@@ -898,6 +904,7 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
       },
       attachment: () => attachmentOf<C>(ws),
       store: (attachment) => ws.serializeAttachment(attachment),
+      ...(this.#host.closeTryLater ? { tryLater: () => this.#host.closeTryLater!(ws) } : {}),
     };
   }
 
@@ -1005,16 +1012,16 @@ export class SocketSync<Sql, D extends Db<Sql>, C extends SyncIdentity> {
    * triggers write it).
    */
   #unloggedDependencies(): Map<string, Set<string>> {
-    if (!this.#unlogged) {
-      const { rules, sql } = this.#source;
-      this.#unlogged = new Map();
-      for (const rule of rules.tables.values()) {
-        for (const dependency of rule.dependsOn) {
-          if (!rules.tables.has(dependency) && !this.#unlogged.has(dependency)) this.#unlogged.set(dependency, tablesReachingRules(sql, [dependency]));
-        }
+    if (this.#unlogged) return this.#unlogged;
+    const { rules, sql } = this.#source;
+    const found = new Map<string, Set<string>>();
+    for (const rule of rules.tables.values()) {
+      for (const dependency of rule.dependsOn) {
+        if (!rules.tables.has(dependency) && !found.has(dependency)) found.set(dependency, tablesReachingRules(sql, [dependency]));
       }
     }
-    return this.#unlogged;
+    // Kept once it is whole: one that failed halfway is looked up again.
+    return (this.#unlogged = found);
   }
 
   /** The unlogged dependencies a commit with these writes may have written. */
