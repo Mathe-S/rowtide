@@ -4,28 +4,24 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
-## Unreleased
+## 0.3.0-beta.6
 
-Two faults that cost a person what they wrote or what was saved. The replica's format is that
-of 0.3.0-beta.5. An object may now close a socket with the code 4003, which pages of earlier
-versions take for a dropped connection.
+Under the npm tag `next`, with the fix of 0.3.0-beta.5, which wasn't published there. Two faults
+that cost a person what they wrote or what was saved. The replica's format is that of
+0.3.0-beta.4.
 
 - **An instant write could be lost while the object couldn't use its storage,** as past a
-  spending limit at Cloudflare: the device took the write back and never sent it again. The
-  object now gives no answer and closes the socket, and the device sends the write again once
-  the object works. Until then the replica goes on as if offline
-  ([more](docs/recovery.md#an-object-that-cant-use-its-storage)).
+  spending limit at Cloudflare. The object now closes the socket with the code 4003 in place of
+  an answer, and the device sends the write again once the object works. Until then the replica
+  goes on as if offline ([more](docs/recovery.md#an-object-that-cant-use-its-storage)).
   **An object that you write yourself has to do the same**, with `storageRefuses`,
   `SocketSyncHost.closeTryLater` and `LinkWire.close.tryLater`
   ([how](docs/writes.md#when-the-storage-refuses-everything)).
-- **Safari on a Mac stopped saving replicas at about 250,** and from the next visit on opened
-  none of those it had. It now keeps about 230, of which 115 can be open at once. For one more,
-  the one used longest ago goes, but never one with a write that waits
-  ([more](docs/limitations.md#local-retention)). A device that is stuck opens its replicas again
-  at its next visit.
+- **Safari on a Mac stopped saving replicas at about 250,** and then opened none of them. It now
+  keeps about 230, of which 115 can be open at once. For one more, the one used longest ago
+  goes, but never one with a write that waits ([more](docs/limitations.md#local-retention)).
 - **A device could miss a change without knowing,** when the object couldn't read, just after
-  the commit, which devices it concerns: until the next change, or until it connected again. It
-  now hears that something failed, and asks again.
+  the commit, which devices it concerns. It now hears that something failed, and asks again.
 - **A store with many saved replicas starts faster.** With 230 of them it takes about 55% less
   time in Chromium, and 30% less in Firefox.
 
