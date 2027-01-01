@@ -374,6 +374,8 @@ export class ObjectLink<Caller> {
   #ends: EndedWrite<Caller>[] | null = null;
   /** How often the object was asked about those and said nothing. */
   #vainAsks = 0;
+  /** Messages the sockets have brought, pongs too. */
+  #heard = 0;
   #askingUnsure = false;
   /** Why the link stopped, until the object has answered it since: it may well stop again. */
   #unanswered: StopReason | null = null;
@@ -1070,14 +1072,19 @@ export class ObjectLink<Caller> {
     this.#askingUnsure = true;
     const socket = this.#socket;
     const began = Date.now();
+    const heard = this.#heard;
     let again = false;
     try {
       const asked = [...this.#unsure];
       const answers = await Promise.all(asked.map((outcome) => this.outcome(outcome.id)));
-      // Lost meanwhile: the next socket is asked.
-      if (this.#socket !== socket || this.#stopped || this.#closed) return;
-      // No word on a socket that seems open: asked again, a few times. An object of 0.2 never says.
-      if (this.#speaks === SYNC_PROTOCOL && answers.includes(null) && ++this.#vainAsks < MAX_VAIN_ASKS) {
+      // Lost meanwhile: the next socket is asked, as often.
+      if (this.#socket !== socket || this.#stopped || this.#closed) {
+        this.#vainAsks = 0;
+        return;
+      }
+      // No word on a socket that seems open: asked again, a few times. An object of 0.2 never says. Nor does a socket that
+      // has gone silent, which its keepalive ends in a while: the object may know, and the next socket is asked.
+      if (this.#speaks === SYNC_PROTOCOL && answers.includes(null) && (++this.#vainAsks < MAX_VAIN_ASKS || this.#heard === heard)) {
         // At once after a wait, as a quiet object sends nothing more and a slow answer may be on its way; else with the next message.
         again = Date.now() - began >= OUTCOME_WAIT_MS;
         return;
@@ -1598,6 +1605,7 @@ export class ObjectLink<Caller> {
 
   #receive(socket: LinkSocket, data: string) {
     if (this.#socket !== socket) return;
+    this.#heard++;
     this.#keepalive?.heard();
     if (data === this.#wire.pong) return;
     let message: LinkServerMessage;

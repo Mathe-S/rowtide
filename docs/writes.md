@@ -375,7 +375,8 @@ One that can't go out any more and may have been sent on an earlier visit
 isn't shown at once: the hub first asks the server whether it ran. If it did,
 nothing is shown. If it surely didn't, it is `refused` or `expired`. It is
 `unknown` when the server can't say: the write is older than
-its receipts, or it was asked three times and said nothing.
+its receipts, or it was asked at least three times on a live connection and
+said nothing.
 `clear(ids)` forgets those, `clear()` all of them; they leave the list once
 the replica has forgotten them, so a notice that went stays gone. Without React,
 `handle.lateOutcomes`, `handle.onLateOutcomes(listener)` and
