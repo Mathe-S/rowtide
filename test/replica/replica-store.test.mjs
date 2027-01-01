@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ReplicaClosedError, ReplicaMigrationError, ReplicaStore, ReplicaWrites, replicaPath, personFolder } from "../../src/browser/index.ts";
+import { NoMoreFilesError, ReplicaClosedError, ReplicaMigrationError, ReplicaStore, ReplicaWrites, replicaPath, personFolder } from "../../src/browser/index.ts";
 import { readHeader } from "../../src/browser/replica.ts";
 import { diskFiles, label, migrations, OTHER_SCHEMA, READER_CARD_COLUMNS, rowsOf, SCHEMA } from "../support/replicas.mjs";
 import { LOCATION, loadSqlite, storeConfig, UNUSED_MS } from "../support/replica/cards.mjs";
@@ -141,27 +141,29 @@ describe("opening", () => {
     expect([replica.label, replica.schemaVersion, rowsOf(replica.db, "cards")]).toEqual([null, OTHER_SCHEMA, []]);
   });
 
-  it("never reads another person's replica as this person's, nor a file that isn't a replica", async () => {
+  it.each([
+    ["the pool's files", (files) => files],
+    ["files of someone's own, which needn't have all of its functions", ({ peek: _, openAnew: __, ...files }) => files],
+  ])("never reads another person's replica as this person's, nor a file that isn't a replica, over %s", async (_name, over) => {
     quietSqlite();
-    let store = await storeOn();
+    let store = await storeOn(over(disk.files));
     (await openAs(store, "ivy")).applySnapshot(snapshot);
     store.close();
     disk.disk.set(await pathOf("noah"), disk.disk.get(await pathOf("ivy")));
     disk.disk.set(await pathOf("other"), new TextEncoder().encode("not a database, just some bytes long enough to look like a header".repeat(10)));
 
-    store = await storeOn();
+    store = await storeOn(over(disk.files));
     const noah = await openAs(store, "noah");
     expect([noah.person, noah.label, rowsOf(noah.db, "cards")]).toEqual(["noah", null, []]);
     const other = await openAs(store, "other");
     expect(readHeader(other.db)?.person).toBe("other");
   });
 
-  /** Fails the first `times` statements of files opened from here on that match. */
+  /** Fails the first `times` statements of files opened from here on, or only read, that match. */
   function failing(matches, times = 1) {
     let left = times;
-    const { open } = disk.files;
-    disk.files.open = async (path) => {
-      const db = await open(path);
+    const { open, peek } = disk.files;
+    const fails = (db) => {
       for (const method of ["exec", "selectValue", "selectArray", "selectArrays", "selectObject", "selectObjects"]) {
         const run = db[method].bind(db);
         db[method] = (statement, ...rest) => {
@@ -175,6 +177,8 @@ describe("opening", () => {
       }
       return db;
     };
+    disk.files.open = async (path) => fails(await open(path));
+    disk.files.peek = (path) => fails(peek(path));
     return () => left;
   }
 
@@ -299,6 +303,21 @@ describe("wiping", () => {
     expect(await store.writesSaved("writer", DECK)).toEqual(["w1"]);
   });
 
+  it("deletes none to make room for one that was being opened as the store closed", async () => {
+    const store = await storeOn();
+    (await openAs(store, "mia")).close();
+    let refuse;
+    const asked = new Promise((resolve) => {
+      disk.files.open = () => new Promise((_, reject) => resolve((refuse = () => reject(new NoMoreFilesError()))));
+    });
+    const opening = openAs(store, "noah");
+    await asked;
+    store.close();
+    refuse();
+    await expect(opening).rejects.toThrow("no more files");
+    expect([...disk.disk.keys()]).toEqual([await pathOf("mia")]);
+  });
+
   it("refuses work once the store is closed, which closes its replicas and releases the files", async () => {
     const store = await storeOn();
     const replica = await openAs(store, "mia");
@@ -350,13 +369,15 @@ describe("files", () => {
   it("open saved replicas in the SAH pool with exclusive locking and WAL, and delete their journals with them", async () => {
     const names = new Set();
     const statements = [];
+    let capacity = 0;
     const pool = {
       isPaused: vi.fn(() => true),
       unpauseVfs: vi.fn(async () => pool),
       pauseVfs: vi.fn(() => pool),
       getFileNames: () => [...names],
       getFileCount: () => names.size,
-      reserveMinimumCapacity: vi.fn(async (minimum) => minimum),
+      getCapacity: () => capacity,
+      reserveMinimumCapacity: vi.fn(async (minimum) => (capacity = Math.max(capacity, minimum))),
       unlink: vi.fn((name) => names.delete(name)),
       OpfsSAHPoolDb: function OpfsSAHPoolDb(path) {
         names.add(path);
@@ -379,7 +400,7 @@ describe("files", () => {
     expect(pool.unpauseVfs).toHaveBeenCalled();
     const replica = await store.openReplica({ person: "mia", object: DECK, schemaVersion: SCHEMA, migrations });
     expect(statements.slice(0, 3)).toEqual(["PRAGMA locking_mode = EXCLUSIVE", "PRAGMA journal_mode = WAL", "PRAGMA foreign_keys = OFF"]);
-    expect(pool.reserveMinimumCapacity).toHaveBeenCalledWith(3);
+    expect(pool.reserveMinimumCapacity).toHaveBeenCalledWith(2);
     expect(await store.wipeReplica("mia", DECK)).toBe(true);
     expect(replica.closed).toBe(true);
     expect(pool.unlink).toHaveBeenCalledWith(replica.path);

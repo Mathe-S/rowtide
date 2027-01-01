@@ -14,8 +14,9 @@ import { startServer } from "./server.mjs";
  * handing over under its Web Lock, a later visit that catches up from the
  * saved replica and sends the write a closed tab left waiting, a replica the
  * browser evicted, a second person, sign-out, a read-only view kept in
- * memory, the path for a tab without `SharedWorker`, and a private window
- * (where WebKit refuses the private file system).
+ * memory, the path for a tab without `SharedWorker`, more replicas than a
+ * browser gives files (WebKit on macOS), and a private window (where WebKit
+ * refuses the private file system).
  *
  * 1. Builds the harness (index.html, page.ts and its workers) from the
  *    package's sources with Vite, into a temporary directory.
@@ -82,10 +83,14 @@ async function runEngine(engine, server, work) {
     const page = await context.newPage();
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(server.origin);
+    await begin(page, options);
+    return page;
+  }
+
+  async function begin(page, options) {
     await page.waitForFunction(() => Boolean(window.harness));
     await page.evaluate((given) => window.harness.start(given), options);
     await page.evaluate((name) => window.harness.open(name), BOARD);
-    return page;
   }
 
   /** Waits for `predicate` in the page; a timeout says where the page's sync stood. */
@@ -418,6 +423,76 @@ async function runEngine(engine, server, work) {
       assert.equal(site().sockets, sockets + 2, "the new holder opened its own socket");
       assert.equal(site().snapshots, snapshots, "and reopened the saved replica");
       await waiting.close();
+    });
+
+    /** An earlier visit (many-worker.ts), in a browser of its own. */
+    const earlier = async (run, ...args) => {
+      await context.close();
+      context = await launchPersistent(engine, profile);
+      const page = await context.newPage();
+      await page.goto(server.origin);
+      await page.waitForFunction(() => Boolean(window.harness));
+      const answer = await page.evaluate(([name, given]) => window.harness[name](...given), [run, args]);
+      await page.close();
+      return answer;
+    };
+
+    await check(engine, "of more replicas than the browser gives files the last ones are saved, with any in which a write waits", async () => {
+      await context.close();
+      context = await launchPersistent(engine, profile);
+      const page = await tab(context, { as: IRIS });
+      await current(page);
+      site().holdMutations = true;
+      assert.equal((await write(page, "cards.setBody", { id: "b", body: "waits" })).local, true);
+      await until(() => site().held.length === 1, "the object got the write");
+      await page.close();
+      const snapshots = site().snapshots;
+      const at = Date.now();
+      const filled = await earlier("fill", IRIS, 300);
+      const took = Date.now() - at;
+      assert.equal(filled.saved, true);
+      assert.ok(filled.free >= 16, `the page has ${filled.free} handles left`);
+      // The socket went with the browser: the object never ran it.
+      site().held.length = 0;
+      site().holdMutations = false;
+      const again = await tab(context, { as: IRIS });
+      await until(() => site().cards.get("b")[2] === "waits", "the saved write reached the object");
+      // The worker before may still have as many files open.
+      for (let reloads = 0; reloads < 5; reloads++) {
+        await current(again);
+        assert.deepEqual([(await state(again)).saved, site().snapshots], [true, snapshots], "from its own file");
+        await again.reload();
+        await begin(again, { as: IRIS });
+      }
+      await again.close();
+      return `300 in ${(took / 1000).toFixed(1)} s`;
+    });
+
+    await check(engine, "a store that 0.3.0-beta.5 left with more files than the browser gives opens again", async () => {
+      const { files } = await earlier("before", 260);
+      assert.ok(files > 251, `${files} files`);
+      // Nor did its next visit open it, where the browser gives fewer: on Linux, as in CI, WebKit gives more.
+      if (engine === "webkit" && process.platform === "darwin") assert.equal((await earlier("before", 260)).opened, false);
+      const snapshots = site().snapshots;
+      const opened = Date.now();
+      const page = await tab(context, { as: IRIS });
+      await current(page);
+      const ready = Date.now() - opened;
+      assert.deepEqual([(await state(page)).saved, site().snapshots], [true, snapshots], "from its own file");
+      assert.equal(await page.evaluate(() => window.harness.signOut()), "holder");
+      await page.close();
+      return `${files} files; ready in ${ready} ms`;
+    });
+
+    await check(engine, "as many replicas as can be open at once open again after the browser closed on them", async () => {
+      const open = await earlier("openAll", IRIS, 130);
+      assert.ok(open > 110, `${open} are open`);
+      for (let visits = 0; visits < 2; visits++) assert.equal(await earlier("openAll", IRIS, 130), open);
+      const page = await tab(context, { as: IRIS });
+      await current(page);
+      assert.equal(await page.evaluate(() => window.harness.signOut()), "holder");
+      await page.close();
+      return `${open} of 130`;
     });
 
     await check(engine, "a private window keeps the replica in memory where the browser refuses the private file system", async () => {

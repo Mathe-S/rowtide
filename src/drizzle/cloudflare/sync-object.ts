@@ -16,6 +16,7 @@ import {
   recordReceipt,
   snapshotStream,
   SocketSync,
+  storageRefuses,
   syncState,
   tablesReachingRules,
   writeOfAnotherLife,
@@ -28,6 +29,7 @@ import {
 import {
   CLOSE_OTHER_PERSON,
   CLOSE_TOKEN_EXPIRED,
+  CLOSE_TRY_LATER,
   drizzleSql,
   isExpired,
   methodOf,
@@ -76,6 +78,10 @@ import { visibleStatements, type AskedStatements, type RewriteStatement } from "
  *   each synced socket what its role may see.
  * - **Retries.** A mutation ID that was recorded is answered from its
  *   record, so a write sent twice runs once.
+ * - **A storage that refuses everything**, past the account's spending limit,
+ *   say. Any answer would end the write on its device, so there is none: the
+ *   socket closes (`CLOSE_TRY_LATER`), what still comes on it is left, and the
+ *   device sends its writes again on the next one, in order.
  * - **Pruning** uses the object's alarm.
  */
 
@@ -112,6 +118,9 @@ const MAX_ROWS_MESSAGE = 8 * 1024 * 1024;
 
 /** The object's name in its storage. Under `name`, where it was, a subclass may keep something of its own. */
 const NAME_KEY = "rowtide:name";
+
+/** What a request hears while the storage refuses: a page keeps what it shows, and may ask again. */
+const UNAVAILABLE: WireError = { code: "unavailable" };
 
 /** A write keeps its device's time when that is at most this long ago. */
 const CLOCK_TRUST_MS = 2 * 60_000;
@@ -202,6 +211,7 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       callerOf: (caller) => this.#withRole(caller),
       isExpired: (caller) => isExpired(caller),
       closeExpired: (ws) => this.#close(ws, CLOSE_TOKEN_EXPIRED, "token expired"),
+      closeTryLater: (ws) => this.#close(ws, CLOSE_TRY_LATER, "try again later"),
       wireError,
       report: (error, phase) => this.#report(error, phase),
       checks: options.checks,
@@ -322,6 +332,7 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       const method = this.#method(called);
       if (method.type === "mutation") {
         const answer = this.#mutate(caller, called, args, mutationId ?? crypto.randomUUID(), {});
+        if (!answer) return { ok: false, error: UNAVAILABLE };
         // It looked for a receipt first.
         return answer.ok ? answer : { ...answer, ran: false };
       }
@@ -342,7 +353,8 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       this.#named(name);
       return run(caller);
     } catch (error) {
-      return { ok: false, error: this.#refusal(error, "request") };
+      const wire = this.#refusal(error, "request");
+      return { ok: false, error: wire.code === "internal" && storageRefuses(this.ctx.storage.sql) ? UNAVAILABLE : wire };
     }
   }
 
@@ -374,6 +386,8 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
   }
 
   override async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
+    // What was on its way as the object closed the socket still comes: a write among it mustn't run ahead of one that got no answer.
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) return;
     const attachment = ws.deserializeAttachment() as Attachment;
     // The message is here already: what counts is what parsing it would add, for which its characters do.
     const size = typeof data === "string" ? data.length : data.byteLength;
@@ -394,6 +408,7 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       const { id, method, args, now, life } = message;
       if (typeof id !== "string" || typeof method !== "string") return send(ws, { t: "error", error: { code: "bad_message" } });
       const answer = this.#mutate(attachment.caller, method, (args ?? null) as Json, id, { now: typeof now === "number" ? now : undefined, life });
+      if (!answer) return this.#close(ws, CLOSE_TRY_LATER, "try again later");
       return send(ws, answer.ok ? { t: "mutResult", id, value: answer.value, version: answer.version } : { t: "error", id, error: answer.error });
     }
     try {
@@ -518,15 +533,18 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
 
   /**
    * Runs a mutation once. Its receipt is written in the same transaction: a
-   * retry after a lost answer finds it.
+   * retry after a lost answer finds it. Null when the storage refuses: the
+   * write hasn't run now, and whether it ran before can't be looked up.
    */
-  #mutate(caller: Caller, name: string, args: Json, id: string, device: { now?: number; life?: unknown }): Answer {
+  #mutate(caller: Caller, name: string, args: Json, id: string, device: { now?: number; life?: unknown }): Answer | null {
     const { sql } = this.ctx.storage;
+    let looked = false;
     try {
       const method = this.#method(name);
       if (method.type !== "mutation") throw new Refusal("unknown_method");
       if (id.length === 0 || id.length > MAX_MUTATION_ID_LENGTH) throw new Refusal("invalid_args");
       const recorded = readReceipt(sql, caller.identity, id);
+      looked = true;
       if (recorded) return { ok: true, value: recorded.value, version: syncState(sql).version };
       const serverNow = Date.now();
       // Older than the receipts are kept, or made before the object started over: it may have run already, and its receipt would be gone.
@@ -544,7 +562,10 @@ export class SyncObject<S extends Schema = Schema, Env = unknown> extends Durabl
       this.#committed(done);
       return { ok: true, value: done.value, version: done.version };
     } catch (error) {
-      return { ok: false, error: this.#refusal(error, `method ${name}`) };
+      const wire = this.#refusal(error, `method ${name}`);
+      // Before that, nothing of the application's has run that could have failed.
+      if (wire.code === "internal" && (!looked || storageRefuses(sql))) return null;
+      return { ok: false, error: wire };
     }
   }
 

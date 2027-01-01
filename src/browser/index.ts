@@ -27,6 +27,7 @@ export type {
 export {
   digest,
   memoryFiles,
+  NoMoreFilesError,
   opfsFiles,
   personFolder,
   replicaPath,

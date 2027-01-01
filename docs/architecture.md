@@ -44,7 +44,8 @@ tab ──┘   session, tokens, links,     └─ catch-up HTTP               r
 Browser ([`src/browser`](../src/browser/index.ts)):
 
 - **Replica store** (`ReplicaStore`): opens, builds and deletes each person's
-  replicas in the private file system or memory. A replica (`Replica`)
+  replicas in the private file system or memory, and makes room when the browser
+  gives no more files. A replica (`Replica`)
   holds the object's tables, a header, an undo log and the waiting writes,
   and applies each snapshot, delta and `visible` list in a transaction.
 - **Holder** (`ReplicaHolder`): runs in the SQLite worker of the one tab that

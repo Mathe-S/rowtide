@@ -59,7 +59,8 @@ export type LinkWire = {
   ping: string;
   pong: string;
   keepalive(ping: () => void, dead: () => void): LinkKeepalive;
-  close: { noKeepalive: number; otherPerson: number; tokenExpired: number };
+  /** `tryLater`: the server says that it can't do anything now (`SocketSyncHost.closeTryLater`). The replica stands in for it until a socket stays open. */
+  close: { noKeepalive: number; otherPerson: number; tokenExpired: number; tryLater?: number };
   /** When a token expires on this device's clock, or null when it can't be read. */
   expiryOf(token: string): number | null;
   refreshBeforeExpiryMs: number;

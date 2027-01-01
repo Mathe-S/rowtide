@@ -14,6 +14,7 @@ import {
 import type { Json, WriteOutcome } from "../../src/core/index.ts";
 import { BUILD, createHub, harnessToken, makeSignOuts, names, TRANSPORT_VERSION } from "./app.ts";
 import { INSTANT, KIND, migrations, SCHEMA } from "./cards.ts";
+import type { Before, Filled } from "./many-worker.ts";
 
 /**
  * The harness's page, driven by run.mjs and two-builds.mjs through
@@ -49,6 +50,15 @@ const watched: ReplicaAnswer[] = [];
 const settled: (WriteOutcome | null)[] = [];
 
 const token = () => harnessToken({ sub: person, exp: Math.floor(Date.now() / 1000) + 3600, ...(viewing ? { viewAs: true } : {}) });
+
+function earlier<Answer>(asked: object): Promise<Answer> {
+  const worker = new Worker(new URL("./many-worker.ts", import.meta.url), { type: "module" });
+  return new Promise<Answer>((resolve, reject) => {
+    worker.onmessage = ({ data }: MessageEvent<{ answer: Answer } | { error: string }>) => ("error" in data ? reject(new Error(data.error)) : resolve(data.answer));
+    worker.onerror = ({ message }) => reject(new Error(message));
+    worker.postMessage(asked);
+  }).finally(() => worker.terminate());
+}
 
 const harness = {
   build: () => ({ build: BUILD, transportVersion: TRANSPORT_VERSION }),
@@ -147,6 +157,10 @@ const harness = {
     await root.removeEntry(names.poolDirectory, { recursive: true });
     return true;
   },
+  /** Earlier visits (many-worker.ts): one that saved `count` replicas more, one that ended with as many open, and one of 0.3.0-beta.5. */
+  fill: (as: string, count: number) => earlier<Filled>({ do: "fill", person: as, count }),
+  openAll: (as: string, count: number) => earlier<number>({ do: "openAll", person: as, count }),
+  before: (files: number) => earlier<Before>({ do: "before", files }),
 };
 
 declare global {

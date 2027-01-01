@@ -3,7 +3,7 @@ import { Backoff } from "./backoff.js";
 import { objectKeyOf } from "./endpoints.js";
 import { labelSchemaVersion, type CheckResult, type SyncMessage } from "./replica.js";
 import type { ChangedRows } from "./row-changes.js";
-import type { ReplicaState, DrainArgs, ForgetArgs, HolderDrainResult, HolderWriteResult, OpenArgs, OpenedReplica, OtherCode, RememberArgs, RowsArgs, SnapshotOutcome, UseScopesArgs, WriteArgs } from "./holder.js";
+import type { ReplicaState, DrainArgs, ForgetArgs, HolderDrainResult, HolderWriteResult, OpenArgs, OpenedReplica, OtherCode, RememberArgs, ReplicaArgs, RowsArgs, SnapshotOutcome, UseScopesArgs, WriteArgs } from "./holder.js";
 import type { ReplicaInboxItem, DrainResult, ReplicaWrite, WriteSettled } from "./instant-writes.js";
 import { DEFAULT_MAX_WRITE_BYTES, DEFAULT_SAVED_WAITING_WRITES, type EndedWrite, LinkWrites, MAX_WAITING_MS, MAX_WAITING_WRITES } from "./link-writes.js";
 import type { LinkClientMessage, LinkKeepalive, LinkServerMessage, LinkSocket, LinkWire, OpenSocket, SocketChannels } from "./link-wire.js";
@@ -133,6 +133,8 @@ export const HOLDER_STALL_MS = 5_000;
  * Offline, the replica keeps answering: that is what it is for. So it does
  * while the server can't be reached either, where the host can tell
  * (`HubApp.reachable`): `navigator.onLine` says only that there is a network.
+ * And while the server says that it can't do anything now
+ * (`LinkWire.close.tryLater`): asked in the replica's place, it has no answer.
  */
 export const BEHIND_READS_MS = 5_000;
 /** How often a replica that reads as `stalled` for that looks whether the server is still there. */
@@ -310,6 +312,8 @@ export class ObjectLink<Caller> {
   #behindTimer: ReturnType<typeof setTimeout> | null = null;
   /** At the last look the device was offline or the server gone. */
   #away = false;
+  /** The server closed a socket to be tried later, and has answered nothing since but tokens: it is there, and can't be asked. */
+  #tryLater = false;
   /** The last message failed to apply (a full disk, a broken file) and none has applied since: the replica is missing rows (`status` then reads `stalled`). */
   #broken = false;
   /** Instant writes the holder is running, let go as `unavailable` when it stalls. */
@@ -753,11 +757,19 @@ export class ObjectLink<Caller> {
     if (ended !== undefined) for (const write of this.#handed) if (write.tab !== null) this.#host.tell(write.tab, { t: "settled", object: this.key, id: write.id, outcome: "unknown", error: { code: ended } });
     this.#forget(forget);
     this.#handOn(kept);
+    this.#leaveReplica();
     this.#closeSocket(1000, "closed");
     this.#live.closeAll(1000, "closed");
     this.#clearTimers();
     if (this.#restartTimer) clearTimeout(this.#restartTimer);
     this.#restartTimer = null;
+  }
+
+  /** The holder may close its file from now on, when another replica needs the room. One of an older build keeps it open. */
+  #leaveReplica() {
+    const holder = this.#host.holder();
+    const replica = this.#replica;
+    if (holder && replica?.generation === holder.generation) void holder.call("leave", { id: replica.id } satisfies ReplicaArgs).catch(() => undefined);
   }
 
   /** A replica is known to have the write. */
@@ -1468,6 +1480,7 @@ export class ObjectLink<Caller> {
       this.#takeUp(opened);
       // Stopped while it opened: its writes wait in the replica, as they would had it stopped now. Held here, they would keep the link from ever making way for another version.
       if (this.#stopped && !this.#closed) this.#letGo();
+      if (this.#closed) this.#leaveReplica();
       this.#step("replica-opened");
       // A tab reads a replica only once it knows the replica has rows, and while the socket can't open the phase doesn't
       // change again. So say the version here, once: after the catch-up request has left, since the tabs' first
@@ -1563,6 +1576,7 @@ export class ObjectLink<Caller> {
       // A refused upgrade looks like a network failure here: the next try
       // asks for a fresh token, since the kept one would be refused again.
       this.#forceToken = true;
+      this.#tryLater = false;
       this.#retryLater();
     } finally {
       this.#connecting = false;
@@ -1583,6 +1597,7 @@ export class ObjectLink<Caller> {
     if (this.#closed || this.#stopped) return;
     if (!this.#needed) return;
     if (code === this.#wire.close.otherPerson) return this.#host.otherPerson();
+    this.#tryLater = code === this.#wire.close.tryLater;
     this.#setPhase("retrying");
     if (code === this.#wire.close.tokenExpired) {
       this.#forceToken = true;
@@ -1617,6 +1632,7 @@ export class ObjectLink<Caller> {
     // Not a message of any kind. One that is, and is wrong inside, fails in the replica, which asks again.
     if (typeof message !== "object" || message === null) return;
     if (message.t === "error" && typeof message.error?.code !== "string") message = { ...message, error: { code: "internal" } };
+    if (message.t !== "authOk") this.#tryLater = false;
     // The socket's token ran out before its refresh: no call or write is
     // refused, the socket is. As after the object's 4001 close: every channel
     // closes with it, the link reconnects with a fresh token, and pending
@@ -2355,10 +2371,10 @@ export class ObjectLink<Caller> {
     this.#behindTimer = timer;
   }
 
-  /** The time is up: whether the object can be asked in the replica's place. Offline, or with no server there, the replica is all there is. */
+  /** The time is up: whether the object can be asked in the replica's place. Offline, or with no server there or one that can't answer, the replica is all there is. */
   async #lookBehind(timer: ReturnType<typeof setTimeout>) {
     const { online = deviceOnline, reachable } = this.#host;
-    const there = online() && (!reachable || (await reachable(this.spec).catch(() => false)));
+    const there = !this.#tryLater && online() && (!reachable || (await reachable(this.spec).catch(() => false)));
     // The phase moved while it was asked, or the link closed.
     if (this.#behindTimer !== timer) return;
     this.#behindTimer = null;

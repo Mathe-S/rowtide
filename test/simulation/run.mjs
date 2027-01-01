@@ -19,7 +19,7 @@ import { random, World } from "./world.mjs";
  * |             | A write that waits shows in the replica                               | every step |
  * | `shown`     | What a tab shows of a watched query is what the replica says, also when a change was told not to matter to it; and so are its TanStack DB collections and a live join of two | whenever nothing is on its way to it |
  * | `leak`      | No message holds a row, column or removed ID its person may not see, nor a row of a part the device didn't ask for | every message |
- * | `ran-twice`, `told` | A write runs once, or ended refused or expired, and someone was told which | every write |
+ * | `ran-twice`, `told` | A write runs once, or ended refused or expired, and someone was told which; none ends because the object's storage refused | every write |
  * | `schema`    | An object gets no write as another release of the application made it   | every write sent |
  * | `order`     | A write doesn't go out ahead of an older one that waits in the same replica | every write sent |
  * | `other-life` | A write made before the object started over doesn't run after it      | every write |
@@ -204,6 +204,35 @@ export function plan(seed, length = 300) {
       steps.unshift(...later(80), ...later(80), ...beside, ...later(80), { do: "offline", device: 0, on: true }, writes(0), ...later(), writes(2), ...later(), { do: "close-tab", device: 0, tab: 0, leaves: other13() < 0.5 }, ...later(), { do: "hub", device: 0 }, ...some13(20), { do: "offline", device: 0, on: false }, ...later());
     }
   }
+  // The object is past its account's limits for a while, from the middle of something on. The mutants' seeds are without it.
+  const other14 = random(seed ^ 0x4652d1);
+  for (let left = other14() < 0.15 ? 1 + Math.floor(other14() * 3) : 0; left > 0; left--) {
+    const at = Math.floor(other14() * steps.length);
+    const object = setup.objects ? { object: Math.floor(other14() * setup.objects) } : {};
+    steps.splice(at, 0, { do: "refuse", writes: other14() < 0.5, after: Math.floor(other14() * 30), ...object });
+    steps.splice(at + 1 + Math.floor(other14() * 80), 0, { do: "recover", ...object });
+  }
+  // A browser gives fewer files than the replicas of three objects take: two for one that is open, one for another. The mutants' seeds are without it too.
+  const other15 = random(seed ^ 0xc68c89);
+  if (setup.objects && other15() < 0.4) {
+    setup.files = devices.map(() => 3 + Math.floor(other15() * 3));
+    // One that no tab has open holds a write that waits, or that was refused with no tab to hear of it, when another needs the room: rare by chance alone.
+    if (other15() < 0.5) {
+      const later = (most = 60) => [...Array.from({ length: Math.floor(other15() * most) }, () => ({ do: "run", at: Math.floor(other15() * 1000) / 1000, count: 1 + Math.floor(other15() * 6) })), { do: "pass", ms: 500 + Math.floor(other15() * 1_500) }];
+      const offline = (on) => ({ do: "offline", device: 0, on });
+      const first = Math.floor(other15() * 3);
+      const [written, next] = other15() < 0.5 ? [(first + 1) % 3, (first + 2) % 3] : [(first + 2) % 3, (first + 1) % 3];
+      const write = (method, args) => ({ do: "write", device: 0, tab: 1, object: written, method, args: { id: pick(other15, CARDS), mark: "v1", ...args } });
+      setup.opens[0] = [first];
+      steps.unshift(
+        ...[...later(), ...later(), { do: "new-tab", device: 0, opens: [written] }, ...later(), ...later(), offline(true)],
+        ...(other15() < 0.5
+          ? [write("cards.create"), ...later(), { do: "browser", device: 0 }]
+          : [write("cards.append", { refuse: true }), ...later(), { do: "close-tab", device: 0, tab: 1, leaves: true }, offline(false), ...later(), ...later(), { do: "pass", ms: 11_000 }]),
+        ...[...later(), { do: "new-tab", device: 0, opens: [next] }, ...later(), ...later(), offline(false), ...later()],
+      );
+    }
+  }
   return { setup, steps };
 }
 
@@ -222,7 +251,7 @@ const REPLAYED = ["cut", "silent", "tabs", "browser", "disk", "requests", "offli
 export async function trace(seed, length) {
   const { setup, steps } = plan(seed, length);
   const faults = setup.faults.filter((name) => REPLAYED.includes(name)).concat("sleep");
-  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update", "site", "upgrade", "reload", "use", "until-refused", "open", "shut", "hub"].includes(name));
+  const kept = steps.filter(({ do: name }) => !["wipe", "restore", "back-up", "days", "replace", "deploy", "update", "site", "upgrade", "reload", "use", "until-refused", "open", "shut", "hub", "refuse", "recover"].includes(name));
   // One object alone.
   for (const step of kept) {
     delete step.object;
@@ -232,7 +261,7 @@ export async function trace(seed, length) {
   }
   // A sleep every so often, and all of the log pruned: which entries are old depends on the clock.
   const played = kept.flatMap((step, at) => [...(step.do === "prune" ? [{ do: "pass", ms: 1 }, { ...step, window: 0 }] : [step]), ...(at % 40 === 39 ? [{ do: "sleep" }] : [])]);
-  const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true, build: "now", builds: [], pages: null, limits: undefined, checks: 0, unsent: [], parts: undefined, objects: undefined, opens: undefined }, steps: played });
+  const result = await simulate({ setup: { ...setup, faults, skew: 0, numbers: true, build: "now", builds: [], pages: null, limits: undefined, checks: 0, unsent: [], parts: undefined, objects: undefined, opens: undefined, files: undefined }, steps: played });
   if (result.problem) throw new Error(`Seed ${seed}: ${result.problem.join(": ")}`);
   return result.counts.expired ? null : { seed, steps: result.trace };
 }
@@ -241,7 +270,7 @@ export async function trace(seed, length) {
 export async function simulate({ setup, steps }, { log = null } = {}) {
   const sqlite3 = await loadSqlite();
   const counts = Object.fromEntries(
-    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread", "fed", "refed", "outages", "beside", "passed"].map(
+    ["commits", "accepted", "refused", "repeated", "checked", "compared", "snapshots", "requests", "failedRequests", "failedStatements", "sockets", "holders", "expired", "checksums", "unsent", "paged", "pages", "otherLife", "protocol1", "protocol2", "releases", "kept", "late", "unfit", "cancelled", "unknown", "followed", "unfollowed", "refusedParts", "reran", "spared", "reread", "fed", "refed", "outages", "beside", "passed", "refusedStatements", "triedLater", "crowded", "madeRoom"].map(
       (name) => [name, 0],
     ),
   );
@@ -263,6 +292,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     }
     devices = setup.devices.map((person, index) => new SimDevice(world, sqlite3, objects, index, person, counts, setup.builds?.[index], setup.parts?.[index] ? { ...setup.parts[index] } : null, setup.opens?.[index]));
     for (const device of devices) device.oneWorker = setup.oneWorker === true;
+    for (const [index, most] of (setup.files ?? []).entries()) devices[index].disk.given.most = most;
     if (log) for (const device of devices) device.log = (text) => log(text, world);
     for (const device of devices) device.start();
 
@@ -287,6 +317,8 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         for (const write of device.writes.values()) {
           const { object } = write;
           if (write.heard?.outcome === "confirmed" && !object.ran.has(write.id) && !write.undone) return ["told", `${write.method} ${write.id} was confirmed and never ran`];
+          // No method here is broken: it is the storage that failed.
+          if ([write.heard, write.late].some((told) => told?.error?.code === "internal")) return ["told", `${write.method} ${write.id} ended because the object's storage refused`];
           if (write.life && object.ranIn.has(write.id) && object.ranIn.get(write.id) !== write.life)
             return ["other-life", `${write.method} ${write.id} was made over rows that are gone, and ran`];
           for (const told of [write.heard, write.late]) {
@@ -338,6 +370,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
     // Before it has reached every object, its tabs have what it did reach. With rules alone changed, neither release is known to be the newer.
     let reached = begun && Boolean(setup.objects) && !setup.rules && objects.some(({ release }) => release !== 2);
     if (begun && !reached) finish();
+    for (const each of objects) each.recover();
     const every = objects.map((_, at) => at);
     const forbidden = (device) => device.tabs.some((tab) => [...tab.statuses.values()].some(({ phase }) => phase === "forbidden"));
     for (const device of devices) {
@@ -345,6 +378,8 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
       device.online = true;
       device.failAfter = null;
       device.failRequests = 0;
+      // No more than every object's replica takes while it is open.
+      if (setup.files) device.disk.given.most = 2 * objects.length;
       if (!device.hub) device.start();
       // Access that came back is seen by a tab opened after it.
       if (forbidden(device)) {
@@ -441,6 +476,10 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           await world.run(ready[Math.floor(step.at * ready.length)], step.count);
           return true;
         }
+        case "arrive":
+          // All that is on its way, and what comes of it. Only a written plan has this (mutants.mjs): a seed's leaves it to chance.
+          for (let turns = 0; turns < 1_000 && world.ready().length; turns++) for (const lane of world.ready()) await world.run(lane, 20);
+          return true;
         case "until-refused": {
           // The object has said no, and the device hasn't read it. Or it has (`read`), and the next holder hasn't begun.
           const heard = () => (step.read ? device.refusalsRead : device.refusalsSent);
@@ -465,10 +504,16 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
         case "commit":
           object.mutate(ROOT, step.method, step.args, nextId("commit"));
           return true;
+        case "refuse":
+          return object.refuse({ writes: step.writes, after: step.after });
+        case "recover":
+          return object.recover();
         case "replace":
+          if (object.refusing) return false;
           object.write("INSERT OR REPLACE INTO cards (id, owner, body, archived) VALUES (?, ?, 'replaced', 0)", step.card, identityOf(step.owner));
           return true;
         case "role":
+          if (object.refusing) return false;
           object.mutate(ADMIN, "members.set", { identity: identityOf(step.person), role: step.role }, nextId("role"));
           if (step.role === null) noAccess.get(object).add(step.person);
           for (const each of devices) if (each.person === step.person) each.changes++;
@@ -517,6 +562,7 @@ export async function simulate({ setup, steps }, { log = null } = {}) {
           object.sleep();
           return true;
         case "prune":
+          if (object.refusing) return false;
           object.prune(step.window);
           return true;
         case "deploy":

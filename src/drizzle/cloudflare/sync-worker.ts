@@ -1,4 +1,4 @@
-import { isExpired, Refusal, SOCKET_PROTOCOL, tokenOf, wireError, type Caller } from "../index.js";
+import { CLOSE_TRY_LATER, isExpired, Refusal, SOCKET_PROTOCOL, tokenOf, wireError, type Caller } from "../index.js";
 import { refused, routeOf, saysTooLarge, TOO_LARGE } from "./routes.js";
 import type { Verify } from "./sync-object.js";
 
@@ -46,8 +46,23 @@ function refusedSocket(): Response {
   server.addEventListener("message", ({ data }) => {
     if (typeof data === "string" && data.startsWith('{"t":"sync"')) server.send(JSON.stringify({ t: "error", error: { code: "forbidden" } }));
   });
-  return new Response(null, { status: 101, webSocket: pair[0], headers: { "Sec-WebSocket-Protocol": SOCKET_PROTOCOL } });
+  return opened(pair[0]);
 }
+
+/**
+ * The socket of an object that can't be reached, as past the account's
+ * spending limit. It opens too, and closes with the code that says so: the
+ * replica then stands in for the server, which a device that only saw its
+ * socket fail would go on asking.
+ */
+function laterSocket(): Response {
+  const pair = new WebSocketPair();
+  pair[1].accept();
+  pair[1].close(CLOSE_TRY_LATER, "try again later");
+  return opened(pair[0]);
+}
+
+const opened = (webSocket: WebSocket) => new Response(null, { status: 101, webSocket, headers: { "Sec-WebSocket-Protocol": SOCKET_PROTOCOL } });
 
 /** Answers a request for one of `kinds`, or null when it isn't for an object: for a Worker of the host's own. */
 export async function routeSync<Env>(request: Request, env: Env, kinds: Bindings<Env>, { verify, allow, maxCallBytes }: Pick<SyncWorkerOptions<Env>, "verify" | "allow" | "maxCallBytes">): Promise<Response | null> {
@@ -67,9 +82,17 @@ export async function routeSync<Env>(request: Request, env: Env, kinds: Bindings
     return refused(wire);
   }
   if (!caller) return refused({ code: "unauthenticated" });
-  if (allow && !(await allow({ kind, name }, caller, env))) return route.action === "socket" && request.headers.get("upgrade")?.toLowerCase() === "websocket" ? refusedSocket() : refused({ code: "forbidden" });
+  const isSocket = route.action === "socket" && request.headers.get("upgrade")?.toLowerCase() === "websocket";
+  if (allow && !(await allow({ kind, name }, caller, env))) return isSocket ? refusedSocket() : refused({ code: "forbidden" });
   const namespace = env[kinds[kind]!] as DurableObjectNamespace;
-  return namespace.get(namespace.idFromName(name)).fetch(request);
+  try {
+    return await namespace.get(namespace.idFromName(name)).fetch(request);
+  } catch (error) {
+    // Any other request may have run before it failed, which an answer would hide.
+    if (!isSocket) throw error;
+    console.error(`${kind} can't be reached: ${error instanceof Error ? error.message : "unknown error"}`);
+    return laterSocket();
+  }
 }
 
 /** The Worker's default export: `export default syncWorker<Env>({ board: "BOARD" }, { verify })`. */

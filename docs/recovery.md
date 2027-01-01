@@ -285,6 +285,13 @@ SQLite build has no SAH pool. `store.saved` and `store.fallback` say so, as do
 missing or unreadable is built again and takes a snapshot; writes that
 waited only in that file are gone.
 
+When the browser gives no more files, as WebKit on macOS does past
+[about 230 replicas](./limitations.md#local-retention), the store makes room for the next
+one. It closes those that no tab uses any more, then deletes the one that was used
+longest ago. One that a tab uses stays, and so does one with a write that waits or whose
+end no one has seen. When none can go, the next one opens only if it holds such a write
+itself. Otherwise the server answers in its place, and the link tries again after a backoff.
+
 ### A server refusal
 
 - `forbidden` on `sync` or on the snapshot stops the link and deletes the
@@ -297,6 +304,19 @@ waited only in that file are gone.
 - A message that fails to apply in the replica marks it `stalled` until a
   delta applies. The link sends `sync` again after a backoff. Three failures
   in a row empty the replica for a snapshot.
+
+### An object that can't use its storage
+
+Past an account's [spending limit](https://developers.cloudflare.com/durable-objects/platform/spend-management/)
+every statement in an object fails, while messages on open sockets still arrive. The
+kit's object then answers none of them: it closes the socket with `CLOSE_TRY_LATER`
+(4003). Its Worker does the same with a new socket for an object that it can't reach. The
+phase is `retrying`, and the replica goes on as if offline, for as long as that takes,
+since the server has no answer either. What waits stays on the device and goes out in
+order once a socket stays open. A call over HTTP answers `unavailable`.
+
+A write that waited for longer than `savedWrites.maxAgeMs` is too old by then. An object
+that you write yourself [has to close the socket too](./writes.md#when-the-storage-refuses-everything).
 
 ### A write whose answer was lost
 
@@ -328,6 +348,6 @@ the server refused or that couldn't be sent any more as late outcomes. See
 | A write made offline is gone, though the browser stayed open | A memory replica's object was closed for over two minutes with the write waiting: its tab heard `refused` or `unknown` and the write was dropped. | `saved` in the tab's state. Keep the handle open until its writes settle ([limits](./writes.md#limits)). |
 | A write shows up days after it was made | A saved replica sent it on a later visit, or a tab was offline that long. | `savedWrites.maxAgeMs`, and that the method is right when replayed late. |
 | A write ran twice | The server pruned its receipt before the device sent it again. | That receipts are kept at least `savedWrites.maxAgeMs`, and that the server refuses with `writeTooOld`. |
-| Every visit takes a snapshot | Replicas are in memory (`saved: false`), or the schema version, person ID, pool, root or suffix changes between visits, or replicas outlive `unusedMs`. | `saved` and `fallback`. That `syncSchemaVersion` is stable for the same migrations and rules. `inspect()` before and after a reload. |
+| Every visit takes a snapshot | Replicas are in memory (`saved: false`), or the schema version, person ID, pool, root or suffix changes between visits, or replicas outlive `unusedMs`, or a person uses more of them than the browser has [files for](./limitations.md#local-retention). | `saved` and `fallback`. That `syncSchemaVersion` is stable for the same migrations and rules. `inspect()` before and after a reload. |
 | A token loop | The host's token source returns the same expired token when forced, or the device clock is far off. | `getToken({ forceRefresh: true })` must return a newly issued token. Set `TokenClock.fresh` and `refreshAtLeastAfterMs`. |
 | Worker file 404 after a deploy | Open pages of the old build start workers by their old file names. A SQLite worker that fails to start gives up the lock so another tab can try; a tab of another transport version reads `other-build`. | Keep the previous build's worker files available while old pages may be open. Bump `transportVersion` when tab and hub messages change. |

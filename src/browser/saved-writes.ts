@@ -115,6 +115,11 @@ export function readSavedWrites<Caller>(db: Database, madeFor: string | null = n
   }));
 }
 
+/** Whether a replica has something that is nowhere else: a write that waits, or one whose end no one has heard of. */
+export function holdsWrites(db: Database): boolean {
+  return ["_pending", "_pending_ended"].some((table) => columnsOf(db, table).size > 0 && db.selectValue(`SELECT EXISTS (SELECT 1 FROM ${table})`) === 1);
+}
+
 export function readEndedWrites(db: Database): LateOutcome[] {
   if (!columnsOf(db, "_pending_ended").size) return [];
   const rows = db.selectArrays("SELECT id, method, made_at, ended_at, outcome, error FROM _pending_ended ORDER BY ended_at, rowid") as EndedRow[];

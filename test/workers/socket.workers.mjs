@@ -944,6 +944,94 @@ describe("rules beyond the definition's", () => {
     expect(received[2]).toEqual({ t: "error", error: { code: "internal" } });
     expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: "a broken rule" }), "sync.delta");
   });
+
+  /**
+   * An object just started, with a synced editor's socket, whose storage fails at one statement of what `run` does:
+   * at the first, then again at the second, and so on. `after` looks at each.
+   */
+  const failingOnce = (run, after) =>
+    object.inObject((state) => {
+      const { sql } = state.storage;
+      const { exec } = sql;
+      const rules = rulesWith(all);
+      let failures = 0;
+      for (let failed = true; failed; failures++) {
+        const [ws] = fakeSockets(EDITOR);
+        const start = () => wokenSync(state, rules, { ...over([ws]), report: () => undefined });
+        const asks = (sync, version = syncState(sql).version) => () => sync.receive(ws, { t: "sync", protocol: 2, schema: syncReplicaSchema(schemaVersionOf(cardsDefinition), "editor"), version, n: 1 });
+        asks(start())();
+        const whole = ws.sent.splice(0);
+        const sync = start();
+        const scene = { state, sync, ws, whole, ask: asks(sync) };
+        const does = run(scene);
+        let left = failures;
+        failed = false;
+        sql.exec = (...statement) => {
+          if (left-- !== 0) return exec.apply(sql, statement);
+          failed = true;
+          throw new Error("storage failed");
+        };
+        does();
+        delete sql.exec;
+        if (failed) after(scene);
+      }
+      return failures;
+    });
+
+  it("answers the next sync in full, whichever statement of one failed", async () => {
+    const tried = await failingOnce(
+      ({ ask }) => ask,
+      ({ ws, whole, ask }) => {
+        ws.sent.length = 0;
+        ask();
+        expect(ws.sent).toEqual(whole);
+        expect(whole.map(({ t, table }) => table ?? t)).toEqual(["delta", "card_comments"]);
+      },
+    );
+    expect(tried).toBeGreaterThan(3);
+  });
+
+  it("leaves no device without a word of a commit, whichever statement failed as it was sent", async () => {
+    let ids = 0;
+    const tried = await failingOnce(
+      ({ state, sync }) => {
+        const at = state.storage.transactionSync(() => {
+          const raised = raiseVersion(state.storage.sql, Date.now());
+          state.storage.sql.exec("INSERT INTO cards (id, owner, body) VALUES (?, 'x', 'y')", `once-${ids++}`);
+          return raised;
+        });
+        return () => sync.afterCommit(new Map([["cards:*", { table: "cards", key: "*" }]]), at, ["cards"]);
+      },
+      ({ ws }) => expect(ws.sent).toEqual([{ t: "error", error: { code: "internal" } }]),
+    );
+    expect(tried).toBeGreaterThan(3);
+  });
+});
+
+describe("a storage that refuses everything", () => {
+  it.each([["closes the socket for a host that says how", true], ["leaves one that doesn't with an error to ask again after", false]])("%s", async (_what, closes) => {
+    await object.inObject((state) => {
+      const { sql } = state.storage;
+      const [ws] = fakeSockets(EDITOR);
+      const report = vi.fn();
+      const sync = wokenSync(state, cardsSync, { ...over([ws]), report, ...(closes ? { closeTryLater: (socket) => socket.close(4444) } : {}) });
+      const ask = (version) => sync.receive(ws, { t: "sync", protocol: 2, schema: label("editor"), version, n: 1 });
+      const at = syncState(sql).version;
+      sql.exec = () => {
+        throw new Error("refused");
+      };
+      ask(at);
+      delete sql.exec;
+      expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "refused" }), "sync.sync");
+      expect([ws.closed, ws.sent]).toEqual(closes ? [4444, []] : [null, [{ t: "error", error: { code: "internal" } }]]);
+      // A request has no socket to close.
+      sql.exec = () => {
+        throw new Error("refused");
+      };
+      expect(sync.catchUp(ws.attachment.caller, { t: "sync", protocol: 2, schema: label("editor"), version: at }, "/live/cards/x")).toEqual([{ t: "error", error: { code: "internal" } }]);
+      delete sql.exec;
+    });
+  });
 });
 
 describe("a device that syncs again and again", () => {

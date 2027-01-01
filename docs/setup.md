@@ -228,7 +228,8 @@ do what follows. In an object of your own, do it yourself:
   before the first one for which `writesRuledTable` is true. Give it what
   `tablesReachingRules` finds after the migrations: also the tables whose
   foreign keys or triggers write a ruled one. After the commit, call
-  `afterCommit` before answering the writer.
+  `afterCommit` before answering the writer. When the storage refuses everything,
+  [give no answer](./writes.md#when-the-storage-refuses-everything): it would end the write.
 - **Pruning.** `pruneChanges(storage, now, windowMs)` deletes log entries
   older than the catch-up window (`CATCH_UP_WINDOW_MS`, seven days), at most
   5,000 a run, and records how far the log still reaches. Schedule it with
@@ -287,7 +288,8 @@ openStore: (mode) =>
   a closing tab's worker still holds the files, then falls back to memory.
 - **Retention.** Opening a store deletes replicas unused for longer than
   `unusedMs`, and files that aren't readable replicas. The kit keeps 30
-  days.
+  days. WebKit on macOS has files for [about 230](./limitations.md#local-retention): for
+  one more, the one used longest ago goes.
 - **Sign-out.** `sync.signOut()` records the sign-out in `localStorage`
   (`signOuts(config)`), asks the hub's holder to delete the person's
   replicas, and otherwise removes the pool's folder, which holds everyone's

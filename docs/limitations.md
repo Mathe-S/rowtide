@@ -36,6 +36,8 @@ not kept:
   writes answer `lost` past 200 waiting writes or two minutes;
 - past the host's count for a saved replica (1,000), where new instant
   writes answer `lost` while the socket is down;
+- past those seven days, also when the server was there and couldn't take them, as past
+  [a spending limit](./recovery.md#an-object-that-cant-use-its-storage);
 - in a memory replica whose object every tab closed: after about two
   minutes without the server its waiting writes are dropped, and their tab
   hears so ([limits](./writes.md#limits));
@@ -126,6 +128,15 @@ says how each works there.
   used when it is opened, when a write is saved in it and when rows arrive.
   Writes that still wait in it go with it, and no one hears how they ended.
   With the default periods they were too old to send long before.
+- WebKit on macOS (Safari) gives a page about 250 open files. The store has one for each
+  replica, two for one that is open, and leaves the page 16. So it saves about 230 replicas
+  there, and for one more deletes the one that was used longest ago. Never one that a tab
+  uses, nor one with a write that waits or whose end no one has seen. About 115 can be open
+  at once; the next isn't saved, unless it holds such a write, and the server answers in its
+  place. Sync access handles that your page takes itself count too. If it takes more than 16
+  before the store opens, a full store may not open, and replicas are in memory for that
+  visit. Chromium and Firefox gave all of 3,000 that were asked for, and Safari in the iOS
+  simulator all of 1,200. An iPhone wasn't tried.
 - `DeviceSync.signOut()` deletes the person's replicas. A sign-out that
   can't finish at once is finished by the next hub with a holder. Another
   person signing in on the device deletes them too.
@@ -218,6 +229,7 @@ browser:
   started it closes; WebKit on Linux doesn't.
   The new hub starts empty: the open tabs introduce themselves to it and
   send the writes they made again, and it opens a new socket per object.
+- **WebKit on macOS gives few open files**, so it saves [about 230 replicas](#local-retention).
 - **WebKit in a private window** refuses the private file system. Replicas
   live in memory and report `saved: false` with a `fallback` reason.
   Chromium and Firefox save replicas in a private window, until the private

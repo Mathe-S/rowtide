@@ -28,6 +28,7 @@
  */
 
 import { checksumOf, scopeKey } from "../../../src/core/index.ts";
+import { CLOSE_TRY_LATER } from "./app.mjs";
 
 export const FAKE_COLUMNS = ["id", "owner", "body", "archived"];
 const FAKE_SCHEMA = "2.00000000000000aa";
@@ -63,6 +64,8 @@ export class FakeObject {
   loseNextReply = false;
   /** Methods the object refuses with `forbidden`, as if its rows had changed. */
   refuse = new Set();
+  /** Its storage refuses everything: what needs it gets no answer, and the socket closes. */
+  storageRefuses = false;
   /** Committed mutation IDs with their answers: a repeat is answered from here. */
   mutations = new Map();
   /** Mutations run (repeats answered from the record don't count), in order. */
@@ -126,6 +129,7 @@ export class FakeObject {
       return connection.send({ t: "error", error: { code: "bad_message" } });
     }
     if (message.t === "auth") return connection.send({ t: "authOk", now: Date.now() + this.clockAhead });
+    if (this.storageRefuses) return connection.close(CLOSE_TRY_LATER, "try again later");
     if (message.t === "mut") return this.mutate(connection, message);
     if (message.t === "sub" || message.t === "once") {
       if (message.method !== "cards.count") return connection.send({ t: "error", id: message.id, error: { code: "unknown_method" } });
@@ -198,6 +202,7 @@ export class FakeObject {
   /** What a catch-up request gets: the messages a socket's `sync` would, keeping nothing. */
   catchUp(person, message) {
     this.catchUps++;
+    if (this.storageRefuses) return [{ t: "error", error: { code: "internal" } }];
     const sent = [];
     this.#answerSync({ person, synced: null, send: (answer) => sent.push(answer), close: () => undefined }, message);
     return sent;

@@ -66,7 +66,7 @@ Tab, hub and holder, for a host that doesn't use the kit.
 `LateOutcome`, `LinkClientMessage`, `LinkInspection`, `LinkKeepalive`,
 `LinkServerMessage`, `LinkSocket`, `LinkWire`, `MAX_ENDED_WRITES`,
 `MAX_WAITING_MS`, `MAX_WAITING_WRITES`, `memoryFiles`, `MutMessage`,
-`noChannels`, `objectPath`, `OpenReplica`, `OpenSocket`, `openStoreRetrying`,
+`noChannels`, `NoMoreFilesError`, `objectPath`, `OpenReplica`, `OpenSocket`, `openStoreRetrying`,
 `opfsFiles`, `REPLICA_FORMAT`, `ReplicaAnswer`, `ReplicaChange`,
 `ReplicaClosedError`, `ReplicaFiles`, `ReplicaGoneError`, `ReplicaHandle`,
 `ReplicaHolder`, `ReplicaInspection`, `ReplicaLocation`,
@@ -111,7 +111,7 @@ The object's side, for a host that doesn't use the kit.
 `raiseVersion`, `readReceipt`, `readSnapshot`, `RECEIPT_KEEP_MS`,
 `reconcileTriggers`, `recordReceipt`, `restartVersions`, `RowCheck`,
 `RowExplanation`, `snapshotStream`, `SocketSync`, `SocketSyncHost`,
-`SocketSyncState`, `SqlBuilder`, `SyncCounters`, `SyncLimits`, `SyncReply`,
+`SocketSyncState`, `SqlBuilder`, `storageRefuses`, `SyncCounters`, `SyncLimits`, `SyncReply`,
 `SyncSource`, `syncState`, `VisibleIds`, `visibleIds`, `VisibleRows`,
 `visibleRows`, `writeOfAnotherLife`, `writeTooOld`.
 
@@ -139,7 +139,7 @@ The kit: definitions both ends share.
 
 **Kept:**
 `all`, `ArgsInput`, `ArgsOf`, `Caller`, `CLOSE_NO_KEEPALIVE`,
-`CLOSE_OTHER_PERSON`, `CLOSE_TOKEN_EXPIRED`, `Db`, `defineObject`,
+`CLOSE_OTHER_PERSON`, `CLOSE_TOKEN_EXPIRED`, `CLOSE_TRY_LATER`, `Db`, `defineObject`,
 `defineSync`, `drizzleSql`, `Field`, `flag`, `integer`, `isExpired`, `Method`,
 `MethodContext`, `MethodKit`, `methodOf`, `Methods`, `Migration`,
 `migrations`, `Mutation`, `notSent`, `ObjectDefinition`, `ObjectInput`,
