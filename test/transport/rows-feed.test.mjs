@@ -159,10 +159,12 @@ describe("a feed of whole tables", () => {
     const holder = f.holder();
     const { sync, replica } = await opened(holder);
     const fed = [];
-    const read = vi.spyOn(holder, "rows").mockRejectedValueOnce(new Error("disk I/O error"));
+    vi.spyOn(holder, "rows").mockRejectedValueOnce(new Error("disk I/O error"));
     replica.feedRows((rows) => fed.push(rows)).want("cards");
     await until(() => expect(fed.map(({ tables }) => idsOf(tables.cards))).toEqual([["a", "b"]]));
-    expect(read).toHaveBeenCalledTimes(2);
+    // The link tells its tabs to ask again too: a third read, just after the second, gives nothing twice.
+    await settled();
+    expect(fed).toHaveLength(1);
     await sync.stop();
   });
 
