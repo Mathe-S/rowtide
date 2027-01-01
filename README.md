@@ -171,10 +171,10 @@ engine under the kit. For Vue, Svelte or Solid there is [TanStack DB](docs/tanst
 
 ## Does it hold?
 
-On 26 December 2026 four devices wrote to a deployed Worker for 3 hours and 26 minutes, while a
-script cut their connections 391 times and deployed new code. All 6,517 writes were accounted
-for, and every replica matched the server. With 100,000 saved rows a page shows its list 95 ms
-after a visit starts, and a click shows in 2 ms.
+On 29 and 30 December 2026 four devices wrote to a deployed Worker for 24 hours, while a script
+cut their connections 2,752 times and deployed new code 23 times. All 44,683 writes were
+accounted for, and every replica matched the server. With 100,000 saved rows a page shows its
+list 95 ms after a visit starts, and a click shows in 2 ms.
 
 [The benchmarks](docs/benchmarks.md) say how that was measured, what hasn't been shown yet, and
 how to run it yourself.

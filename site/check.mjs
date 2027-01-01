@@ -38,7 +38,7 @@ for (const one of PAGES) assert.equal(read("site/public/" + one.file), made(one)
 const plain = (text) => decoded(text).replace(/\s+/g, " ");
 const proof = plain(/<section class="proof">.*?<\/section>/s.exec(html)[0]);
 const measured = plain(read("docs/benchmarks.md"));
-for (const [said, there] of [["391 times", "| 391 |"], ["6,517 writes", "| 6,517 |"], ["3 hours 26 minutes", "| 3 h 26 min |"], ["95 ms", "| 96 ms | 95 ms |"], ["2 ms", "| 2.0 ms | 2.0 ms |"]])
+for (const [said, there] of [["2,752 times", "| 2,752 |"], ["44,683 writes", "| 44,683 |"], ["24 hours", "| 24 h |"], ["95 ms", "| 96 ms | 95 ms |"], ["2 ms", "| 2.0 ms | 2.0 ms |"]])
   assert.ok(proof.includes(said) && measured.includes(there), "The first page says what the benchmarks don't: " + said);
 console.log("The pages' command, version, links, numbers and code match the repository.");
 
