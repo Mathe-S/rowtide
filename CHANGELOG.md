@@ -4,7 +4,10 @@ Rowtide follows semantic versioning. While the version is 0.x, a minor
 version may change the API, the wire protocol or a storage format; each
 such change is listed here with what to do about it.
 
-## Unreleased
+## 0.3.0-beta.5
+
+Under the npm tag `next`. One fix to what a person is told of a write. The protocol and the
+replica's format are those of 0.3.0-beta.4.
 
 - **A person could hear that a write of an earlier visit may have run,** though the object
   could have said, when the connection went silent as the device asked. It now asks the next

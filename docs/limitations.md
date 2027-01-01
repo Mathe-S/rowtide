@@ -123,9 +123,9 @@ says how each works there.
 
 - A replica unused for longer than `unusedMs` is deleted the next time a
   saved store opens. You choose the period; the kit's is 30 days. It counts as
-  used when it is opened and when rows arrive, so one that was open offline all
-  that time goes too. Writes that still wait in it go with it, and no one hears
-  how they ended.
+  used when it is opened, when a write is saved in it and when rows arrive.
+  Writes that still wait in it go with it, and no one hears how they ended.
+  With the default periods they were too old to send long before.
 - `DeviceSync.signOut()` deletes the person's replicas. A sign-out that
   can't finish at once is finished by the next hub with a holder. Another
   person signing in on the device deletes them too.
