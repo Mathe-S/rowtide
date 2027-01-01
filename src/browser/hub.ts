@@ -1020,8 +1020,8 @@ export class SyncHub<Caller> {
       schemaMismatch: (objectSchema) => own((link) => this.#schemaNamed(link, objectSchema)),
       schemaMatch: () => own((link) => this.#schemaNamed(link, spec.schemaVersion)),
       holderCode: (version) => own(() => this.#holder && this.#learnCode(this.#holder.tab, spec.kind, version)),
-      handOver: (write, caller, version, tab) => {
-        if (this.#session === made) this.#linkFor(spec).handOver(write, caller as Caller | null, version, tab);
+      handOver: (write, caller, version, tab, again) => {
+        if (this.#session === made) this.#linkFor(spec).handOver(write, caller as Caller | null, version, tab, again);
       },
     };
   }

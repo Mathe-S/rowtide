@@ -237,7 +237,7 @@ export type LinkHost = {
   /** Tests: `BEHIND_READS_MS` instead. */
   behindMs?: number;
   /** A closed tab's write reached this link once it had closed, and no other took its place: one has to. */
-  handOver?(write: MadeWrite | TabWrite, caller: unknown, schemaVersion: string, tab: string | null): void;
+  handOver?(write: MadeWrite | TabWrite, caller: unknown, schemaVersion: string, tab: string | null, again: boolean): void;
   /** `busy` may have ended for a reason other than a write settling. */
   quiet?(): void;
   /** Whether the device is online; `navigator.onLine` when left out. */
@@ -401,8 +401,11 @@ export class ObjectLink<Caller> {
   readonly #leaveOut: Set<string> = new Set();
   /** Writes confirmed while no replica was open: the saved list still has them, and may give them up as too old. */
   readonly #ran: Set<string> = new Set();
-  /** Writes that no replica is known to list, in the order they came here: those this link sends, and those handed on. */
-  readonly #unlisted: Set<string> = new Set();
+  /**
+   * Writes that no replica is known to list, in the order they came here: those this link sends, and those handed on.
+   * Whether each was made for a hub before this one, whose tab sends it again.
+   */
+  readonly #unlisted: Map<string, boolean> = new Map();
   /** Those that this link doesn't send, or no longer since it stopped or closed: the next replica to open is given them. */
   readonly #handed: PendingWrite<Caller>[] = [];
   /** The link that took over from this one. */
@@ -781,9 +784,9 @@ export class ObjectLink<Caller> {
     this.#handed.splice(0, this.#handed.length, ...this.#asTheyCame(this.#handed));
   }
 
-  /** Writes that no replica is known to list, in the order they came. */
+  /** Writes that no replica is known to list, in the order they came, but the ones sent again first: they were made before this hub began. */
   #asTheyCame<Write extends { id: string }>(writes: readonly Write[]): Write[] {
-    const came = new Map([...this.#unlisted].map((id, at) => [id, at]));
+    const came = new Map([...this.#unlisted].sort(([, a], [, b]) => Number(b) - Number(a)).map(([id], at) => [id, at]));
     return [...writes].sort((a, b) => (came.get(a.id) ?? -1) - (came.get(b.id) ?? -1));
   }
 
@@ -791,11 +794,11 @@ export class ObjectLink<Caller> {
    * A write that no link of its `schemaVersion` could take, since its tab
    * closed or the versions changed: the replica is given it when it opens
    * next, as one it saved. `tab`, if it is there, hears then that it is `kept`, or
-   * how it ended.
+   * how it ended. `again`: an earlier hub had it, and its tab sends it again.
    */
-  handOver(write: MadeWrite | TabWrite, caller: Caller | null, schemaVersion: string, tab: string | null = null): void {
+  handOver(write: MadeWrite | TabWrite, caller: Caller | null, schemaVersion: string, tab: string | null = null, again = "now" in write): void {
     const link = this.#current;
-    if (link.#closed) return this.#host.handOver?.(write, caller, schemaVersion, tab);
+    if (link.#closed) return this.#host.handOver?.(write, caller, schemaVersion, tab, again);
     const tell = (end: WriteOutcome) => tab !== null && link.#host.tell(tab, { t: "settled", object: link.key, id: write.id, ...end });
     if (link.#refusedBefore(write.id, tab)) return;
     if (link.pending.has(write.id)) return void (link.#listed(write.id) ? tell({ outcome: "kept" }) : link.pending.claim(write.id, tab));
@@ -810,7 +813,7 @@ export class ObjectLink<Caller> {
       return;
     }
     link.#handed.push({ ...made, schemaVersion, tab });
-    link.#unlisted.add(made.id);
+    if (!link.#unlisted.has(made.id)) link.#unlisted.set(made.id, again);
     link.#takeHanded();
     // One of a newer build waits for the object's word, and the socket may have dropped with nothing left that needed it.
     link.#drive();
@@ -1265,12 +1268,12 @@ export class ObjectLink<Caller> {
     if (over && (this.#stopped === "forbidden" || !this.#host.session())) return answer;
     attempt.taken = true;
     this.#leaveOut.delete(write.id);
-    if (over) this.handOver(attempt.stamped ?? write, caller, this.spec.schemaVersion);
+    if (over) this.handOver(attempt.stamped ?? write, caller, this.spec.schemaVersion, null, false);
     else {
       const as = caller ?? this.#caller;
       // What the replica saved of it isn't known here, as for one a tab sends again.
       const { sent: _sent, ...made } = attempt.stamped ?? this.#writes.stamp(write, as, null);
-      await this.resend(made, as, null);
+      await this.resend(made, as, null, false);
     }
     return answer;
   }
@@ -1350,12 +1353,12 @@ export class ObjectLink<Caller> {
    * kept under its first ID and `now`, run in the replica if one is open (and
    * kept even if it doesn't run there), and sent.
    */
-  async resend(write: MadeWrite, caller: Caller | null, tab: string | null) {
+  async resend(write: MadeWrite, caller: Caller | null, tab: string | null, again = true) {
     // One the replica saved and this link took up: the tab that made it hears how it ends.
     if (this.pending.has(write.id)) return this.pending.claim(write.id, tab);
     if (this.#stopped || this.#closed || this.#refusedBefore(write.id, tab)) return;
     const pending: PendingWrite<Caller> = { ...write, schemaVersion: this.spec.schemaVersion, caller, tab };
-    this.#unlisted.add(write.id);
+    if (!this.#unlisted.has(write.id)) this.#unlisted.set(write.id, again);
     // One that the object refused before, with no replica to record it, doesn't go out again: it waits for that.
     this.#writes.keep(pending, this.#heldRefusals.find(({ id }) => id === write.id)?.error);
     // It may be all that keeps the link: no tab need have the object open.

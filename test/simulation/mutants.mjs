@@ -1533,6 +1533,14 @@ export const MUTANTS = [
     seed: 222468362674,
   },
   {
+    name: "a write made as its tab closed goes ahead of an older one that another tab sends again to a restarted hub",
+    file: "src/browser/object-link.ts",
+    from: ".sort(([, a], [, b]) => Number(b) - Number(a))",
+    to: "",
+    caught: ["order"],
+    seed: 469694216013,
+  },
+  {
     name: "a write ends because the object's storage refused it",
     file: "src/cloudflare/sync-tables.ts",
     from: "  } catch {\n    return true;\n  }",

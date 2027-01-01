@@ -6,7 +6,7 @@ such change is listed here with what to do about it.
 
 ## 0.3.0-beta.6
 
-Under the npm tag `next`, with the fix of 0.3.0-beta.5, which wasn't published there. Two faults
+Under the npm tag `next`, with the fix of 0.3.0-beta.5, which wasn't published there. Faults
 that cost a person what they wrote or what was saved. The replica's format is that of
 0.3.0-beta.4.
 
@@ -22,6 +22,9 @@ that cost a person what they wrote or what was saved. The replica's format is th
   goes, but never one with a write that waits ([more](docs/limitations.md#local-retention)).
 - **A device could miss a change without knowing,** when the object couldn't read, just after
   the commit, which devices it concerns. It now hears that something failed, and asks again.
+- **Two edits could reach the object in the wrong order,** made offline in two tabs as the
+  browser restarted the shared worker: one made in a tab that closed at once went ahead of an
+  older one that waited in the replica.
 - **A store with many saved replicas starts faster.** With 230 of them it takes about 55% less
   time in Chromium, and 30% less in Firefox.
 
