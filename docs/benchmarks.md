@@ -88,8 +88,9 @@ connections and deploys new code:
 | 27 to 29 December 2026, 0.3.0-beta.3 | 12 h 29 min | 23,137 | 1,416 | 12 | Nothing |
 | 29 to 30 December 2026, 0.3.0-beta.4 | 24 h | 44,683 | 2,752 | 23 | Nothing |
 | 30 to 31 December 2026, 0.3.0-beta.4 | 24 h | 44,688 | 2,786 | 23 | Nothing |
+| 31 December 2026 to 2 January 2027, 0.3.0-beta.4 | 24 h | 44,916 | 2,827 | 23 | Nothing |
 
-The last two finished their 24 hours. The two before them were meant to as well: one ended when
+The last three finished their 24 hours. The two before them were meant to as well: one ended when
 the laptop that ran it went to sleep, and the other was stopped for the next version. Time that
 the laptop slept isn't counted. **Four runs of 24 hours have to pass before 1.0**, and each will
 be in this table however it ends.
@@ -104,7 +105,7 @@ says how to deploy one and what it costs.
 **In a simulation**, made-up people write, lose the network, close tabs, change roles and
 restore backups, in an order drawn from a number, so that a failure can be repeated. Every
 change to Rowtide has to pass 1,000 such runs, and an hour of new ones follows each night. To
-know that it would notice, 120 faults are planted in the engine, one at a time, and it has to
+know that it would notice, 128 faults are planted in the engine, one at a time, and it has to
 catch each.
 
 ```sh
